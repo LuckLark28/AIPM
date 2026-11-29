@@ -1,0 +1,44 @@
+# 页面契约示例。dev 照它给元素加 data-testid，e2e 只用这里列出的 testid 定位元素。
+# 命名规则写在 CLAUDE.md（示例规则：页面-组件-动作）；这里写的是具体的名字。
+pages:
+  - id: order-list
+    route: /orders
+    title: 我的订单
+    states:                      # 页面的关键状态，每个状态都要有可定位的标志元素
+      - id: loading
+        testid: order-list-loading
+      - id: empty
+        testid: order-list-empty
+      - id: error
+        testid: order-list-error
+      - id: ready
+        testid: order-list-items
+    elements:
+      - testid: order-list-item
+        kind: list-item          # 重复元素，e2e 按序号或内容定位
+        description: 一条订单
+      - testid: order-list-item-status
+        kind: text
+        description: 订单状态文案
+      - testid: order-list-retry
+        kind: button
+        description: 加载失败后的重试按钮
+        visible_in: [error]
+    navigations:
+      - from: order-list-item
+        to: order-detail
+
+  - id: order-detail
+    route: /orders/:id
+    title: 订单详情
+    states:
+      - id: ready
+        testid: order-detail-content
+      - id: not-found
+        testid: order-detail-not-found
+    elements:
+      - testid: order-detail-cancel
+        kind: button
+        description: 取消订单，仅 pending 状态可见
+        visible_in: [ready]
+    navigations: []

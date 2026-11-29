@@ -1,0 +1,167 @@
+"""项目定位、配置加载、status.yaml 读写。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+from jsonschema import Draft202012Validator
+
+STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
+CHANGE_ID = re.compile(r"^CHG-(\d{4,})$")
+
+
+class AipmError(Exception):
+    """面向用户的错误：打印信息并以退出码 2 结束。"""
+
+
+def resource_root() -> Path:
+    """模板和 schema 所在目录。M1 从引擎源码仓库读取，可用 AIPM_HOME 覆盖。"""
+    env = os.environ.get("AIPM_HOME")
+    return Path(env) if env else Path(__file__).resolve().parents[2]
+
+
+def find_project_root(start: Path | None = None) -> Path:
+    cur = (start or Path.cwd()).resolve()
+    for p in [cur, *cur.parents]:
+        if (p / "aipm.yaml").is_file():
+            return p
+    raise AipmError("找不到 aipm.yaml。请在项目目录内运行，或先执行 aipm init。")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_yaml(path: Path):
+    with path.open(encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def dump_yaml(data, path: Path) -> None:
+    with path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+
+
+def schema_errors(data, name: str) -> list[str]:
+    schema = json.loads((resource_root() / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
+    validator = Draft202012Validator(schema)
+    out = []
+    for e in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
+        where = "/".join(str(p) for p in e.absolute_path) or "(根)"
+        out.append(f"{where}: {e.message}")
+    return out
+
+
+def git(root: Path, *args: str) -> str | None:
+    """运行 git 命令；不在 git 仓库里或命令失败时返回 None。"""
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+@dataclass
+class Project:
+    root: Path
+
+    @property
+    def config(self) -> dict:
+        return load_yaml(self.root / "aipm.yaml") or {}
+
+    @property
+    def lanes(self) -> dict:
+        path = self.root / "lanes.yaml"
+        if not path.is_file():
+            raise AipmError("找不到 lanes.yaml。请先执行 aipm init。")
+        return (load_yaml(path) or {}).get("lanes", {})
+
+    @property
+    def changes_dir(self) -> Path:
+        return self.root / "changes"
+
+    def change_ids(self) -> list[str]:
+        if not self.changes_dir.is_dir():
+            return []
+        return sorted(p.name for p in self.changes_dir.iterdir() if p.is_dir() and CHANGE_ID.match(p.name))
+
+    def next_change_id(self) -> str:
+        nums = [int(CHANGE_ID.match(c).group(1)) for c in self.change_ids()]
+        return f"CHG-{(max(nums) + 1 if nums else 1):04d}"
+
+    def change(self, change_id: str) -> "Change":
+        if not (self.changes_dir / change_id / "status.yaml").is_file():
+            raise AipmError(f"变更 {change_id} 不存在。")
+        return Change(self, change_id)
+
+    def resolve_change(self, explicit: str | None) -> "Change":
+        """确定当前操作的变更：参数 > 环境变量 > git 分支 > 唯一进行中的变更。"""
+        if explicit:
+            return self.change(explicit)
+        env = os.environ.get("AIPM_CHANGE")
+        if env:
+            return self.change(env)
+        branch = git(self.root, "rev-parse", "--abbrev-ref", "HEAD") or ""
+        if branch.startswith("chg/") and CHANGE_ID.match(branch[4:]):
+            return self.change(branch[4:])
+        active = [c for c in self.change_ids() if self.change(c).status["state"] not in ("done", "cancelled")]
+        if len(active) == 1:
+            return self.change(active[0])
+        if not active:
+            raise AipmError("没有进行中的变更。用 aipm new 创建一个。")
+        raise AipmError(f"有多个进行中的变更（{', '.join(active)}），请用 --change 指定。")
+
+
+@dataclass
+class Change:
+    project: Project
+    id: str
+
+    @property
+    def dir(self) -> Path:
+        return self.project.changes_dir / self.id
+
+    def path(self, name: str) -> Path:
+        return self.dir / name
+
+    def read(self, name: str) -> str | None:
+        p = self.path(name)
+        return p.read_text(encoding="utf-8") if p.is_file() else None
+
+    @property
+    def status(self) -> dict:
+        return load_yaml(self.path("status.yaml"))
+
+    def save_status(self, status: dict) -> None:
+        status["updated_at"] = now()
+        errs = schema_errors(status, "status")
+        if errs:
+            raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
+        dump_yaml(status, self.path("status.yaml"))
+
+    @property
+    def trace(self) -> dict | None:
+        p = self.path("trace.yaml")
+        if not p.is_file():
+            return None
+        data = load_yaml(p)
+        return data if isinstance(data, dict) else None
+
+    @property
+    def lane(self) -> dict:
+        name = self.status["lane"]
+        lanes = self.project.lanes
+        if name not in lanes:
+            raise AipmError(f"lanes.yaml 里没有通道 {name}。")
+        return lanes[name]

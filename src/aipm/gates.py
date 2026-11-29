@@ -1,0 +1,385 @@
+"""机器闸门。每项检查是一个确定性函数，返回失败原因列表（空列表表示通过）。
+
+检查 ID 与 docs/design/02-engine.md 第 3 节一致。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import yaml
+
+from . import md
+from .repo import Change, schema_errors, sha256
+
+# 各阶段审批时要记录哈希的产物
+STAGE_ARTIFACTS = {
+    "plan": ["intent.md"],
+    "design": ["spec.md"],
+    "architect": ["tech-plan.md"],
+}
+
+INTENT_REQUIRED = ["解决谁的问题", "核心价值", "最小场景"]
+AC_FIELDS = ["前置条件", "操作", "预期结果"]
+
+
+@dataclass
+class Result:
+    id: str
+    title: str
+    status: str = "pass"  # pass | fail | skip
+    messages: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "title": self.title, "status": self.status, "messages": self.messages}
+
+
+def _result(id: str, title: str, errors: list[str]) -> Result:
+    return Result(id, title, "fail" if errors else "pass", errors)
+
+
+def _ids(items) -> list[str]:
+    return [i.get("id") for i in (items or []) if isinstance(i, dict)]
+
+
+def _sync(label: str, in_doc: set[str], in_trace: set[str], doc: str) -> list[str]:
+    errs = []
+    if in_doc - in_trace:
+        errs.append(f"{doc} 里有、trace.yaml 里没有的{label}：{', '.join(sorted(in_doc - in_trace))}")
+    if in_trace - in_doc:
+        errs.append(f"trace.yaml 里有、{doc} 里没有的{label}：{', '.join(sorted(in_trace - in_doc))}")
+    return errs
+
+
+class Context:
+    """一次检查用到的全部输入，读一次、各项检查共用。"""
+
+    def __init__(self, change: Change):
+        self.change = change
+        self.status = change.status
+        self.trace = change.trace or {}
+        self.intent = change.read("intent.md")
+        self.spec = change.read("spec.md")
+        self.plan = change.read("tech-plan.md")
+
+    def body(self, text: str | None) -> str:
+        return md.split_front_matter(text)[1] if text else ""
+
+
+# ---------- 通用 ----------
+
+def g0_structure(c: Context) -> Result:
+    errs = [f"status.yaml {e}" for e in schema_errors(c.status, "status")]
+    if not c.change.trace:
+        errs.append("trace.yaml 不存在或不是合法的 YAML 映射")
+    else:
+        errs += [f"trace.yaml {e}" for e in schema_errors(c.trace, "trace")]
+        if c.trace.get("change_id") != c.change.id:
+            errs.append(f"trace.yaml 的 change_id 应为 {c.change.id}")
+        for key in ("success_criteria", "acceptance_criteria", "tasks", "tests", "monitors"):
+            ids = _ids(c.trace.get(key))
+            dup = sorted({i for i in ids if ids.count(i) > 1})
+            if dup:
+                errs.append(f"trace.yaml 的 {key} 里有重复的 ID：{', '.join(dup)}")
+    return _result("G0", "status.yaml 和 trace.yaml 结构合法", errs)
+
+
+def g1_approved_unchanged(c: Context) -> Result:
+    latest: dict[str, dict] = {}
+    for a in c.status.get("approvals", []):
+        if a["decision"] == "approved":
+            latest[a["artifact"]] = a
+    errs = []
+    for artifact, a in latest.items():
+        path = c.change.path(artifact)
+        if not path.is_file():
+            errs.append(f"{artifact} 已被批准，但文件不存在了")
+        elif sha256(path) != a["sha256"]:
+            errs.append(f"{artifact} 在 {a['at']} 被 {a['by']} 批准后又被修改。已批准的文档只能通过变更请求修改")
+    return _result("G1", "已批准的文档未被改动", errs)
+
+
+# ---------- plan ----------
+
+def p1_intent_answers(c: Context) -> Result:
+    if c.intent is None:
+        return _result("P1", "intent.md 四个必答问题有内容", ["intent.md 不存在"])
+    secs = md.sections(c.body(c.intent))
+    errs = [f"小节“{k}”缺失或没有实质内容" for k in INTENT_REQUIRED if not md.has_content(md.find_section(secs, k))]
+    if not md.id_blocks(c.body(c.intent), "SC"):
+        errs.append("小节“成功标准”里没有任何 `### SC-n` 条目")
+    return _result("P1", "intent.md 四个必答问题有内容", errs)
+
+
+def p2_success_criteria(c: Context) -> Result:
+    title = "每条成功标准可度量，或说明了为何不可度量"
+    blocks = md.id_blocks(c.body(c.intent), "SC")
+    in_trace = c.trace.get("success_criteria") or []
+    errs = _sync("成功标准", set(blocks), set(_ids(in_trace)), "intent.md")
+    for sc_id, (name, _) in blocks.items():
+        if md.is_blank_value(name):
+            errs.append(f"intent.md 的 {sc_id} 没有名称")
+    for sc in in_trace:
+        if sc.get("measurable") is True and not sc.get("metric"):
+            errs.append(f"{sc.get('id')} 标为可度量，但没有 metric")
+        if sc.get("measurable") is False and not sc.get("reason"):
+            errs.append(f"{sc.get('id')} 标为不可度量，但没有写 reason")
+    return _result("P2", title, errs)
+
+
+def p3_assumptions_present(c: Context) -> Result:
+    secs = md.sections(c.body(c.intent))
+    errs = [f"intent.md 缺少小节“{k}”" for k in ("AI 做的假设", "待定问题") if md.find_section(secs, k) is None]
+    return _result("P3", "intent.md 有“假设”和“待定问题”两节", errs)
+
+
+# ---------- design ----------
+
+def d1_sc_covered(c: Context) -> Result:
+    scs = set(_ids(c.trace.get("success_criteria")))
+    covered: set[str] = set()
+    errs = []
+    for ac in c.trace.get("acceptance_criteria") or []:
+        refs = set(ac.get("satisfies") or [])
+        covered |= refs
+        if refs - scs:
+            errs.append(f"{ac.get('id')} 引用了不存在的成功标准：{', '.join(sorted(refs - scs))}")
+    if scs - covered:
+        errs.append(f"没有被任何验收标准覆盖的成功标准：{', '.join(sorted(scs - covered))}")
+    return _result("D1", "每条成功标准至少被一条验收标准覆盖", errs)
+
+
+def d2_ac_decidable(c: Context) -> Result:
+    title = "每条验收标准有前置条件、操作、预期结果"
+    if c.spec is None:
+        return _result("D2", title, ["spec.md 不存在"])
+    blocks = md.id_blocks(c.body(c.spec), "AC")
+    errs = _sync("验收标准", set(blocks), set(_ids(c.trace.get("acceptance_criteria"))), "spec.md")
+    if not blocks:
+        errs.append("spec.md 里没有任何 `### AC-n` 条目")
+    for ac_id, (name, content) in blocks.items():
+        if md.is_blank_value(name):
+            errs.append(f"{ac_id} 没有名称")
+        f = md.fields(content)
+        missing = [k for k in AC_FIELDS if md.is_blank_value(f.get(k))]
+        if missing:
+            errs.append(f"{ac_id} 缺少：{'、'.join(missing)}")
+    return _result("D2", title, errs)
+
+
+def d3_no_open_questions(c: Context) -> Result:
+    errs = []
+    for name, text in (("intent.md", c.intent), ("spec.md", c.spec)):
+        if text is None:
+            continue
+        for q in md.open_questions(md.find_section(md.sections(c.body(text)), "待定问题")):
+            errs.append(f"{name} 有未回答的待定问题：{q}")
+    return _result("D3", "待定问题已清空", errs)
+
+
+# ---------- architect ----------
+
+def _closure(tasks: list[dict]) -> tuple[dict[str, set[str]], list[str]]:
+    """每个任务的全部（传递）依赖；同时报告环。"""
+    deps = {t["id"]: set(t.get("depends_on") or []) for t in tasks}
+    cycles: list[str] = []
+    done: dict[str, set[str]] = {}
+
+    def visit(node: str, stack: list[str]) -> set[str]:
+        if node in done:
+            return done[node]
+        if node in stack:
+            cycles.append(" → ".join(stack[stack.index(node):] + [node]))
+            return set()
+        acc: set[str] = set()
+        for d in deps.get(node, ()):  # 不存在的依赖由 A1 另行报告
+            if d in deps:
+                acc |= {d} | visit(d, stack + [node])
+        done[node] = acc
+        return acc
+
+    for t in deps:
+        visit(t, [])
+    return done, sorted(set(cycles))
+
+
+def a1_trace_complete(c: Context) -> Result:
+    t = c.trace
+    scs = {s["id"]: s for s in t.get("success_criteria") or []}
+    acs = set(_ids(t.get("acceptance_criteria")))
+    tasks = t.get("tasks") or []
+    tests = t.get("tests") or []
+    monitors = t.get("monitors") or []
+    task_ids = set(_ids(tasks))
+    errs = []
+
+    # 规则 1：SC → AC
+    errs += d1_sc_covered(c).messages
+    # 规则 2：AC → dev 任务、测试
+    dev_cover = {a for x in tasks if x.get("role") == "dev" for a in x.get("covers") or []}
+    test_cover = {a for x in tests for a in x.get("verifies") or []}
+    if acs - dev_cover:
+        errs.append(f"没有 dev 任务覆盖的验收标准：{', '.join(sorted(acs - dev_cover))}")
+    if acs - test_cover:
+        errs.append(f"没有测试验证的验收标准：{', '.join(sorted(acs - test_cover))}")
+    # 规则 3：可度量的 SC → 监控项
+    monitored = {m.get("measures") for m in monitors}
+    unmonitored = sorted(i for i, s in scs.items() if s.get("measurable") and i not in monitored)
+    if unmonitored:
+        errs.append(f"可度量但没有监控项的成功标准：{', '.join(unmonitored)}")
+    # 规则 4：引用都存在
+    for x in tasks:
+        bad = set(x.get("covers") or []) - acs
+        if bad:
+            errs.append(f"{x['id']} 覆盖了不存在的验收标准：{', '.join(sorted(bad))}")
+        bad = set(x.get("depends_on") or []) - task_ids
+        if bad:
+            errs.append(f"{x['id']} 依赖了不存在的任务：{', '.join(sorted(bad))}")
+    for x in tests:
+        bad = set(x.get("verifies") or []) - acs
+        if bad:
+            errs.append(f"{x['id']} 验证了不存在的验收标准：{', '.join(sorted(bad))}")
+        if x.get("task") not in task_ids:
+            errs.append(f"{x['id']} 所属的任务 {x.get('task')} 不存在")
+    for m in monitors:
+        if m.get("measures") not in scs:
+            errs.append(f"{m.get('id')} 指向不存在的成功标准 {m.get('measures')}")
+    # 规则 5：文档与 trace 的 ID 一致
+    errs += _sync("成功标准", set(md.id_blocks(c.body(c.intent), "SC")), set(scs), "intent.md")
+    errs += _sync("验收标准", set(md.id_blocks(c.body(c.spec), "AC")), acs, "spec.md")
+    if c.plan is None:
+        errs.append("tech-plan.md 不存在")
+    else:
+        body = c.body(c.plan)
+        errs += _sync("任务", set(md.id_blocks(body, "T")), task_ids, "tech-plan.md")
+        errs += _sync("测试", set(md.id_blocks(body, "TS")), set(_ids(tests)), "tech-plan.md")
+        section = md.find_section(md.sections(body), "监控") or ""
+        in_doc = {row[0] for row in md.table_rows(section) if row and row[0].startswith("M-")}
+        errs += _sync("监控项", in_doc, set(_ids(monitors)), "tech-plan.md")
+    # 规则 6：无环
+    _, cycles = _closure(tasks)
+    errs += [f"任务依赖成环：{cyc}" for cyc in cycles]
+    return _result("A1", "追溯链完整", errs)
+
+
+def a2_contracts_valid(c: Context) -> Result:
+    root = c.change.project.root / "contracts"
+    errs: list[str] = []
+    notes: list[str] = []
+
+    def load(name: str):
+        path = root / name
+        if not path.is_file():
+            notes.append(f"contracts/{name} 不存在，跳过")
+            return None
+        try:
+            return yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as e:
+            errs.append(f"contracts/{name} 不是合法的 YAML：{str(e).splitlines()[0]}")
+            return None
+
+    api = load("api.openapi.yaml")
+    if api is not None and not (isinstance(api, dict) and "openapi" in api and isinstance(api.get("paths"), dict)):
+        errs.append("contracts/api.openapi.yaml 缺少 openapi 或 paths")
+    ui = load("ui-manifest.yaml")
+    if ui is not None:
+        if not (isinstance(ui, dict) and isinstance(ui.get("pages"), list)):
+            errs.append("contracts/ui-manifest.yaml 缺少 pages 列表")
+        else:
+            seen: dict[str, str] = {}
+            for page in ui["pages"]:
+                for item in (page.get("states") or []) + (page.get("elements") or []):
+                    tid = item.get("testid")
+                    if tid and tid in seen:
+                        errs.append(f"testid 重复：{tid}（页面 {seen[tid]} 和 {page.get('id')}）")
+                    elif tid:
+                        seen[tid] = page.get("id")
+    sql = root / "schema.sql"
+    if not sql.is_file():
+        notes.append("contracts/schema.sql 不存在，跳过")
+    elif not sql.read_text(encoding="utf-8").strip():
+        errs.append("contracts/schema.sql 是空文件")
+    r = _result("A2", "契约文件语法合法", errs)
+    if not errs:
+        r.messages = notes
+    return r
+
+
+def _static_prefix(glob: str) -> str:
+    for i, ch in enumerate(glob):
+        if ch in "*?[":
+            return glob[:i]
+    return glob
+
+
+def _may_overlap(a: str, b: str) -> bool:
+    """保守判断两个 glob 是否可能匹配到同一个文件：比较通配符之前的固定前缀。"""
+    pa, pb = _static_prefix(a), _static_prefix(b)
+    if pa == a and pb == b:
+        return a == b
+    return pa.startswith(pb) or pb.startswith(pa)
+
+
+def a3_scopes_disjoint(c: Context) -> Result:
+    tasks = c.trace.get("tasks") or []
+    closure, _ = _closure(tasks)
+    errs = []
+    for i, x in enumerate(tasks):
+        for y in tasks[i + 1:]:
+            if y["id"] in closure.get(x["id"], ()) or x["id"] in closure.get(y["id"], ()):
+                continue  # 有先后依赖的任务不会并行
+            hit = [(p, q) for p in x.get("scope") or [] for q in y.get("scope") or [] if _may_overlap(p, q)]
+            if hit:
+                errs.append(f"{x['id']} 和 {y['id']} 可并行但文件范围可能重叠：{hit[0][0]} 与 {hit[0][1]}")
+    return _result("A3", "并行任务的文件范围不重叠", errs)
+
+
+def a4_review_clean(c: Context) -> Result:
+    title = "审查已完成且没有未解决的阻断项"
+    section = md.find_section(md.sections(c.body(c.plan)), "审查结论")
+    if section is None:
+        return _result("A4", title, ["tech-plan.md 缺少小节“审查结论”"])
+    errs = []
+    if md.fields(section).get("审查状态") != "已完成":
+        errs.append("审查尚未完成（“审查状态”不是“已完成”）")
+    for row in md.table_rows(section):
+        if len(row) < 4 or not row[2]:
+            continue
+        if "阻断" in row[1] and row[3] != "已解决":
+            errs.append(f"未解决的阻断项 #{row[0]}：{row[2]}")
+    return _result("A4", title, errs)
+
+
+def a5_migration_plan(c: Context) -> Result:
+    title = "有破坏性契约变更或走 critical 通道时，有迁移和回滚方案"
+    secs = md.sections(c.body(c.plan))
+    breaking = [r[0] for r in md.table_rows(md.find_section(secs, "契约改动") or "") if len(r) >= 3 and r[2].startswith("否")]
+    critical = c.status.get("lane") == "critical"
+    if not breaking and not critical:
+        return Result("A5", title, "pass", ["未声明破坏性变更，通道不是 critical，无需迁移方案"])
+    f = md.fields(md.find_section(secs, "数据迁移与回滚") or "")
+    missing = [k for k in ("迁移步骤", "回滚步骤") if md.is_blank_value(f.get(k))]
+    why = "通道为 critical" if critical else f"声明了破坏性变更（{'、'.join(breaking)}）"
+    return _result("A5", title, [f"{why}，但“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
+
+
+STAGE_CHECKS = {
+    "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
+    "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
+    "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan],
+}
+
+
+def run(change: Change, stage: str) -> list[Result]:
+    c = Context(change)
+    results = [g0_structure(c), g1_approved_unchanged(c)]
+    structure_ok = results[0].status == "pass"
+    for check in STAGE_CHECKS.get(stage, []):
+        if structure_ok:
+            results.append(check(c))
+        else:  # 结构不合法时，后面的检查读不到可靠的数据
+            results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
+    return results
+
+
+def passed(results: list[Result]) -> bool:
+    return all(r.status != "fail" for r in results)

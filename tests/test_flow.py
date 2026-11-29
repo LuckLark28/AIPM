@@ -1,0 +1,270 @@
+"""端到端流转和各项闸门的行为。"""
+from __future__ import annotations
+
+import copy
+
+from aipm import md
+from aipm.repo import sha256
+
+from conftest import PLAN_BODY, SPEC_BODY, TRACE_REST
+
+
+def failed(checks: dict, check_id: str) -> str:
+    """断言该检查失败，返回它的全部失败原因。"""
+    assert checks[check_id]["status"] == "fail", checks[check_id]
+    return "\n".join(checks[check_id]["messages"])
+
+
+# ---------- 完整流转 ----------
+
+def test_full_flow_plan_to_develop(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0
+    assert (ws.status()["stage"], ws.status()["state"]) == ("plan", "awaiting_approval")
+
+    assert ws.run("approve", "--by", "alice")[0] == 0
+    s = ws.status()
+    assert (s["stage"], s["state"]) == ("design", "in_progress")
+    assert s["approvals"][0]["artifact"] == "intent.md"
+    assert s["approvals"][0]["sha256"] == sha256(ws.dir / "intent.md")
+    # spec.md 记下了它所依据的 intent 版本
+    front, _ = md.split_front_matter((ws.dir / "spec.md").read_text(encoding="utf-8"))
+    assert front["intent_sha256"] == sha256(ws.dir / "intent.md")
+    assert front["change_id"] == "CHG-0001"
+
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "注册后进入引导"}])
+    assert ws.run("submit")[0] == 0
+    assert ws.run("approve", "--by", "alice")[0] == 0
+    assert ws.status()["stage"] == "architect"
+
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    ws.write_trace(**TRACE_REST)
+    code, out = ws.run("submit")
+    assert code == 0, out
+    s = ws.status()
+    # feature 通道的 architect 没有人工闸门，直接进入 develop
+    assert (s["stage"], s["state"]) == ("develop", "in_progress")
+    assert set(s["tasks"]) == {"T-01", "T-02"} and set(s["tests"]) == {"TS-01"}
+    assert s["tasks"]["T-01"]["status"] == "pending"
+    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "spec.md"]
+
+
+def test_develop_stage_not_implemented_in_m1(ws):
+    ws.to_architect_filled()
+    assert ws.run("submit")[0] == 0
+    code, out = ws.run("submit")
+    assert code == 2 and "尚未实现" in out
+
+
+# ---------- plan ----------
+
+def test_untouched_template_fails_structure_then_plan_gate(ws):
+    checks = ws.check()
+    assert "success_criteria" in failed(checks, "G0")
+    assert checks["P1"]["status"] == "skip"
+    # 只补 trace、不填 intent 正文：模板占位内容不算回答
+    ws.write_trace(success_criteria=[{"id": "SC-1", "statement": "x", "measurable": False, "reason": "y"},
+                                     {"id": "SC-2", "statement": "x", "measurable": False, "reason": "y"}])
+    checks = ws.check()
+    msg = failed(checks, "P1")
+    assert all(k in msg for k in ("解决谁的问题", "核心价值", "最小场景"))
+    assert "没有名称" in failed(checks, "P2")
+    assert ws.run("submit")[0] == 1
+    assert ws.status()["state"] == "in_progress"
+
+
+def test_intent_and_trace_ids_must_match(ws):
+    ws.to_plan_filled()
+    ws.write_trace(success_criteria=[{"id": "SC-9", "statement": "x", "measurable": False, "reason": "y"}])
+    msg = failed(ws.check(), "P2")
+    assert "SC-1" in msg and "SC-9" in msg
+
+
+def test_missing_assumptions_section(ws):
+    ws.to_plan_filled()
+    path = ws.dir / "intent.md"
+    path.write_text(path.read_text(encoding="utf-8").split("## 6. AI 做的假设")[0], encoding="utf-8")
+    msg = failed(ws.check(), "P3")
+    assert "AI 做的假设" in msg and "待定问题" in msg
+
+
+# ---------- 审批 ----------
+
+def test_approved_document_cannot_change(ws):
+    ws.to_design()
+    path = ws.dir / "intent.md"
+    path.write_text(path.read_text(encoding="utf-8") + "\n偷偷加一句\n", encoding="utf-8")
+    assert "批准后又被修改" in failed(ws.check(), "G1")
+    assert ws.run("submit")[0] == 1
+
+
+def test_agent_session_cannot_approve(ws, monkeypatch):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0
+    monkeypatch.setenv("AIPM_ROLE", "planner")
+    code, out = ws.run("approve", "--by", "alice")
+    assert code == 2 and "只能由人" in out
+    assert ws.status()["state"] == "awaiting_approval"
+
+
+def test_reject_returns_to_in_progress_and_is_recorded(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0
+    assert ws.run("reject", "--by", "bob", "--reason", "成功标准太虚")[0] == 0
+    s = ws.status()
+    assert (s["stage"], s["state"]) == ("plan", "in_progress")
+    assert s["approvals"][-1]["decision"] == "rejected" and s["approvals"][-1]["comment"] == "成功标准太虚"
+    # 被驳回的版本不构成“已批准”，改完可以再提交
+    path = ws.dir / "intent.md"
+    path.write_text(path.read_text(encoding="utf-8") + "\n补充说明\n", encoding="utf-8")
+    assert ws.run("submit")[0] == 0
+    assert ws.run("approve", "--by", "bob")[0] == 0
+
+
+def test_approve_requires_pending_approval_and_rechecks(ws):
+    ws.to_plan_filled()
+    assert ws.run("approve", "--by", "alice")[0] == 2  # 还没提交
+    assert ws.run("submit")[0] == 0
+    ws.write_trace(success_criteria=[])  # 提交之后把文档改坏
+    assert ws.run("approve", "--by", "alice")[0] == 1
+    assert ws.status()["state"] == "awaiting_approval"
+
+
+# ---------- design ----------
+
+def test_design_gate_failures(ws):
+    ws.to_design()
+    checks = ws.check()  # spec.md 还是模板
+    assert "SC-1" in failed(checks, "D1")
+    assert "没有名称" in failed(checks, "D2")
+
+    ws.write_body("spec.md", SPEC_BODY.replace("- 操作：点击“完成注册”", "- 操作："))
+    ws.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "s"}])
+    assert "AC-1 缺少：操作" in failed(ws.check(), "D2")
+
+    ws.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-7"], "statement": "s"}])
+    msg = failed(ws.check(), "D1")
+    assert "不存在的成功标准：SC-7" in msg and "没有被任何验收标准覆盖" in msg
+
+
+def test_open_question_blocks_design_exit(ws):
+    ws.to_design_filled()
+    assert ws.check()["D3"]["status"] == "pass"  # 空的 `- [ ]` 不算问题
+    ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [ ] 引导是否需要支持多语言？"))
+    assert "多语言" in failed(ws.check(), "D3")
+    assert ws.run("submit")[0] == 1
+
+
+# ---------- architect ----------
+
+def test_trace_completeness_rules(ws):
+    ws.to_architect_filled()
+    assert ws.check()["A1"]["status"] == "pass"
+
+    rest = copy.deepcopy(TRACE_REST)
+    rest["tests"], rest["monitors"] = [], []
+    rest["tasks"][0]["role"] = "test"
+    ws.write_trace(**rest)
+    msg = failed(ws.check(), "A1")
+    assert "没有 dev 任务覆盖的验收标准：AC-1" in msg
+    assert "没有测试验证的验收标准：AC-1" in msg
+    assert "可度量但没有监控项的成功标准：SC-1" in msg
+    assert "tech-plan.md 里有、trace.yaml 里没有的测试：TS-01" in msg
+    assert "tech-plan.md 里有、trace.yaml 里没有的监控项：M-1" in msg
+
+
+def test_dangling_references_and_cycles(ws):
+    ws.to_architect_filled()
+    rest = copy.deepcopy(TRACE_REST)
+    rest["tasks"][0]["depends_on"] = ["T-02"]
+    rest["tasks"][1]["depends_on"] = ["T-01"]
+    rest["tests"][0]["task"] = "T-09"
+    rest["tasks"][1]["covers"] = ["AC-5"]
+    ws.write_trace(**rest)
+    msg = failed(ws.check(), "A1")
+    assert "任务依赖成环" in msg
+    assert "TS-01 所属的任务 T-09 不存在" in msg
+    assert "T-02 覆盖了不存在的验收标准：AC-5" in msg
+
+
+def test_parallel_scope_overlap(ws):
+    ws.to_architect_filled()
+    rest = copy.deepcopy(TRACE_REST)
+    rest["tasks"][1]["scope"] = ["src/onboarding/steps/**"]
+    ws.write_trace(**rest)
+    assert "T-01 和 T-02" in failed(ws.check(), "A3")
+    # 有先后依赖就不会并行，允许重叠
+    rest["tasks"][1]["depends_on"] = ["T-01"]
+    ws.write_trace(**rest)
+    assert ws.check()["A3"]["status"] == "pass"
+
+
+def test_review_must_be_done_and_clean(ws):
+    ws.to_architect_filled()
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：未开始"))
+    assert "审查尚未完成" in failed(ws.check(), "A4")
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    assert "未解决的阻断项 #1" in failed(ws.check(), "A4")
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 | 可以补充埋点说明 | 未解决 |",
+                                                    "| 1 | 阻断 | 可以补充埋点说明 | 已解决 |"))
+    assert ws.check()["A4"]["status"] == "pass"
+
+
+def test_breaking_change_needs_migration_plan(ws):
+    ws.to_architect_filled()
+    breaking = PLAN_BODY.replace("| 新增引导页 | 是 |", "| 删除旧字段 | 否 |")
+    ws.write_body("tech-plan.md", breaking)
+    assert "迁移步骤、回滚步骤" in failed(ws.check(), "A5")
+    ws.write_body("tech-plan.md", breaking.replace("- 迁移步骤：", "- 迁移步骤：先双写再切换")
+                  .replace("- 回滚步骤：", "- 回滚步骤：切回旧字段"))
+    assert ws.check()["A5"]["status"] == "pass"
+
+
+def test_contract_files_are_validated(ws):
+    ws.to_architect_filled()
+    contracts = ws.root / "contracts"
+    (contracts / "api.openapi.yaml").write_text("openapi: 3.1.0\ninfo: {title: t, version: '1'}\n", encoding="utf-8")
+    (contracts / "ui-manifest.yaml").write_text(
+        "pages:\n  - id: a\n    states: [{id: ready, testid: dup}]\n    elements: [{testid: dup, kind: button}]\n",
+        encoding="utf-8")
+    msg = failed(ws.check(), "A2")
+    assert "缺少 openapi 或 paths" in msg and "testid 重复：dup" in msg
+
+
+# ---------- 通道 ----------
+
+def test_critical_lane_requires_human_approval_of_tech_plan(tmp_path, monkeypatch, capsys):
+    from conftest import Workspace
+    from aipm import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AIPM_ROLE", raising=False)
+    assert cli.main(["init"]) == 0
+    assert cli.main(["new", "--title", "支付改造", "--lane", "critical", "--by", "alice", "--no-branch"]) == 0
+    ws = Workspace(tmp_path, capsys)
+    ws.to_architect_filled()
+    assert "通道为 critical" in failed(ws.check(), "A5")
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("- 迁移步骤：", "- 迁移步骤：无数据变更")
+                  .replace("- 回滚步骤：", "- 回滚步骤：回退版本"))
+    assert ws.run("submit")[0] == 0
+    assert (ws.status()["stage"], ws.status()["state"]) == ("architect", "awaiting_approval")
+    assert ws.run("approve", "--by", "alice")[0] == 0
+    s = ws.status()
+    assert s["stage"] == "develop" and s["approvals"][-1]["artifact"] == "tech-plan.md"
+
+
+def test_lanes_outside_m1_are_refused(ws):
+    code, out = ws.run("new", "--title", "修个错别字", "--lane", "minor", "--by", "alice", "--no-branch")
+    assert code == 2 and "M4" in out
+    assert not (ws.root / "changes" / "CHG-0002").exists()
+
+
+def test_change_ids_increment_and_status_lists_all(ws):
+    assert ws.run("new", "--title", "第二个", "--by", "alice", "--no-branch")[0] == 0
+    code, out = ws.run("status", "--all")
+    assert code == 0 and "CHG-0001" in out and "CHG-0002" in out
+    # 有多个进行中的变更时必须指定
+    code, out = ws.run("check")
+    assert code == 2 and "--change" in out
+    assert ws.run("check", "--change", "CHG-0002")[0] == 1

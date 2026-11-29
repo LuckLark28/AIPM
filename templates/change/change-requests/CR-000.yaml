@@ -1,0 +1,48 @@
+# 变更请求。由 develop 阶段的 agent 通过 `aipm cr new` 创建。
+# 标注“引擎填写”的字段，提出方不要填。
+id: CR-000
+change_id: CHG-0000
+raised_by: dev                   # dev | test | e2e | arbiter
+raised_at: "2026-01-01T00:00:00Z"
+blocking_tasks: [T-01]
+
+# 要改哪一层：test | tech-plan | contract | spec | intent
+target: contract
+
+# target 为 test 时必填：被争议的测试
+disputed_test: null
+
+# 主张：一两句话说明上游哪里有问题
+claim: 契约要求分页接口返回 total，但 AC-4 要求无限滚动，不需要 total，且该表计数很慢
+
+# 证据：必须引用具体条款。没有证据的 CR 会被直接驳回
+evidence:
+  - ref: spec.md#AC-4
+    quote: 列表滚动到底部时自动加载下一页
+  - ref: contracts/api.openapi.yaml#/paths/~1orders/get
+    quote: "required: [items, total]"
+
+# 建议的改法：具体到改哪个文件的哪一处
+proposed_change: 从响应中移除 total，新增可选字段 next_cursor
+
+# ---- 以下由引擎填写 ----
+level: L2                        # dispute | L1 | L2 | L3 | L4，由 target 和实际涉及的文件决定
+breaking: true                   # 仅 target 为 contract 时有值
+requires_human: true
+status: open                     # open | under_review | accepted | rejected | applied
+
+# target 为 test 时，仲裁 agent 的输出
+arbitration: null
+# verdict: test_wrong            # code_wrong | test_wrong | spec_ambiguous | undecided
+# cited_clauses: [spec.md#AC-4]
+# reasoning: ""
+
+resolution: null
+# decision: accepted             # accepted | rejected
+# decided_by: "<裁决方>"
+# decided_at: "2026-01-01T00:00:00Z"
+# reason: ""
+# invalidated:                   # 被采纳后需要重做的范围
+#   tasks: [T-01]
+#   tests: [TS-03]
+# applied_at: null               # 上游文档改完并重新通过闸门的时间

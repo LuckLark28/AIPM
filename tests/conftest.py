@@ -1,0 +1,218 @@
+"""测试夹具：在临时目录里建一个项目，并提供把各阶段文档填好的辅助函数。"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from aipm import cli, md
+
+INTENT_BODY = """
+# Intent：新手引导
+
+## 1. 解决谁的问题
+
+刚注册的用户不知道第一步该做什么，三成的人注册后没有任何操作就离开。
+
+## 2. 核心价值
+
+注册后一分钟内完成第一次有效操作。
+
+## 3. 最小场景
+
+1. 用户完成注册
+2. 进入三步引导
+3. 完成第一次创建
+
+## 4. 成功标准
+
+### SC-1 首周留存
+
+- 表述：新用户首周留存提升
+- 是否可度量：是
+- 指标：d7_retention
+- 目标：≥ 35%
+- 观察窗口：30 天
+
+## 5. 不做什么
+
+- 不做老用户的功能引导
+
+## 6. AI 做的假设
+
+| # | 假设 | 如果不成立会影响什么 |
+|---|---|---|
+| 1 | 引导只在首次登录出现 | 需要增加重复触发的规则 |
+
+## 7. 待定问题
+
+- [x] 引导能否跳过？可以
+"""
+
+SPEC_BODY = """
+# Spec：新手引导
+
+## 1. 功能细节
+
+### 1.1 引导流程
+
+注册完成后跳转到引导页，共三步，可随时跳过。
+
+## 2. 验收标准
+
+### AC-1 注册后进入引导
+
+- 对应成功标准：SC-1
+- 前置条件：用户刚完成注册
+- 操作：点击“完成注册”
+- 预期结果：进入引导第一步
+
+## 7. AI 做的假设
+
+| # | 假设 | 如果不成立会影响什么 |
+|---|---|---|
+| 1 | 引导三步 | 页面数量变化 |
+
+## 8. 待定问题
+
+- [ ]
+"""
+
+PLAN_BODY = """
+# Tech Plan：新手引导
+
+## 1. 方案概述
+
+新增引导页和跳转逻辑。
+
+## 2. 契约改动
+
+| 文件 | 改动摘要 | 是否向后兼容 |
+|---|---|---|
+| `contracts/ui-manifest.yaml` | 新增引导页 | 是 |
+
+## 3. 数据迁移与回滚
+
+- 迁移步骤：
+- 回滚步骤：
+- 回滚后数据是否有损：
+
+## 4. 任务
+
+### T-01 引导页实现
+
+- 执行角色：dev
+
+### T-02 跳转逻辑单测
+
+- 执行角色：test
+
+## 5. 测试设计
+
+### TS-01 注册后跳转
+
+- 类型：unit
+
+## 6. 监控
+
+| 监控项 | 对应成功标准 | 指标来源 | 目标 | 事故阈值 |
+|---|---|---|---|---|
+| M-1 | SC-1 | analytics | >= 0.35 | < 0.20 |
+
+## 8. 审查结论
+
+- 审查状态：已完成
+
+| # | 级别 | 意见 | 状态 |
+|---|---|---|---|
+| 1 | 建议 | 可以补充埋点说明 | 未解决 |
+"""
+
+TRACE_SC = [{"id": "SC-1", "statement": "新用户首周留存提升", "measurable": True,
+             "metric": {"name": "d7_retention", "target": ">= 0.35", "window_days": 30}}]
+TRACE_AC = [{"id": "AC-1", "satisfies": ["SC-1"], "statement": "注册后进入引导"}]
+TRACE_REST = {
+    "tasks": [
+        {"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": ["src/onboarding/**"], "depends_on": []},
+        {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": ["tests/unit/onboarding/**"], "depends_on": []},
+    ],
+    "tests": [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02",
+               "path": "tests/unit/onboarding/redirect.test.ts"}],
+    "monitors": [{"id": "M-1", "measures": "SC-1", "source": "analytics", "query": "d7_retention",
+                  "target": ">= 0.35", "slo_breach": "< 0.20"}],
+}
+
+
+class Workspace:
+    def __init__(self, root: Path, capsys):
+        self.root = root
+        self.capsys = capsys
+        self.dir = root / "changes" / "CHG-0001"
+
+    def run(self, *argv: str) -> tuple[int, str]:
+        """运行一条 aipm 命令，返回 (退出码, 标准输出 + 标准错误)。"""
+        self.capsys.readouterr()
+        code = cli.main(list(argv))
+        out = self.capsys.readouterr()
+        return code, out.out + out.err
+
+    def check(self, stage: str | None = None) -> dict[str, dict]:
+        """返回 {检查 ID: 结果}。"""
+        _, out = self.run("check", "--json", *(["--stage", stage] if stage else []))
+        return {c["id"]: c for c in json.loads(out)["checks"]}
+
+    def status(self) -> dict:
+        return yaml.safe_load((self.dir / "status.yaml").read_text(encoding="utf-8"))
+
+    def write_body(self, name: str, body: str) -> None:
+        """保留引擎生成的 front matter，只替换正文。"""
+        path = self.dir / name
+        text = path.read_text(encoding="utf-8")
+        front = text[: len(text) - len(md.split_front_matter(text)[1])]
+        path.write_text(front + body, encoding="utf-8")
+
+    def trace(self) -> dict:
+        return yaml.safe_load((self.dir / "trace.yaml").read_text(encoding="utf-8"))
+
+    def write_trace(self, **parts) -> None:
+        data = self.trace()
+        data.update(copy.deepcopy(parts))
+        (self.dir / "trace.yaml").write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    # 把变更推进到指定阶段的开头
+    def to_plan_filled(self):
+        self.write_body("intent.md", INTENT_BODY)
+        self.write_trace(success_criteria=TRACE_SC)
+
+    def to_design(self):
+        self.to_plan_filled()
+        assert self.run("submit")[0] == 0
+        assert self.run("approve", "--by", "alice")[0] == 0
+
+    def to_design_filled(self):
+        self.to_design()
+        self.write_body("spec.md", SPEC_BODY)
+        self.write_trace(acceptance_criteria=TRACE_AC)
+
+    def to_architect(self):
+        self.to_design_filled()
+        assert self.run("submit")[0] == 0
+        assert self.run("approve", "--by", "alice")[0] == 0
+
+    def to_architect_filled(self):
+        self.to_architect()
+        self.write_body("tech-plan.md", PLAN_BODY)
+        self.write_trace(**TRACE_REST)
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch, capsys) -> Workspace:
+    monkeypatch.chdir(tmp_path)
+    for var in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    assert cli.main(["init"]) == 0
+    assert cli.main(["new", "--title", "新手引导", "--by", "alice", "--no-branch"]) == 0
+    return Workspace(tmp_path, capsys)

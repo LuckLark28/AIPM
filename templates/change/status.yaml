@@ -1,0 +1,53 @@
+# 运行状态。只由引擎写，人和 agent 都不直接编辑。
+change_id: CHG-0000
+title: 一句话说明这个变更
+branch: chg/CHG-0000
+
+origin:
+  type: human                    # human | metrics | feedback | ticket | incident | postmortem
+  refs: []
+
+lane: feature                    # hotfix | minor | feature | critical
+lane_history:
+  - lane: feature
+    at: "2026-01-01T00:00:00Z"
+    by: triager                  # triager | ci | 人的标识
+    reason: 新增用户可见功能
+
+stage: plan                      # plan | design | architect | develop | deploy | maintain
+state: in_progress               # in_progress | awaiting_approval | blocked | done | cancelled
+blocked_reason: null             # blocked 时填：CR 编号或 circuit_breaker
+
+baseline_commit: null            # architect 完成时的提交，三个开发 worktree 的起点
+
+approvals: []
+# - stage: plan
+#   artifact: intent.md
+#   sha256: "<审批时文件内容的哈希>"
+#   decision: approved           # approved | rejected
+#   by: "<审批人>"
+#   at: "2026-01-01T00:00:00Z"
+#   comment: ""
+
+tasks: {}
+# T-01:
+#   status: pending              # pending | in_progress | blocked | done
+#   blocked_by: null             # CR 编号
+
+tests: {}
+# TS-01:
+#   status: pending              # pending | written | passing | failing | disputed
+#   fix_attempts: 0              # dev 已尝试修复的次数
+#   disputes: 0                  # 被争议的次数
+
+change_requests:
+  open: []
+  l2_plus_count: 0               # 用于熔断
+
+outcome: null
+# evaluated_at: "2026-02-01T00:00:00Z"
+# criteria:
+#   SC-1: met                    # met | not_met | not_evaluated
+
+created_at: "2026-01-01T00:00:00Z"
+updated_at: "2026-01-01T00:00:00Z"

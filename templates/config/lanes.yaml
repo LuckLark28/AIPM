@@ -1,0 +1,86 @@
+# 通道定义和升级规则。说明见 docs/design/01-protocol.md 第 7 节。
+# 路径里的 @名字 引用 aipm.yaml 的 paths。
+version: 1
+
+lanes:
+  hotfix:
+    rank: 0
+    stages: [develop, deploy]
+    human_gates: [deploy]
+    entry:
+      origin: [incident]         # 只有事故能进这条通道
+      requires: [rollback_attempted_or_inapplicable]
+    limits:
+      forbid_paths: ["@contracts", "@migrations", "@sensitive"]
+      max_files_changed: 10
+      max_lines_changed: 200
+      require: [regression_test] # diff 中必须包含新增的、修复前失败修复后通过的测试
+    followup:
+      postmortem_candidate: true # 上线后自动起草复盘 intent
+
+  minor:
+    rank: 1
+    stages: [plan, architect, develop, deploy]
+    intent_template: intent-lite.md
+    human_gates: [architect, deploy]   # architect 出口合并审批 intent 和 tech-plan
+    limits:
+      forbid_paths: ["@contracts", "@sensitive"]
+      forbid: [new_acceptance_criteria]
+
+  feature:
+    rank: 2
+    stages: [plan, design, architect, develop, deploy, maintain]
+    intent_template: intent.md
+    human_gates: [plan, design, deploy]
+    limits: {}
+
+  critical:
+    rank: 3
+    stages: [plan, design, architect, develop, deploy, maintain]
+    intent_template: intent.md
+    human_gates: [plan, design, architect, deploy]
+    limits:
+      require: [rollback_plan, staged_rollout]
+
+# 升级规则。CI 在每次推送时用变更分支相对主干的 diff 逐条判定。
+# 命中后，变更的通道提升到至少 min_lane；只升不降。
+escalation_rules:
+  - id: contracts-changed
+    when:
+      paths_changed: ["@contracts"]
+    min_lane: feature
+    reason: 修改了契约
+
+  - id: acceptance-criteria-added
+    when:
+      trace_added: [acceptance_criteria]
+    min_lane: feature
+    reason: 新增了验收标准，属于产品行为变化
+
+  - id: sensitive-paths-touched
+    when:
+      paths_changed: ["@sensitive"]
+    min_lane: critical
+    reason: 触及认证或支付相关代码
+
+  - id: schema-breaking
+    when:
+      contract_breaking: [schema]
+    min_lane: critical
+    reason: 数据模型有破坏性变更，需要数据迁移
+
+  - id: spec-flags-compliance
+    when:
+      spec_security_answers_yes: true
+    min_lane: critical
+    reason: spec 的安全与合规一节有回答为“是”的项
+
+  - id: hotfix-too-large
+    when:
+      lane: hotfix
+      limits_exceeded: true
+    min_lane: minor
+    reason: 改动超出 hotfix 的规模限制
+
+# 升级后回到哪个阶段：新通道的 stages 里，最早一个尚未完成的阶段。
+# 降级只能由人执行 aipm lane set，并填写理由。

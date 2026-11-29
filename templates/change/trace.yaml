@@ -1,0 +1,61 @@
+# 追溯链。plan 阶段填 success_criteria，design 阶段填 acceptance_criteria，
+# architect 阶段填 tasks、tests、monitors。完整性规则见 docs/design/01-protocol.md 第 5 节。
+change_id: CHG-0000
+
+success_criteria:
+  - id: SC-1
+    statement: 新用户首周留存提升
+    measurable: true
+    metric:
+      name: d7_retention
+      target: ">= 0.35"
+      window_days: 30
+  - id: SC-2
+    statement: 运营人员认为流程比原来顺手
+    measurable: false
+    reason: 主观感受，上线两周后访谈三位运营人员判断
+
+acceptance_criteria:
+  - id: AC-1
+    satisfies: [SC-1]
+    statement: 用户完成注册后直接进入引导流程
+  - id: AC-2
+    satisfies: [SC-1, SC-2]
+    statement: 引导流程可以随时跳过，跳过后可从设置页重新进入
+
+tasks:
+  - id: T-01
+    role: dev                    # dev | test | e2e
+    covers: [AC-1, AC-2]
+    scope: ["src/onboarding/**"] # 该任务允许修改的文件
+    depends_on: []
+  - id: T-02
+    role: test
+    covers: [AC-1, AC-2]
+    scope: ["tests/unit/onboarding/**"]
+    depends_on: []
+  - id: T-03
+    role: e2e
+    covers: [AC-1, AC-2]
+    scope: ["tests/e2e/onboarding/**"]
+    depends_on: []
+
+tests:
+  - id: TS-01
+    kind: unit                   # unit | integration | e2e
+    verifies: [AC-1]
+    task: T-02
+    path: tests/unit/onboarding/redirect.test.ts
+  - id: TS-02
+    kind: e2e
+    verifies: [AC-1, AC-2]
+    task: T-03
+    path: tests/e2e/onboarding/skip.spec.ts
+
+monitors:
+  - id: M-1
+    measures: SC-1
+    source: analytics            # 指标来源的名字，在 aipm.yaml 的 monitoring.sources 里定义
+    query: d7_retention{cohort="new"}
+    target: ">= 0.35"
+    slo_breach: "< 0.20"         # 突破即视为事故；没有事故阈值则省略

@@ -1,0 +1,237 @@
+# 引擎层设计
+
+引擎是协议层规则的执行者。它是一个 CLI（下文叫 `aipm`），由人、agent、hooks、CI 四方调用。
+
+## 1. 职责边界
+
+引擎做的事全部是确定性的：
+
+- 读写 `status.yaml`，推进状态机。
+- 运行机器闸门。
+- 启动 agent 会话，给它设定角色和可写范围。
+- 校验通道、计算 CR 级别、触发熔断。
+
+引擎不做的事：
+
+- 不用模型做任何放行判断。审查 agent 和仲裁 agent 的输出是结构化结论，引擎只读结论字段。
+- 不持有生产密钥，不直接操作生产环境。
+
+## 2. 命令
+
+| 命令 | 调用方 | 作用 |
+|---|---|---|
+| `aipm new --origin <type> [--ref <id>]` | 人、引擎 | 创建变更目录和分支，运行分流，写入初始通道 |
+| `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
+| `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
+| `aipm submit` | agent | 闸门通过后请求出阶段；有人工闸门则转 `awaiting_approval` |
+| `aipm approve` / `aipm reject --reason` | 人 | 记录审批和文件哈希，推进或退回 |
+| `aipm run` | 引擎、人 | 按当前阶段启动对应的 agent |
+| `aipm cr new` | agent | 从模板创建 CR，核对级别，挂起被阻塞的任务 |
+| `aipm cr resolve <CR> --accept\|--reject` | 裁决方 | 记录裁决；采纳时重置受影响的任务和测试 |
+| `aipm lane verify` | CI | 用 diff 套通道升级规则和硬限制 |
+| `aipm lane set <lane> --reason` | 人 | 手动改通道（降级的唯一途径） |
+| `aipm guard write` | hook | 判断当前角色能否写某个路径 |
+| `aipm contract diff` | CI | 对比实现和契约，对比契约新旧版本的兼容性 |
+| `aipm eval run [--smoke]` | CI | 运行 AI 配置回归 |
+| `aipm signal ingest` | 监控脚本、集成 | 写入一条信号 |
+| `aipm candidates triage` | 定时任务 | 调 AI 把信号整理成候选 |
+
+所有命令支持 `--json` 输出，供工作台和 CI 使用。
+
+## 3. 机器闸门清单
+
+每项检查有固定 ID，`aipm check` 逐项输出通过或失败及原因。
+
+| ID | 阶段 | 检查内容 |
+|---|---|---|
+| `P1` | plan | `intent.md` 四个必答小节非空 |
+| `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因 |
+| `P3` | plan | “AI 做的假设”“待定问题”两节存在 |
+| `D1` | design | 每条 SC 被至少一条 AC 覆盖 |
+| `D2` | design | 每条 AC 有前置条件、操作、预期结果 |
+| `D3` | design | 待定问题为空 |
+| `A1` | architect | 追溯链完整（协议层第 5 节的六条规则） |
+| `A2` | architect | 契约文件语法合法 |
+| `A3` | architect | 并行任务的文件范围不重叠 |
+| `A4` | architect | 审查状态为已完成，且结论里没有未解决的阻断项 |
+| `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 |
+| `V1` | develop | 全部任务状态为完成 |
+| `V2` | develop | 全部测试通过 |
+| `V3` | develop | 没有未关闭的 CR |
+| `V4` | develop | 每个提交的改动都在所属任务的文件范围内 |
+| `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动 |
+| `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
+| `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
+| `G2` | 全部 | 通道校验通过 |
+
+## 4. agent 角色和权限
+
+每个 agent 是一次独立的会话。引擎启动它时通过环境变量 `AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_TASK` 告诉 hook 当前是谁。
+
+| 角色 | 阶段 | 能读 | 能写 |
+|---|---|---|---|
+| planner | plan | 信号、候选、历史变更 | `intent.md`，`trace.yaml` 的 SC 部分 |
+| designer | design | `intent.md` | `spec.md`，`trace.yaml` 的 AC 部分 |
+| architect | architect | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分 |
+| reviewer | architect | 同 architect | 只写审查结论 |
+| dev | develop | 上游文档、契约、代码 | 任务声明范围内的实现代码；CR |
+| test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
+| e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
+| arbiter | develop | spec、契约、被争议的测试、CR | 只写裁决结论 |
+| triager | maintain | 信号、候选、进行中的变更 | `candidates/` |
+
+具体的路径在 `aipm.yaml` 的 `roles` 里配置，因为每个项目的目录结构不同。
+
+**三个开发 agent 互不依赖的实现方式**：三者各用一个独立的 git worktree，都从 architect 阶段完成时的那个提交检出。test 和 e2e 的工作区里根本不存在本次变更的实现代码，它们只能照契约和 spec 写测试。三者完成后由引擎合并到变更分支，再跑全部测试。
+
+## 5. 权限的强制手段
+
+两道防线，职责不同：
+
+| 防线 | 位置 | 作用 | 局限 |
+|---|---|---|---|
+| hook | agent 会话内，写文件之前 | 立即拦截并把原因告诉 agent，agent 能马上改走 CR | 只能可靠拦截文件编辑工具；通过 shell 命令写文件拦不全 |
+| CI diff 检查 | 提交之后 | 权威判定：检查实际 diff 是否越权 | 发现得晚 |
+
+hook 负责让 agent 少走弯路，CI 负责兜底。只有 CI 的结论决定能不能过闸门。
+
+### 5.1 hook 配置示例
+
+Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。下面是写入拦截的示例，字段以 Claude Code 当前文档为准：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "aipm guard write" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`aipm guard write` 的逻辑：
+
+1. 从标准输入读取工具调用的 JSON，取出目标文件路径。
+2. 读环境变量得到角色和任务。
+3. 查 `aipm.yaml` 里该角色的可写范围，dev 角色还要和 `trace.yaml` 里当前任务的 `scope` 取交集。
+4. 路径不在范围内，以阻断退出码退出，并在标准错误里写明原因和出路，例如：`contracts/ 在 develop 阶段只读。如需修改，运行 aipm cr new --target contract`。
+
+错误信息里一定要写出路。只说“禁止”，agent 会想办法绕；告诉它正确的做法，它才会去提 CR。
+
+### 5.2 必须强制的规则
+
+| 规则 | hook | CI |
+|---|---|---|
+| develop 阶段不改上游文档和契约 | 是 | `V5` |
+| dev 不改测试 | 是 | `V4` |
+| test、e2e 不改实现 | 是 | `V4` |
+| 任何 agent 不改已有迁移文件 | 是 | `V4` |
+| 任何 agent 不改 `status.yaml` | 是 | `G1` |
+| 任何 agent 不改 hook 配置和 CI 配置 | 是 | 这两类文件的改动要求人工评审 |
+
+最后一条容易漏：agent 能改 hook 配置的话，前面所有规则都形同虚设。
+
+## 6. develop 阶段的编排
+
+```
+1. 引擎从 trace.yaml 读出任务，按依赖关系排出可并行的批次
+2. 为 dev、test、e2e 各建一个 worktree，起点是 architect 完成时的提交
+3. 三个 agent 并行工作，各自按任务提交，提交信息里带任务 ID
+4. 某个任务被 CR 阻塞：该任务挂起，其余继续
+5. 三方都完成后，引擎把三个 worktree 合并到变更分支
+6. 跑全部测试
+     通过 → 运行 develop 闸门 → 进入 deploy
+     失败 → 逐个失败测试进入仲裁流程（协议层第 9 节）
+```
+
+合并阶段如果出现文件冲突，说明任务范围划分有问题（`A3` 本该拦住），作为 L1 的 CR 退回 architect。
+
+### 仲裁的输入输出
+
+引擎给仲裁 agent 准备一个只含四样东西的目录：spec、契约、被争议的测试文件、CR。仲裁 agent 输出固定结构：
+
+```yaml
+verdict: code_wrong | test_wrong | spec_ambiguous | undecided
+cited_clauses: [spec.md#AC-4]
+reasoning: ……
+```
+
+引擎只读 `verdict`。`undecided` 直接转人工。
+
+## 7. CI 流水线
+
+| 作业 | 触发条件 | 内容 | 失败后果 |
+|---|---|---|---|
+| gate | 每次推送 | `aipm check` 当前阶段 + `G1` | 阻止合并 |
+| lane | 每次推送 | `aipm lane verify` | 自动升级通道，或阻止合并 |
+| test | 代码有变化 | 完整回归测试 | 阻止合并 |
+| contract | 代码或契约有变化 | `aipm contract diff` | 阻止合并 |
+| ai-eval-smoke | AI 配置有变化 | 回归任务集的小子集 | 阻止合并 |
+| ai-eval-full | AI 配置有变化且准备合并；每晚；模型版本变化 | 完整任务集 | 阻止合并，或告警 |
+| deploy | 合并到主干 + 人确认 | 发布 | 自动回滚 |
+
+“AI 配置”指：CLAUDE.md、技能文件、hook 配置、agent 提示词、`aipm.yaml`、`lanes.yaml`。
+
+### 7.1 AI 配置回归
+
+任务集放在 `evals/`，每个任务一个文件，来源是这个系统里真实发生过的任务：
+
+- 每个任务指定一个起点提交、一段任务描述、一组确定性的判定条件（指定测试通过、禁区文件未被修改、diff 规模在范围内）。
+- 尽量不用模型打分。确实需要时，模型评分只作参考，不作为放行条件。
+- 模型输出不确定，每个任务跑 k 次（起步值 3），按通过率判定。
+- 整体通过率不低于阈值，且没有任何一个任务比基线退步超过一档，才算通过。
+- 线上出过的每一次事故，复盘时都要问一句：能不能加一个回归任务把它拦住。任务集靠这个持续更新。
+
+### 7.2 密钥和发布
+
+- 生产密钥只存在于 CI 的密钥库，只注入 deploy 作业。agent 会话的环境里没有。
+- deploy 作业只在受保护的分支上运行，需要人在 CI 里确认。
+- agent 能做的是：准备发布说明、提出发布请求。它不能触发生产发布。
+- 回滚是一个确定性脚本，人或监控可以直接触发，不经过 AI。
+
+## 8. maintain 阶段
+
+```
+监控脚本（定时，确定性）
+  读取所有已上线变更的 trace.yaml → monitors
+  查询指标来源，算出当前值
+  ├─ 突破 slo 阈值 → aipm signal ingest --type incident → 告警 + 回滚脚本 / 开 hotfix
+  └─ 其余 → aipm signal ingest --type metrics（含每条 SC 是否达成）
+
+aipm candidates triage（定时）
+  triager agent 读未处理的信号
+  → 与现有候选、进行中的变更去重合并
+  → 写入 candidates/，记录来源信号和建议通道
+```
+
+监控脚本的阈值和查询全部来自 `trace.yaml`，不由 AI 临时决定看什么。
+
+一个变更的 SC 在观察窗口结束时全部达成，引擎在 `status.yaml` 里标记结论；没达成的自动生成一条信号。
+
+## 9. 第一版的审批方式
+
+第一版不做工作台，审批借用代码托管平台的合并请求：
+
+- 每个需要人工闸门的阶段，引擎为产物文件开一个合并请求，描述里只放“假设”和“待定问题”。
+- 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审。
+- 合并请求被批准后，CI 调 `aipm approve`，写入审批记录和文件哈希。
+- L3、L4 的 CR 同样处理。
+
+## 10. 实现顺序
+
+| 里程碑 | 内容 | 做完后能干什么 |
+|---|---|---|
+| M1 | 模板、schema、`aipm new/status/check/submit/approve`，plan、design、architect 三个阶段的闸门 | 手动驱动 agent 走完前三个阶段，文档质量有机器把关 |
+| M2 | `aipm guard`、hooks、worktree 编排、`V1`–`V5` | 三个 agent 并行开发，权限被强制 |
+| M3 | CR 全流程、仲裁、熔断 | 回退路径可用 |
+| M4 | `lanes.yaml`、`aipm lane verify`、四条通道 | 小改动和故障不必走全流程 |
+| M5 | CI 作业、契约一致性检查、AI 配置回归 | deploy 阶段完整 |
+| M6 | 监控脚本、信号、候选池 | 循环闭合 |
+| M7 | 工作台 | 审批体验 |
+
+M1 到 M3 只用 feature 一条通道跑通，M4 再引入其余三条。

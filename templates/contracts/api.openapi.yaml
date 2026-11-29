@@ -1,0 +1,76 @@
+# 接口契约示例。dev 照它实现，test 照它写接口测试，CI 用它和实现导出的定义做对比。
+# 写到“两个互不沟通的人能各自写出对得上的代码”的精度：
+# 必填项、枚举值、错误码、分页方式都要明确。
+openapi: 3.1.0
+info:
+  title: 示例服务
+  version: 0.1.0
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      summary: 按游标分页列出当前用户的订单
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPage"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total_cents, created_at]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [pending, paid, shipped, cancelled]
+        total_cents:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+    OrderPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Order"
+        next_cursor:
+          type: string
+          description: 没有下一页时省略
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [unauthenticated, invalid_argument, not_found, internal]
+        message:
+          type: string

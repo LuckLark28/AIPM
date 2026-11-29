@@ -1,0 +1,78 @@
+# 项目配置。属于 AI 配置的一部分：改动它会触发 AI 配置回归，且需要人工评审。
+version: 1
+project: example
+
+# 项目的目录约定。下面的角色权限和通道规则都引用这里的名字。
+paths:
+  src: ["src/**"]
+  unit_tests: ["tests/unit/**", "tests/integration/**"]
+  e2e_tests: ["tests/e2e/**"]
+  migrations: ["db/migrations/**"]
+  contracts: ["contracts/**"]
+  upstream_docs:
+    - "changes/*/intent.md"
+    - "changes/*/spec.md"
+    - "changes/*/tech-plan.md"
+    - "changes/*/trace.yaml"
+  engine_state: ["changes/*/status.yaml"]
+  change_requests: ["changes/*/change-requests/**"]
+  # 改动后触发 AI 配置回归的文件
+  ai_config:
+    - "CLAUDE.md"
+    - ".claude/**"
+    - "aipm.yaml"
+    - "lanes.yaml"
+  # 触及即升级到 critical 通道的路径，按项目实际情况填
+  sensitive:
+    - "src/auth/**"
+    - "src/payments/**"
+
+# 每个角色可写的范围。引用 paths 里的名字。没有列出的一律不可写。
+# dev 的实际可写范围还要与当前任务在 trace.yaml 里的 scope 取交集。
+roles:
+  planner:
+    write: ["changes/*/intent.md", "changes/*/trace.yaml"]
+  designer:
+    write: ["changes/*/spec.md", "changes/*/trace.yaml"]
+  architect:
+    write: ["changes/*/tech-plan.md", "changes/*/trace.yaml", "@contracts"]
+  reviewer:
+    write: ["changes/*/tech-plan.md"]   # 仅“审查结论”一节，由 CI 校验
+  dev:
+    write: ["@src", "@change_requests"]
+  test:
+    write: ["@unit_tests", "@change_requests"]
+  e2e:
+    write: ["@e2e_tests", "@change_requests"]
+  arbiter:
+    write: ["@change_requests"]
+  triager:
+    write: ["candidates/**"]
+
+# 对所有角色都禁止写入，优先级高于上面的 write
+always_deny:
+  - "@engine_state"
+  - "@migrations"
+  - "@ai_config"
+  - ".github/**"
+
+# 以下数值都是起步值，按实际数据调整
+thresholds:
+  test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
+  max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
+  l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断
+  hotfix_postmortem_hours: 48    # hotfix 复盘的处理时限
+
+evals:
+  runs_per_task: 3
+  min_pass_rate: 0.9             # 整体通过率下限
+  max_task_regression: 1         # 单个任务相对基线最多少通过几次
+  smoke: []                      # 冒烟子集的任务 ID
+
+monitoring:
+  report_interval_minutes: 60
+  default_window_days: 30
+  sources:
+    analytics:
+      kind: http                 # 指标来源的访问方式，由监控脚本实现；凭据不写在这里
+      endpoint_env: ANALYTICS_URL
