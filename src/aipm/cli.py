@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import develop, gates, md, permissions
+from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
                    resource_root, sha256)
 
@@ -193,6 +193,8 @@ def cmd_status(args) -> int:
     lines = []
     for s in rows:
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
+        for r in s.get("approval_reasons") or []:
+            line += f"\n          需要审批的原因：{r}"
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
         if s["tasks"]:
@@ -230,11 +232,15 @@ def cmd_submit(args) -> int:
         emit(args, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
              f"{change.id} · {stage} 阶段闸门未通过，未提交。\n{render_results(results)}")
         return 1
-    if stage in change.lane.get("human_gates", []):
+    fixed = stage in change.lane.get("human_gates", [])
+    reasons = [] if fixed else lanes.triggered(change, stage)
+    if fixed or reasons:
         status["state"] = "awaiting_approval"
+        status["approval_reasons"] = reasons
         notes = [f"{stage} 阶段闸门通过，等待人工审批（aipm approve / aipm reject）"]
+        notes += [f"需要审批的原因：{r}" for r in reasons]
     else:
-        notes = [f"{stage} 阶段闸门通过，本阶段无人工闸门", *_advance(change, status)]
+        notes = [f"{stage} 阶段闸门通过，本阶段无需人工审批", *_advance(change, status)]
     change.save_status(status)
     emit(args, {"change_id": change.id, "passed": True, "stage": status["stage"], "state": status["state"], "notes": notes},
          f"{change.id}：" + "；".join(notes))
@@ -268,6 +274,7 @@ def cmd_approve(args) -> int:
         return 1
     _record(change, status, stage, "approved", _actor(args), args.comment or "")
     notes = _advance(change, status)
+    status["approval_reasons"] = []
     change.save_status(status)
     emit(args, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "notes": notes},
          f"{change.id}：已批准 {stage}；" + "；".join(notes))
@@ -279,6 +286,7 @@ def cmd_reject(args) -> int:
     stage = status["stage"]
     _record(change, status, stage, "rejected", _actor(args), args.reason)
     status["state"] = "in_progress"
+    status["approval_reasons"] = []
     change.save_status(status)
     emit(args, {"change_id": change.id, "stage": stage, "state": "in_progress"},
          f"{change.id}：已驳回 {stage}，退回修改。理由：{args.reason}")

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import develop, md
+from . import develop, lanes, md, permissions
 from .repo import AipmError, Change, git, load_yaml, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
@@ -362,6 +362,13 @@ def a5_migration_plan(c: Context) -> Result:
     return _result("A5", title, [f"{why}，但“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
 
 
+def a6_dependencies_declared(c: Context) -> Result:
+    title = "已声明是否新增外部依赖或服务"
+    if lanes.declared_dependencies(c.change) is None:
+        return _result("A6", title, [f"tech-plan.md“契约改动”一节没有填写“{lanes.DEPENDENCY_FIELD}”（没有就写“无”）"])
+    return _result("A6", title, [])
+
+
 # ---------- develop ----------
 
 def v1_tasks_done(c: Context) -> Result:
@@ -410,11 +417,26 @@ def v5_upstream_untouched(c: Context) -> Result:
     return _git_gate(c, "V5", "develop 期间上游文档和契约未被改动", develop.upstream_change_errors)
 
 
+def _undeclared_dependency_changes(change: Change, tip: str) -> list[str]:
+    manifests = permissions.named(change.project.config, "dependency_manifests")
+    if not manifests or lanes.declared_dependencies(change):
+        return []  # 没配置清单文件，或方案里已声明新增依赖
+    r = develop._git_ok(change.project.root, "diff", "--name-only", "-z", change.status["baseline_commit"], tip)
+    touched = [f for f in r.stdout.split("\0") if f and permissions.matches(f, manifests)]
+    return [f"tech-plan 声明没有新增外部依赖，但依赖清单被改动了：{f}。新增依赖需要通过变更请求补进方案" for f in touched]
+
+
+def v6_dependencies_as_declared(c: Context) -> Result:
+    return _git_gate(c, "V6", "依赖清单的改动与方案声明一致", _undeclared_dependency_changes)
+
+
 STAGE_CHECKS = {
     "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
     "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
-    "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan],
-    "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched, v2_tests_pass],
+    "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan,
+                  a6_dependencies_declared],
+    "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
+                v6_dependencies_as_declared, v2_tests_pass],
 }
 
 

@@ -43,11 +43,24 @@ def test_full_flow_plan_to_develop(ws):
     code, out = ws.run("submit")
     assert code == 0, out
     s = ws.status()
-    # feature 通道的 architect 没有人工闸门，直接进入 develop
+    # 这个目录不是 git 仓库，判断不了契约是否改动，按规则要人审批技术方案
+    assert (s["stage"], s["state"]) == ("architect", "awaiting_approval")
+    assert "无法判断改动了哪些文件" in s["approval_reasons"][0] and "需要审批的原因" in out
+    assert ws.run("approve", "--by", "alice")[0] == 0
+    s = ws.status()
     assert (s["stage"], s["state"]) == ("develop", "in_progress")
+    assert s["approval_reasons"] == []
     assert set(s["tasks"]) == {"T-01", "T-02"} and set(s["tests"]) == {"TS-01"}
     assert s["tasks"]["T-01"]["status"] == "pending"
-    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "spec.md"]
+    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "spec.md", "tech-plan.md"]
+
+
+def test_dependency_declaration_is_required(ws):
+    ws.to_architect_filled()
+    assert ws.check()["A6"]["status"] == "pass"
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("- 新增外部依赖或服务：无", "- 新增外部依赖或服务："))
+    assert "新增外部依赖或服务" in failed(ws.check(), "A6")
+    assert ws.run("submit")[0] == 1
 
 
 def test_develop_gate_fails_without_git_and_finished_tasks(ws):

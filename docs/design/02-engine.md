@@ -23,7 +23,7 @@
 | `aipm new --origin <type> [--ref <id>]` | 人、引擎 | 创建变更目录和分支，运行分流，写入初始通道 |
 | `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
-| `aipm submit` | agent | 闸门通过后请求出阶段；有人工闸门则转 `awaiting_approval` |
+| `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
 | `aipm approve` / `aipm reject --reason` | 人 | 记录审批和文件哈希，推进或退回 |
 | `aipm run` | 引擎、人 | 按当前阶段启动对应的 agent（尚未实现，目前由人按 `develop start` 给出的环境变量启动） |
 | `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
@@ -58,11 +58,13 @@
 | `A3` | architect | 并行任务的文件范围不重叠 |
 | `A4` | architect | 审查状态为已完成，且结论里没有未解决的阻断项 |
 | `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 |
+| `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 |
 | `V1` | develop | 全部任务状态为完成 |
 | `V2` | develop | 全部测试通过 |
 | `V3` | develop | 没有未关闭的 CR |
 | `V4` | develop | 每个提交的改动都在所属任务的文件范围内 |
 | `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动 |
+| `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 |
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
 | `G2` | 全部 | 通道校验通过 |

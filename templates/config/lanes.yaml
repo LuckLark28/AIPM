@@ -32,6 +32,22 @@ lanes:
     stages: [plan, design, architect, develop, deploy, maintain]
     intent_template: intent.md
     human_gates: [plan, design, deploy]
+    # 按条件触发的人工审批：机器闸门通过后逐条判定，命中任何一条就要求人审批技术方案。
+    # 一条规则里写多个条件表示要同时命中。判定不了的情况按命中处理。
+    conditional_gates:
+      architect:
+        - id: contracts-changed
+          when: {paths_changed: ["@contracts"]}
+          reason: 修改了契约
+        - id: breaking-change
+          when: {declared_breaking: true}
+          reason: 有不向后兼容的改动
+        - id: new-dependency
+          when: {declared_new_dependency: true}
+          reason: 引入了新的外部依赖或服务
+        - id: large-plan
+          when: {tasks_over: 8}
+          reason: 方案规模较大
     limits: {}
 
   critical:

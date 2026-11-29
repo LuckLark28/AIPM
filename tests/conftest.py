@@ -94,6 +94,8 @@ PLAN_BODY = """
 |---|---|---|
 | `contracts/ui-manifest.yaml` | 新增引导页 | 是 |
 
+- 新增外部依赖或服务：无
+
 ## 3. 数据迁移与回滚
 
 - 迁移步骤：
@@ -211,6 +213,8 @@ class Workspace:
         self.to_architect_filled()
         code, out = self.run("submit")
         assert code == 0, out
+        if self.status()["state"] == "awaiting_approval":  # 命中了条件审批
+            assert self.run("approve", "--by", "alice")[0] == 0
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch, capsys) -> Workspace:

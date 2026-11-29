@@ -20,6 +20,8 @@ paths:
   e2e_tests: ["tests/e2e/**"]
   migrations: ["db/migrations/**"]
   contracts: ["contracts/**"]
+  # 依赖清单。方案声明“无新增依赖”时，这些文件在 develop 阶段不应被改动（闸门 V6）
+  dependency_manifests: ["package.json", "requirements*.txt", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml"]
   upstream_docs:
     - "changes/*/intent.md"
     - "changes/*/spec.md"

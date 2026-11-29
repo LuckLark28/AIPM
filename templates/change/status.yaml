@@ -17,6 +17,7 @@ lane_history:
 stage: plan                      # plan | design | architect | develop | deploy | maintain
 state: in_progress               # in_progress | awaiting_approval | blocked | done | cancelled
 blocked_reason: null             # blocked 时填：CR 编号或 circuit_breaker
+approval_reasons: []             # 等待审批时，命中的条件审批原因
 
 baseline_commit: null            # architect 完成时的提交，三个开发 worktree 的起点
 

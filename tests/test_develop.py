@@ -10,7 +10,7 @@ import yaml
 
 from aipm import cli
 
-from conftest import Workspace
+from conftest import PLAN_BODY, Workspace
 
 CHG = "CHG-0001"
 ENV_VARS = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_HOME", "AIPM_STATE_ROOT")
@@ -106,6 +106,86 @@ def test_develop_start_refused_before_develop_stage(dev):
     assert code == 2 and "不在 develop 阶段" in out
 
 
+# ---------- 技术方案的条件审批 ----------
+
+def submit_architect(dev) -> tuple[dict, str]:
+    dev.commit_all("上游文档")
+    code, out = dev.run("submit")
+    assert code == 0, out
+    return dev.status(), out
+
+
+def test_plain_plan_is_auto_approved(dev):
+    s, out = submit_architect(dev)
+    assert (s["stage"], s["state"]) == ("develop", "in_progress")
+    assert "无需人工审批" in out
+    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "spec.md"]
+
+
+def test_contract_change_requires_human_approval(dev):
+    (dev.root / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+    code, out = dev.run("submit")  # 契约还没提交也算改动
+    assert code == 0 and "修改了契约" in out and "contracts/schema.sql" in out
+    s = dev.status()
+    assert (s["stage"], s["state"]) == ("architect", "awaiting_approval")
+    code, out = dev.run("status")
+    assert "需要审批的原因：修改了契约" in out
+
+    # 批准时同样要求上游已提交
+    code, out = dev.run("approve", "--by", "alice")
+    assert code == 2 and "必须已提交" in out
+    dev.commit_all("上游文档")
+    assert dev.run("approve", "--by", "alice")[0] == 0
+    s = dev.status()
+    assert s["stage"] == "develop" and s["approvals"][-1]["artifact"] == "tech-plan.md"
+    assert s["approval_reasons"] == []
+
+
+def test_rejected_plan_goes_back_and_is_rechecked(dev):
+    (dev.root / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+    assert dev.run("submit")[0] == 0
+    assert dev.run("reject", "--by", "alice", "--reason", "不需要新表")[0] == 0
+    assert (dev.status()["state"], dev.status()["approval_reasons"]) == ("in_progress", [])
+    # 去掉契约改动后重新提交，不再需要审批
+    (dev.root / "contracts" / "schema.sql").unlink()
+    s, out = submit_architect(dev)
+    assert s["stage"] == "develop"
+
+
+@pytest.mark.parametrize("old, new, expected", [
+    ("| 新增引导页 | 是 |", "| 删除旧字段 | 否 |", "有不向后兼容的改动"),
+    ("- 新增外部依赖或服务：无", "- 新增外部依赖或服务：Redis，用于缓存引导进度", "引入了新的外部依赖或服务（新增外部依赖或服务：Redis"),
+])
+def test_declared_risks_require_human_approval(dev, old, new, expected):
+    body = PLAN_BODY.replace(old, new).replace("- 迁移步骤：", "- 迁移步骤：双写后切换").replace("- 回滚步骤：", "- 回滚步骤：切回")
+    dev.write_body("tech-plan.md", body)
+    s, out = submit_architect(dev)
+    assert s["state"] == "awaiting_approval" and expected in out
+
+
+def test_large_plans_and_unknown_conditions_require_approval(dev):
+    lanes_file = dev.root / "lanes.yaml"
+    text = lanes_file.read_text(encoding="utf-8")
+    lanes_file.write_text(text.replace("{tasks_over: 8}", "{tasks_over: 1}"), encoding="utf-8")
+    code, out = dev.run("submit")
+    assert code == 0 and "方案规模较大（任务数 2 超过 1）" in out
+    assert dev.run("reject", "--by", "alice", "--reason", "重来")[0] == 0
+
+    # 写错的条件不能被当成“没命中”而放行
+    lanes_file.write_text(text.replace("{tasks_over: 8}", "{task_over: 8}"), encoding="utf-8")
+    code, out = dev.run("submit")
+    assert code == 0 and "无法识别的条件 task_over" in out
+    assert dev.status()["state"] == "awaiting_approval"
+
+
+def test_rule_with_several_conditions_needs_all_of_them(dev):
+    lanes_file = dev.root / "lanes.yaml"
+    text = lanes_file.read_text(encoding="utf-8")
+    lanes_file.write_text(text.replace("{tasks_over: 8}", "{tasks_over: 1, declared_breaking: true}"), encoding="utf-8")
+    s, out = submit_architect(dev)
+    assert s["stage"] == "develop"  # 任务数超了，但没有破坏性改动
+
+
 # ---------- 工作区 ----------
 
 def test_worktrees_are_isolated_and_start_from_baseline(started):
@@ -177,7 +257,7 @@ def test_full_develop_flow_to_deploy(started, monkeypatch):
     assert (started.root / "tests/unit/onboarding/case.txt").is_file()
 
     checks = started.check()
-    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {f"V{i}": "pass" for i in range(1, 6)}
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {f"V{i}": "pass" for i in range(1, 7)}
     code, out = started.run("submit")
     assert code == 0, out
     assert (started.status()["stage"], started.status()["state"]) == ("deploy", "in_progress")
@@ -253,6 +333,15 @@ def test_engine_state_commits_do_not_need_a_task_id(started, monkeypatch):
     assert started.run("develop", "merge")[0] == 0
     started.commit_all("记录状态")  # 只有 status.yaml
     assert started.check()["V4"]["status"] == "pass"
+
+
+def test_undeclared_dependency_change_is_caught(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    assert started.check()["V6"]["status"] == "pass"
+    commit_file(started.root, "package.json", "T-01 加个依赖", "{}\n")
+    assert "package.json" in "\n".join(started.check()["V6"]["messages"])
+    assert started.check()["V6"]["status"] == "fail"
 
 
 def test_open_change_request_blocks_develop_exit(started, monkeypatch):
