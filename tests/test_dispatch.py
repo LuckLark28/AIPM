@@ -298,3 +298,12 @@ def test_prompts_are_copied_on_init_and_project_copy_wins(ws):
         assert ws.run("guard", "write", "--path", str(ws.root / "prompts" / "triager.md"))[0] == 2
     finally:
         del os.environ["AIPM_ROLE"]
+
+
+def test_every_role_prompt_has_the_section_the_common_rules_point_to():
+    """真实会话指出过：通用规则让它“按‘被卡住时’处理”，但有的角色提示词里没有这一节。"""
+    from aipm.repo import resource_root
+
+    for path in sorted((resource_root() / "templates" / "prompts").glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        assert "## 被卡住时" in text and "## 通用规则" in text, path.name

@@ -356,10 +356,47 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 ### 11.4 尚未在真实环境验证的部分
 
-调度器的测试用 shell 脚本冒充 agent，验证的是引擎这一侧：该启动谁、环境变量和工作目录、并行、锁、时限、无进展检测。以下两点需要接上真实的 Claude Code 后实测：
+调度器的测试用 shell 脚本冒充 agent，验证的是引擎这一侧：该启动谁、环境变量和工作目录、并行、锁、时限、无进展检测。
 
-- 无头模式的启动参数（权限模式、允许的工具、轮数上限）。
-- hook 在真实会话里收到的输入格式，以及拦截是否如预期生效。
+已确认的（来自 Claude Code 2.1.330 的 `claude --help`）：
+
+| 参数 | 用途 |
+|---|---|
+| `-p` | 无头模式，输出结果后退出 |
+| `--permission-mode` | 可选 `acceptEdits`、`auto`、`bypassPermissions`、`manual`、`dontAsk`、`plan` |
+| `--allowedTools` | 允许使用的工具 |
+| `--max-budget-usd` | 单次会话的费用上限 |
+| `--no-session-persistence` | 不保存会话 |
+
+这个版本的帮助里没有轮数上限的参数，会话的上限靠费用上限和引擎的时限控制。
+
+已在真实会话里验证的（Claude Code 2.1.330，`scripts/verify_real_agent.py`）：
+
+| 项目 | 结果 |
+|---|---|
+| `PreToolUse` hook 被写文件工具触发 | 是，工具名为 `Write` |
+| hook 的输入 | JSON。`tool_input.file_path` 是绝对路径，和 `aipm guard write` 读取的字段一致 |
+| 输入的其他顶层字段 | `tool_name`、`tool_use_id`、`hook_event_name`、`session_id`、`cwd`、`permission_mode`、`transcript_path` 等 |
+| 退出码 2 是否拦住写入 | 是。越权的写入没有发生，范围内的写入正常完成 |
+| 拒绝理由是否到达模型 | 是。会话没有重试，也没有绕过 |
+| 调度器启动会话 | 会话正常启动，收到了角色提示词和任务说明，知道自己的角色和要处理的信号 |
+| 会话通过 Bash 运行 `aipm` 命令 | 是。`--allowedTools` 里的 `Bash(aipm:*)` 如预期放行 |
+| 角色环境变量传到会话里 | 是。triager 建出的候选记录的创建者是 `triager` |
+| 端到端完成一件事 | triager 把一条用户反馈整理成了候选，并把信号标记为已处理 |
+
+仍未验证的：
+
+- 各角色提示词在完整任务上的实际效果。目前只有 triager 处理一条信号这一个真实样本。
+- dev、test、e2e 在各自的 worktree 里工作时 hook 的表现。验证用的是主检出里的 dev 角色。
+- 多个真实会话并行。
+
+注意：从另一个沙箱里启动会话时，会话自己的命令沙箱可能初始化失败，表现为 Bash 命令无法执行。验证和日常运行都应在普通终端或 CI 里进行。
+
+验证方法：
+
+    .venv/bin/python scripts/verify_real_agent.py --claude "$(which claude)"
+
+它在临时目录里建一个项目，做两项检查并逐条报告：一是让真实会话尝试一次越权写入和一次正常写入，核对 hook 收到的输入和拦截结果；二是用调度器启动 triager，看它能否通过 `aipm` 命令把一条信号整理成候选。hook 收到的原始输入会保存下来。
 
 ## 10. 实现顺序
 
