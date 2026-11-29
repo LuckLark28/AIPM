@@ -1,0 +1,25 @@
+# 发布方案。由 releaser agent 在 deploy 阶段编写，人在确认发布时一并审批。
+# 人确认发布时批准的是一个提交；之后引擎执行的发布和回滚命令，都从那个提交里的这份方案读取。
+# 这里引用的脚本放在 aipm.yaml 的 paths.release_scripts 指定的目录里，必须已提交。
+change_id: CHG-0000
+summary: 这次发布做什么，影响哪些用户
+
+deploy:
+  command: ""                    # 例如 "scripts/release/deploy.sh"。由 CI 或人通过 aipm deploy run 执行
+  steps:                         # 给审批人看的步骤说明
+    - ""
+
+# 发布后检查。失败时引擎立即执行回滚。强烈建议填写
+verify:
+  command: ""                    # 例如 "scripts/release/health.sh"，退出码为 0 即正常
+
+# 回滚。每次发布都必须有
+rollback:
+  command: ""                    # 例如 "scripts/release/rollback.sh"
+  steps:
+    - ""
+  data_loss: ""                  # 回滚后数据是否有损。无损写“无”，有损说明范围
+  rehearsal_command: ""          # 可选：在不影响生产的前提下演练回滚。填了之后闸门 R5 会运行它
+
+# 灰度步骤。critical 通道必填
+staged_rollout: []

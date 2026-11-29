@@ -16,7 +16,7 @@ from .repo import Project
 # 角色只在对应的阶段工作
 ROLE_STAGE = {
     "planner": "plan", "designer": "design", "architect": "architect", "reviewer": "architect",
-    "dev": "develop", "test": "develop", "e2e": "develop", "arbiter": "develop",
+    "dev": "develop", "test": "develop", "e2e": "develop", "arbiter": "develop", "releaser": "deploy",
 }
 STAGELESS_ROLES = {"triager"}
 TASK_ROLES = ("dev", "test", "e2e")

@@ -20,7 +20,7 @@ REGRESS_TO = {"L3": "design", "L4": "plan"}
 UNRESOLVED = ("open", "under_review", "accepted")
 VERDICTS = ("code_wrong", "test_wrong", "spec_ambiguous", "undecided")
 STAGE_ORDER = ["plan", "design", "architect", "develop", "deploy", "maintain"]
-STAGE_ARTIFACTS = {"plan": ["intent.md"], "design": ["spec.md"], "architect": ["tech-plan.md"]}
+STAGE_ARTIFACTS = {"plan": ["intent.md"], "design": ["spec.md"], "architect": ["tech-plan.md"], "deploy": ["deploy-plan.yaml"]}
 
 
 # ---------- 读写 ----------

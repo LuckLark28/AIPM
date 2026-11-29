@@ -8,7 +8,7 @@ import yaml
 
 from aipm import cli, maintain
 
-from test_deploy import deploying, set_config  # noqa: F401
+from test_deploy import deploying, set_config, write_release_plan  # noqa: F401
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 from test_lanes import HOTFIX, hotfix, repo  # noqa: F401
 
@@ -174,7 +174,8 @@ def test_unmet_criterion_at_window_end_becomes_a_signal(live):
     code, r = monitor(live, "2026-03-31T00:00:00Z")
     assert r["closed"] and r["outcome"] == {"SC-1": "not_met"}
     s = live.status()
-    assert s["state"] == "done" and s["outcome"] == {"evaluated_at": "2026-03-31T00:00:00Z", "criteria": {"SC-1": "not_met"}}
+    assert s["state"] == "done" and s["outcome"]["evaluated_at"] == "2026-03-31T00:00:00Z"
+    assert s["outcome"]["criteria"] == {"SC-1": "not_met"}
     signal = sig(live, r["signals"][0])
     assert signal["type"] == "metrics" and signal["change"] == CHG
     assert "未达成功标准 SC-1" in signal["summary"] and "当前 0.31，目标 >= 0.35" in signal["summary"]
@@ -194,12 +195,13 @@ def test_met_criterion_closes_the_change_quietly(live):
 
 def test_slo_breach_raises_one_incident_and_runs_the_hook(live):
     set_config(live, 'on_incident: ""', 'on_incident: "echo $AIPM_INCIDENT_SIGNALS >> incidents.log"')
+    set_config(live, "auto_rollback: true", "auto_rollback: false")
     metric(live, 0.15)
     code, r = monitor(live, "2026-03-05T00:00:00Z")
     assert code == 1 and r["incidents"] == ["SIG-0001"] and r["monitors"][0]["breach"] is True
     s = sig(live, "SIG-0001")
     assert (s["type"], s["severity"], s["monitor"]) == ("incident", "high", "M-1") and "阈值 < 0.20" in s["summary"]
-    assert "先回滚" in live.run("monitor", "run", "--at", "2026-03-05T01:00:00Z")[1]
+    assert "aipm rollback run" in live.run("monitor", "run", "--at", "2026-03-05T01:00:00Z")[1]
     # 同一个事故持续期间不重复报，处置脚本也只触发一次
     assert sorted(p.name for p in (live.root / "signals").glob("SIG-*.yaml")) == ["SIG-0001.yaml"]
     assert (live.root / "incidents.log").read_text(encoding="utf-8").split() == ["SIG-0001"]
@@ -233,7 +235,8 @@ def release_hotfix(ws, monkeypatch) -> None:
         assert ws.run("task", "done", task)[0] == 0
     ws.as_role(monkeypatch, None)
     assert ws.run("develop", "merge")[0] == 0 and ws.run("submit")[0] == 0
-    ws.commit_all("状态")
+    write_release_plan(ws)
+    ws.commit_all("状态和发布方案")
     assert ws.run("submit")[0] == 0
 
 

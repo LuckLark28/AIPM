@@ -211,18 +211,25 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    S["aipm submit"] --> R{"机器闸门<br/>R1 回归测试通过<br/>R2 实现与契约一致<br/>R3 AI 配置有变化时回归达标<br/>R4 critical：有回滚和灰度方案"}
+    PLAN["releaser 编写发布方案<br/>发布命令、发布后检查、回滚命令"] --> S["aipm submit"]
+    S --> R{"机器闸门<br/>R1 回归测试通过<br/>R2 实现与契约一致<br/>R3 AI 配置有变化时回归达标<br/>R4 critical：有灰度方案<br/>R5 发布方案完整，脚本已提交，回滚演练通过"}
     R -->|"否"| FIX["留在 deploy，修正后重新提交"]
-    R -->|"是"| WAIT["等待人确认发布"]
-    WAIT -->|"approve：记录被批准的提交"| READY["aipm deploy ready 返回成功"]
+    R -->|"是"| WAIT["等待人确认发布<br/>发布方案一并审批"]
     WAIT -.->|"reject"| FIX
-    READY --> CI["CI 的发布作业<br/>只有它能拿到生产密钥<br/>只在受保护分支上运行"]
-    CI --> NEXT{"通道有 maintain 阶段？"}
+    WAIT -->|"approve：记录被批准的提交"| RUN["aipm deploy run<br/>由 CI 或人执行，只有这里能拿到生产密钥<br/>命令取自被批准的那个提交"]
+    RUN --> D{"发布和发布后检查<br/>都成功？"}
+    D -->|"是"| NEXT{"通道有 maintain 阶段？"}
     NEXT -->|"feature / critical"| MAINTAIN(["进入 maintain"])
     NEXT -->|"hotfix / minor"| DONE(["done"])
+    D -->|"否"| RB{"立即执行回滚命令<br/>成功？"}
+    RB -->|"是"| PAUSED["变更暂停，等人决定"]
+    RB -->|"否"| URGENT["记录事故信号<br/>自动建立紧急 hotfix<br/>运行 on_urgent 通知或启动 agent"]
+    URGENT --> SCOPE(["architect 划定范围后<br/>进入 hotfix 的 develop"])
 ```
 
-agent 不能批准发布，也拿不到生产密钥。回滚是确定性脚本，由人或监控直接触发，不经过 AI。
+agent 不能批准发布，不能触发发布和回滚，也拿不到生产密钥。agent 的工作是编写发布方案和脚本，由人审批。
+
+回滚命令在三种情况下被执行：发布或发布后检查失败、监控发现事故、人手动触发。三种情况下回滚失败的处理相同：自动建立紧急 hotfix。
 
 ## 10. maintain：监控、信号、候选池
 
@@ -233,14 +240,19 @@ flowchart TD
     ERR -->|"否"| NOVERDICT["报告取数失败<br/>不下结论，等下一次"]
     ERR -->|"是"| SLO{"突破事故阈值？"}
     SLO -->|"是"| INC["事故信号<br/>同一事故持续期间只记一次"]
-    INC --> HOOK["运行处置脚本：告警、回滚<br/>不经过 AI"]
-    HOOK -.->|"回滚解决不了"| HOTFIX(["人开 hotfix<br/>发布后自动起草复盘候选"])
+    INC --> RB{"执行发布方案里的回滚命令<br/>成功？"}
+    RB -->|"是"| PAUSED["变更暂停，等人决定"]
+    RB -->|"否"| HOTFIX(["自动建立紧急 hotfix<br/>发布后自动起草复盘候选"])
     SLO -->|"否"| WIN{"观察期结束？"}
     WIN -->|"否"| REPORT["更新监控报告"]
-    WIN -->|"是"| OUT["给出每条成功标准的结论<br/>变更关闭"]
-    OUT --> UNMET{"有未达成的？"}
+    WIN -->|"是"| OUT["监控给出可度量标准的结论"]
+    OUT --> SUBJ{"有不可度量的标准？"}
+    SUBJ -->|"否"| CLOSE(["变更关闭"])
+    SUBJ -->|"是"| EVAL["等待人评估<br/>列出判断方式、评估人、评估时间"]
+    EVAL -->|"aipm outcome set，全部有结论"| CLOSE
+    EVAL -.->|"超过时限"| REMIND["提醒信号，只发一次"]
+    OUT --> UNMET{"有未达成的？<br/>监控判定或人判定"}
     UNMET -->|"是"| MSIG["指标信号"]
-    UNMET -->|"否"| END(["结束"])
 
     EXT["用户反馈 / 客服工单<br/>aipm signal ingest"] --> POOL
     MSIG --> POOL["未处理的信号"]

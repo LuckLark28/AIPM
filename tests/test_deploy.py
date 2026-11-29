@@ -151,15 +151,42 @@ def test_undeclared_breaking_contract_change_is_caught_in_architect(dev):
 
 # ---------- deploy ----------
 
+PLAN = {
+    "summary": "上线新手引导",
+    "deploy": {"command": "scripts/release/deploy.sh", "steps": ["部署新版本"]},
+    "verify": {"command": "scripts/release/health.sh", "steps": ["检查健康接口"]},
+    "rollback": {"command": "scripts/release/rollback.sh", "steps": ["切回上一个版本"], "data_loss": "无"},
+    "staged_rollout": [],
+}
+# 用标记文件模拟故障；日志写在被忽略的目录里
+SCRIPTS = {
+    "deploy.sh": "test ! -f .aipm/fail-deploy && echo deployed >> .aipm/release.log\n",
+    "health.sh": "test ! -f .aipm/fail-health\n",
+    "rollback.sh": "test ! -f .aipm/fail-rollback && echo rolled-back >> .aipm/release.log\n",
+}
+
+
+def write_release_plan(ws, change_id: str = CHG, **overrides) -> None:
+    """releaser 的产出：发布方案和它引用的脚本。"""
+    scripts = ws.root / "scripts" / "release"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name, body in SCRIPTS.items():
+        (scripts / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (scripts / name).chmod(0o755)
+    plan = {"change_id": change_id, **json.loads(json.dumps(PLAN)), **overrides}
+    (ws.root / "changes" / change_id / "deploy-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
 @pytest.fixture
 def deploying(started, monkeypatch):
-    """已合并、已进入 deploy 阶段的变更。"""
+    """已合并、已进入 deploy 阶段、发布方案已写好的变更。"""
     started.finish_all_work(monkeypatch)
     assert started.run("develop", "merge")[0] == 0
     code, out = started.run("submit")
     assert code == 0, out
     assert started.status()["stage"] == "deploy"
-    started.commit_all("状态")
+    write_release_plan(started)
+    started.commit_all("状态和发布方案")
     return started
 
 

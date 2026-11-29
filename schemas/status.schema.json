@@ -101,6 +101,7 @@
       "enum": [
         "in_progress",
         "awaiting_approval",
+        "awaiting_evaluation",
         "blocked",
         "done",
         "cancelled"
@@ -283,6 +284,45 @@
                   "not_evaluated"
                 ]
               }
+            },
+            "evaluate_by": {
+              "$ref": "#/$defs/timestamp",
+              "description": "人工评估的时限"
+            },
+            "reminder_signal": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "超时后发出的提醒信号"
+            },
+            "evaluations": {
+              "type": "object",
+              "description": "人工评估的记录",
+              "propertyNames": {
+                "pattern": "^SC-[0-9]+$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "by",
+                  "at",
+                  "note"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "at": {
+                    "$ref": "#/$defs/timestamp"
+                  },
+                  "note": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
             }
           }
         }
@@ -300,6 +340,50 @@
         "type": "string"
       },
       "description": "等待审批时，命中的条件审批原因。固定需要审批的阶段为空列表。"
+    },
+    "releases": {
+      "type": "array",
+      "description": "引擎执行过的发布、发布后检查和回滚",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "ok",
+          "at",
+          "by",
+          "commit",
+          "reason",
+          "detail"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "deploy",
+              "verify",
+              "rollback"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "at": {
+            "$ref": "#/$defs/timestamp"
+          },
+          "by": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "allOf": [

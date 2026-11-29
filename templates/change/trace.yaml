@@ -13,7 +13,10 @@ success_criteria:
   - id: SC-2
     statement: 运营人员认为流程比原来顺手
     measurable: false
-    reason: 主观感受，上线两周后访谈三位运营人员判断
+    reason: 主观感受，访谈三位运营人员判断
+    evaluation:                  # 不可度量的标准必须写明谁来评估、什么时候评估
+      by: 产品负责人
+      when: 上线两周后
 
 acceptance_criteria:
   - id: AC-1

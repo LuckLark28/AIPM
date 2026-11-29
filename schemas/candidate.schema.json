@@ -58,7 +58,8 @@
               "feedback",
               "ticket",
               "incident",
-              "postmortem"
+              "postmortem",
+              "reminder"
             ]
           },
           "summary": {

@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+发布方案：deploy run / rollback run / hotfix scope；人工评估：outcome show / outcome set
 M6：signal ingest / list / dismiss，candidate new / list / show / brief / merge / approve / reject，monitor run
 M5：deploy 阶段的闸门和发布确认，deploy ready，contract diff，eval run
 M4：lane verify / lane set，new 支持 hotfix 和 minor 通道
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import hashlib
 
-from . import contracts, evals, maintain
+from . import contracts, evals, maintain, release
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
@@ -65,6 +66,10 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
             text = md.set_front_matter(text, "spec_sha256", sha256(change.path("spec.md")))
         change.path("tech-plan.md").write_text(text, encoding="utf-8")
         notes.append("已创建 tech-plan.md")
+    if stage == "deploy" and not release.plan_path(change).exists():
+        text = _from_template(release.PLAN).replace("change_id: CHG-0000", f"change_id: {change.id}")
+        release.plan_path(change).write_text(text, encoding="utf-8")
+        notes.append(f"已创建 {release.PLAN}：由 releaser 填写发布和回滚方案")
     if stage == "develop":
         dirty = develop.dirty_files(change)
         if dirty:
@@ -155,7 +160,8 @@ def _create_change(args) -> dict:
         raise AipmError(f"{args.lane} 通道只接受来源为 {' / '.join(entry['origin'])} 的变更，当前来源是 {args.origin}。")
     first_stage = lane["stages"][0]
     hotfix = first_stage == "develop"  # 没有规划阶段的通道：创建时就要给出范围
-    if hotfix:
+    auto = getattr(args, "auto", False)  # 引擎在回滚失败时自动发起：范围稍后由 aipm hotfix scope 划定
+    if hotfix and not auto:
         missing = [flag for flag, value in (("--rollback", args.rollback), ("--scope", args.scope), ("--test-path", args.test_path)) if not value]
         if missing:
             raise AipmError(f"{args.lane} 通道直接进入 develop，创建时必须提供：{'、'.join(missing)}。\n"
@@ -187,9 +193,11 @@ def _create_change(args) -> dict:
             "success_criteria": [{"id": "SC-1", "statement": "故障场景不再复现", "measurable": False,
                                   "reason": "以回归测试通过和事故信号消失为准"}],
             "acceptance_criteria": [{"id": "AC-1", "satisfies": ["SC-1"], "statement": "故障场景不再复现", "invariant": True}],
-            "tasks": [{"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
-                      {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}],
-            "tests": [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}],
+            "tasks": [] if auto else [
+                {"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
+                {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}],
+            "tests": [] if auto else [
+                {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}],
         }
     change.path("intent.md").write_text(text, encoding="utf-8")
     dump_yaml(trace, change.path("trace.yaml"))
@@ -617,33 +625,130 @@ def cmd_deploy_ready(args) -> int:
     """供 CI 的发布作业调用：这个提交是否已被人确认发布。只有引擎状态和变更请求的后续提交不影响结论。"""
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
-    root = project.root
-    target = git(root, "rev-parse", args.commit or "HEAD")
+    target = git(project.root, "rev-parse", args.commit or "HEAD")
     if target is None:
         raise AipmError(f"找不到提交 {args.commit or 'HEAD'}。")
-    release = None
-    for a in change.status["approvals"]:
-        if a["artifact"] == "release":
-            release = a
-    ok, why = False, "还没有发布确认"
-    if release and release["decision"] != "approved":
-        why = f"最近一次发布确认是 {release['decision']}"
-    elif release:
-        approved = release["commit"]
-        if git(root, "merge-base", "--is-ancestor", approved, target) is None:
-            why = f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里"
-        else:
-            diff = git(root, "diff", "--name-only", approved, target) or ""
-            config = project.config
-            bookkeeping = permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
-            extra = [f for f in diff.splitlines() if f and not permissions.matches(f, bookkeeping)]
-            if extra:
-                why = f"{approved[:8]} 被确认之后又有改动：{'、'.join(extra[:5])}。需要重新走 deploy 闸门和确认"
-            else:
-                ok, why = True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}"
+    ok, why, _ = release.ready(change, target)
     emit(args, {"change_id": change.id, "ready": ok, "commit": target, "reason": why},
          f"{change.id}：{'可以发布' if ok else '不能发布'}。{why}")
     return 0 if ok else 1
+
+
+def _escalate(project: Project, change: Change, reason: str, detail: str) -> dict:
+    """回滚失败：线上仍然是坏的，又退不回去。记一条事故信号，立即建一个紧急 hotfix 交给 AI 处理。"""
+    sig = maintain.ingest(project, type="incident", source="engine", change=change.id, severity="high",
+                          summary=f"{change.id} 回滚失败，线上仍处于故障状态。回滚原因：{reason}。{detail.splitlines()[0]}")
+    created = _create_change(argparse.Namespace(
+        title=f"紧急：{change.status['title']} 回滚失败", origin="incident", ref=[sig["id"]], lane="hotfix",
+        reason=f"{change.id} 回滚失败，引擎自动发起", by="engine", no_branch=True,
+        rollback="attempted", scope=None, test_path=None, auto=True))
+    hook = (project.config.get("monitoring") or {}).get("on_urgent")
+    hook_ok = None
+    if hook:
+        import subprocess
+        r = subprocess.run(hook, shell=True, cwd=project.root, timeout=600,
+                           env={**os.environ, "AIPM_URGENT_CHANGE": created["change_id"], "AIPM_URGENT_SIGNAL": sig["id"]})
+        hook_ok = r.returncode == 0
+    return {"signal": sig["id"], "hotfix": created["change_id"], "hook_ok": hook_ok}
+
+
+def _rollback(project: Project, change: Change, by: str, reason: str) -> tuple[bool, list[str], dict | None]:
+    ok, detail = release.rollback(change, by, reason)
+    if ok:
+        return True, [f"{change.id} 已回滚：{detail}"], None
+    urgent = _escalate(project, change, reason, detail)
+    notes = [f"{change.id} 回滚失败：{detail}",
+             f"已记录事故 {urgent['signal']}，并建立紧急变更 {urgent['hotfix']}（hotfix 通道）",
+             f"下一步：aipm hotfix scope --change {urgent['hotfix']} --scope <实现文件> --test-path <回归测试>，然后 aipm develop start"]
+    if urgent["hook_ok"] is None:
+        notes.append("没有配置 monitoring.on_urgent，需要人来启动处理")
+    elif not urgent["hook_ok"]:
+        notes.append("monitoring.on_urgent 配置的命令执行失败，需要人来启动处理")
+    return False, notes, urgent
+
+
+def cmd_deploy_run(args) -> int:
+    """执行被确认的发布方案。发布或发布后检查失败时立即回滚；回滚也失败则自动发起紧急处理。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    target = git(project.root, "rev-parse", "HEAD")
+    ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里", None)
+    if not ok:
+        raise AipmError(f"{change.id} 不能发布：{why}")
+    by = _actor(args)
+    ok, notes = release.deploy(change, by)
+    urgent = None
+    if not ok:
+        rolled, more, urgent = _rollback(project, change, by, "发布失败")
+        notes += more
+    emit(args, {"change_id": change.id, "deployed": ok, "notes": notes, "urgent": urgent}, "\n".join(notes))
+    return 0 if ok else 1
+
+
+def cmd_rollback_run(args) -> int:
+    """执行被确认的发布方案里的回滚命令。回滚失败时自动发起紧急处理。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    ok, notes, urgent = _rollback(project, change, _actor(args), args.reason)
+    emit(args, {"change_id": change.id, "rolled_back": ok, "notes": notes, "urgent": urgent}, "\n".join(notes))
+    return 0 if ok else 1
+
+
+def cmd_hotfix_scope(args) -> int:
+    """给引擎自动发起的紧急 hotfix 划定范围：允许改哪些实现文件，回归测试放在哪里。"""
+    role = os.environ.get("AIPM_ROLE")
+    if role and role != "architect":
+        raise AipmError(f"范围由 architect 或人划定，当前会话的角色是 {role}。")
+    change = Project(find_project_root()).resolve_change(args.change)
+    with change.locked_status() as status:
+        trace = change.trace or {}
+        if change.lane["stages"][0] != "develop" or status["stage"] != "develop":
+            raise AipmError(f"{change.id} 不是处于 develop 阶段的 hotfix。")
+        if trace.get("tasks"):
+            raise AipmError(f"{change.id} 已经划定过范围。需要调整请提变更请求。")
+        trace["tasks"] = [{"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
+                          {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}]
+        trace["tests"] = [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}]
+        dump_yaml(trace, change.path("trace.yaml"))
+        status["tasks"] = {t["id"]: {"status": "pending", "blocked_by": None} for t in trace["tasks"]}
+        status["tests"] = {"TS-01": {"status": "pending", "fix_attempts": 0, "disputes": 0}}
+    emit(args, {"change_id": change.id, "scope": args.scope, "test_path": args.test_path},
+         f"{change.id}：范围已划定。下一步：提交这些文件，然后运行 aipm develop start")
+    return 0
+
+
+def cmd_outcome_set(args) -> int:
+    """人记录一条不可度量的成功标准是否达成。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    status, signal_id = maintain.set_outcome(project, change, args.criterion, args.verdict, args.note, _actor(args))
+    left = [w["id"] for w in maintain.pending_evaluations(change)]
+    text = f"{change.id}：{args.criterion} 记为 {args.verdict}。"
+    if signal_id:
+        text += f"已生成信号 {signal_id}，进入候选池。"
+    text += f"还在等待评估：{', '.join(left)}" if left else "全部成功标准都有结论，变更已关闭。"
+    emit(args, {"change_id": change.id, "outcome": status["outcome"], "state": status["state"], "signal": signal_id}, text)
+    return 0
+
+
+def cmd_outcome_show(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    status = change.status
+    outcome = status.get("outcome")
+    if not outcome:
+        raise AipmError(f"{change.id} 的观察期还没有结束，没有结论。")
+    lines = [f"{change.id}：{status['state']}"] + [f"  {k}  {v}" for k, v in outcome["criteria"].items()]
+    waiting = maintain.pending_evaluations(change)
+    if waiting:
+        lines.append(f"等待人工评估（时限 {outcome.get('evaluate_by')}）：")
+        for w in waiting:
+            lines += [f"  {w['id']}  {w['statement']}", f"      判断方式：{w['how']}", f"      评估人：{w['by']}，评估时间：{w['when']}",
+                      f"      记录结论：aipm outcome set {w['id']} met|not_met --note \"...\""]
+    emit(args, {"change_id": change.id, "state": status["state"], "outcome": outcome, "awaiting": waiting}, "\n".join(lines))
+    return 0
 
 
 def cmd_contract_diff(args) -> int:
@@ -845,18 +950,28 @@ def cmd_monitor_run(args) -> int:
     project = Project(find_project_root())
     reports = maintain.run_monitor(project, args.at, args.change)
     lines = []
+    auto_rollback = (project.config.get("monitoring") or {}).get("auto_rollback", False)
     for r in reports:
         lines.append(f"{r['change_id']}：观察期到 {r['window_ends_at']}")
+        fresh = [s for s in r["signals"] if s in r["incidents"]]
+        if fresh and auto_rollback and not os.environ.get("AIPM_ROLE"):
+            ok, notes, urgent = _rollback(project, project.change(r["change_id"]), "monitor", f"事故 {', '.join(fresh)}")
+            r["rollback"] = {"ok": ok, "urgent": urgent}
+            lines += [f"  {n}" for n in notes]
+        for w in r.get("awaiting") or []:
+            lines.append(f"  等待人工评估 {w['id']}（{w['by']}，{w['when']}）：{w['how']}")
         for m in r["monitors"]:
             if m["value"] is None:
                 lines.append(f"  {m['id']} → {m['measures']}  取数失败：{m['error']}")
             else:
                 verdict = "事故" if m["breach"] else ("达标" if m["met"] else "未达标")
                 lines.append(f"  {m['id']} → {m['measures']}  当前 {m['value']:g}，目标 {m['target']}  {verdict}")
-        if r["incidents"]:
-            lines.append(f"  事故信号：{', '.join(r['incidents'])}。先回滚；回滚解决不了再开 hotfix（aipm new --lane hotfix --origin incident --ref <信号>）")
+        if r["incidents"] and "rollback" not in r:
+            lines.append(f"  事故信号：{', '.join(r['incidents'])}。回滚：aipm rollback run --change {r['change_id']} --reason \"...\"")
         if r["closed"]:
             lines.append("  观察期结束：" + "，".join(f"{k} {v}" for k, v in r["outcome"].items()) + "。变更已关闭")
+        elif r.get("awaiting"):
+            lines.append("  用 aipm outcome set <标准> met|not_met --note \"...\" 记录结论，全部有结论后变更才关闭")
         new = [s for s in r["signals"] if s not in r["incidents"]]
         if new:
             lines.append(f"  新信号：{', '.join(new)}")
@@ -1056,10 +1171,34 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("result", choices=["pass", "fail"])
     s.set_defaults(func=cmd_test_result)
 
-    s = sub.add_parser("deploy", help="发布").add_subparsers(dest="deploy_command", required=True).add_parser(
-        "ready", parents=[common, target], help="这个提交是否已被人确认发布（供 CI 的发布作业调用）")
+    dp = sub.add_parser("deploy", help="发布").add_subparsers(dest="deploy_command", required=True)
+    s = dp.add_parser("ready", parents=[common, target], help="这个提交是否已被人确认发布（供 CI 的发布作业调用）")
     s.add_argument("--commit", help="默认为 HEAD")
     s.set_defaults(func=cmd_deploy_ready)
+    s = dp.add_parser("run", parents=[common, target], help="执行被确认的发布方案；失败时自动回滚（人或 CI）")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_deploy_run)
+
+    s = sub.add_parser("rollback", help="回滚").add_subparsers(dest="rollback_command", required=True).add_parser(
+        "run", parents=[common, target], help="执行被确认的发布方案里的回滚命令（人或监控）")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_rollback_run)
+
+    s = sub.add_parser("hotfix", help="紧急修复").add_subparsers(dest="hotfix_command", required=True).add_parser(
+        "scope", parents=[common, target], help="给引擎自动发起的紧急 hotfix 划定范围（architect 或人）")
+    s.add_argument("--scope", action="append", required=True, metavar="GLOB", help="允许修改的实现文件，可重复")
+    s.add_argument("--test-path", required=True, metavar="PATH", help="回归测试文件的路径")
+    s.set_defaults(func=cmd_hotfix_scope)
+
+    oc = sub.add_parser("outcome", help="成功标准的结论").add_subparsers(dest="outcome_command", required=True)
+    oc.add_parser("show", parents=[common, target], help="查看结论和等待人工评估的标准").set_defaults(func=cmd_outcome_show)
+    s = oc.add_parser("set", parents=[common, target], help="记录一条不可度量的成功标准是否达成（仅限人）")
+    s.add_argument("criterion", metavar="SC-N")
+    s.add_argument("verdict", choices=["met", "not_met"])
+    s.add_argument("--note", required=True, help="依据，例如访谈了谁、结论是什么")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_outcome_set)
 
     s = sub.add_parser("contract", help="契约").add_subparsers(dest="contract_command", required=True).add_parser(
         "diff", parents=[common, target], help="契约的不兼容改动；加 --conformance 同时核对实现")

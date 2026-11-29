@@ -54,6 +54,8 @@ def require_develop(change: Change) -> dict:
 def start(change: Change) -> list[dict]:
     """为有任务的每个角色建一个 worktree，起点都是 baseline。已存在的不重复创建。"""
     status = change.status
+    if status["stage"] == "develop" and not roles_with_tasks(change):
+        raise AipmError(f"{change.id} 还没有任务。紧急 hotfix 要先划定范围：aipm hotfix scope --scope <实现文件> --test-path <回归测试>")
     if status["stage"] == "develop" and not status.get("baseline_commit") and change.lane["stages"][0] == "develop":
         # 直接从 develop 开始的通道没有经过“进入 develop”这一步，在这里确定 baseline
         dirty = dirty_files(change)

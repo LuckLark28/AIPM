@@ -27,6 +27,7 @@ paths:
   unit_tests: ["tests/unit/**", "tests/integration/**"]
   e2e_tests: ["tests/e2e/**"]
   migrations: ["db/migrations/**"]
+  release_scripts: ["scripts/release/**"]   # 发布、检查、回滚脚本
   contracts: ["contracts/**"]
   # 依赖清单。方案声明“无新增依赖”时，这些文件在 develop 阶段不应被改动（闸门 V6）
   dependency_manifests: ["package.json", "requirements*.txt", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml"]
@@ -67,6 +68,8 @@ roles:
     write: ["@e2e_tests"]
   arbiter:
     write: []                    # 只通过 aipm cr arbitrate 给出结论
+  releaser:
+    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]
   triager:
     write: []                    # 只通过 aipm candidate 命令整理信号
 
@@ -86,6 +89,7 @@ thresholds:
   max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
   l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断
   hotfix_postmortem_hours: 48    # hotfix 复盘的处理时限
+  evaluation_days: 14            # 观察期结束后，人工评估不可度量成功标准的时限
 
 evals:
   # 启动 agent 的命令，在临时工作区里运行。任务描述在环境变量 AIPM_EVAL_PROMPT 和文件 $AIPM_EVAL_PROMPT_FILE 里
@@ -110,3 +114,8 @@ monitoring:
       timeout_seconds: 60
   # 出现新的事故信号时运行的命令（告警、回滚）。确定性脚本，不经过 AI。信号 ID 在环境变量 AIPM_INCIDENT_SIGNALS 里
   on_incident: ""
+  # 出现新事故时，是否自动执行该变更发布方案里的回滚命令
+  auto_rollback: true
+  # 回滚失败时引擎会自动建一个紧急 hotfix，然后运行这个命令（例如通知值班的人、启动 agent）。
+  # 变更 ID 在环境变量 AIPM_URGENT_CHANGE 里，信号 ID 在 AIPM_URGENT_SIGNAL 里
+  on_urgent: ""

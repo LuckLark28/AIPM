@@ -1,7 +1,7 @@
 # 信号：监控、用户反馈、工单、事故、复盘产生的原始输入。
 # 这个文件只由引擎写：监控通过 `aipm monitor run` 产生，其他来源通过 `aipm signal ingest` 写入。
 id: SIG-0000
-type: incident                   # metrics | feedback | ticket | incident | postmortem
+type: incident                   # metrics | feedback | ticket | incident | postmortem | reminder
 at: "2026-01-01T00:00:00Z"
 summary: CHG-0012 的 M-1 突破事故阈值：当前 0.15，阈值 < 0.20
 source: monitor                  # monitor、engine，或外部系统的名字

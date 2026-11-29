@@ -16,6 +16,7 @@ STAGE_ARTIFACTS = {
     "plan": ["intent.md"],
     "design": ["spec.md"],
     "architect": ["tech-plan.md"],
+    "deploy": ["deploy-plan.yaml"],
 }
 
 INTENT_REQUIRED = ["解决谁的问题", "核心价值", "最小场景"]
@@ -138,6 +139,9 @@ def p2_success_criteria(c: Context) -> Result:
             errs.append(f"{sc.get('id')} 标为可度量，但没有 metric")
         if sc.get("measurable") is False and not sc.get("reason"):
             errs.append(f"{sc.get('id')} 标为不可度量，但没有写 reason")
+        # 有 maintain 阶段的通道会在上线后评估成功标准：不可度量的必须有人负责
+        if sc.get("measurable") is False and "maintain" in c.change.lane["stages"] and not sc.get("evaluation"):
+            errs.append(f"{sc.get('id')} 不可度量，必须在 trace.yaml 里写明 evaluation.by（谁来评估）和 evaluation.when（什么时候评估）")
     return _result("P2", title, errs)
 
 
@@ -505,6 +509,12 @@ def r4_release_plan(c: Context) -> Result:
     return _result("R4", title, [f"tech-plan“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
 
 
+def r5_deploy_plan(c: Context) -> Result:
+    from . import release  # 避免循环导入
+
+    return _result("R5", "有完整的发布方案和回滚命令", release.plan_errors(c.change))
+
+
 STAGE_CHECKS = {
     "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
     "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
@@ -512,7 +522,7 @@ STAGE_CHECKS = {
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
                 v6_dependencies_as_declared, v2_tests_pass],
-    "deploy": [r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
+    "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 
 

@@ -45,6 +45,10 @@
 | `aipm eval run [--smoke]` | CI | 运行 AI 配置回归，结果写入 `.aipm/evals/` |
 | `aipm eval status` | CI | 当前的 AI 配置是否已有达标的回归结果 |
 | `aipm deploy ready [--commit]` | CI 的发布作业 | 这个提交是否已被人确认发布 |
+| `aipm deploy run` | CI、人 | 执行被确认的发布方案；发布或发布后检查失败时立即回滚 |
+| `aipm rollback run --reason` | 人、监控 | 执行被确认的发布方案里的回滚命令；失败时自动建立紧急 hotfix |
+| `aipm hotfix scope` | architect、人 | 给引擎自动发起的紧急 hotfix 划定范围 |
+| `aipm outcome show` / `set` | 任何 / 人 | 查看成功标准的结论；记录不可度量标准的人工评估 |
 | `aipm monitor run [--at]` | 定时任务 | 按追溯链里的监控项取数并判定；有事故或取数失败时返回非零 |
 | `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略 |
 | `aipm candidate brief` | triager | 整理材料：未处理的信号、待处理和被否决过的候选、进行中的变更 |
@@ -61,7 +65,7 @@
 | ID | 阶段 | 检查内容 |
 |---|---|---|
 | `P1` | plan | `intent.md` 四个必答小节非空 |
-| `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因 |
+| `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因。有 maintain 阶段的通道里，不可度量的还要写明评估人和评估时间 |
 | `P3` | plan | “AI 做的假设”“待定问题”两节存在 |
 | `D1` | design | 每条 SC 被至少一条 AC 覆盖 |
 | `D2` | design | 每条 AC 有前置条件、操作、预期结果 |
@@ -82,6 +86,7 @@
 | `R2` | deploy | 实现与契约一致。契约存在却没法核对，又没有在配置里明确放弃的，算失败 |
 | `R3` | deploy | AI 配置相对主干有变化时，对当前这份配置的完整回归已达标 |
 | `R4` | deploy | 通道要求时（critical），tech-plan 里有回滚步骤和灰度步骤 |
+| `R5` | deploy | 有发布方案；发布和回滚命令非空；引用的脚本存在且已提交；有回滚步骤说明；配置了回滚演练时演练通过 |
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
 | `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过 |
@@ -107,6 +112,7 @@
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
 | e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
 | arbiter | develop | spec、契约、被争议的测试、CR | 不写文件，通过 `aipm cr arbitrate` 给出结论 |
+| releaser | deploy | 上游文档、代码 | `deploy-plan.yaml`、发布脚本目录 |
 | triager | maintain | 信号、候选、进行中的变更 | 不写文件，通过 `aipm candidate` 命令整理 |
 
 具体的路径在 `aipm.yaml` 的 `roles` 里配置，因为每个项目的目录结构不同。

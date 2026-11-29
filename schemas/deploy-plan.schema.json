@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aipm/deploy-plan.schema.json",
+  "title": "changes/<id>/deploy-plan.yaml",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "change_id",
+    "summary",
+    "deploy",
+    "rollback"
+  ],
+  "properties": {
+    "change_id": {
+      "type": "string",
+      "pattern": "^CHG-[0-9]{4,}$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "steps"
+      ],
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "rollback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "steps",
+        "data_loss"
+      ],
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "data_loss": {
+          "type": "string",
+          "minLength": 1,
+          "description": "回滚后数据是否有损，有损时说明范围"
+        },
+        "rehearsal_command": {
+          "type": "string",
+          "description": "可选：演练回滚的命令，闸门 R5 会运行它"
+        }
+      }
+    },
+    "staged_rollout": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

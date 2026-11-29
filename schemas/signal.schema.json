@@ -27,7 +27,8 @@
         "feedback",
         "ticket",
         "incident",
-        "postmortem"
+        "postmortem",
+        "reminder"
       ]
     },
     "at": {

@@ -245,6 +245,25 @@
         "reason": {
           "type": "string",
           "minLength": 1
+        },
+        "evaluation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "by",
+            "when"
+          ],
+          "description": "不可度量的成功标准：谁来评估、什么时候评估",
+          "properties": {
+            "by": {
+              "type": "string",
+              "minLength": 1
+            },
+            "when": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "if": {

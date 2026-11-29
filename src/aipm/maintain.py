@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .repo import AipmError, Change, Project, dump_yaml, load_yaml, now, schema_errors
 
-SIGNAL_TYPES = ("metrics", "feedback", "ticket", "incident", "postmortem")
+SIGNAL_TYPES = ("metrics", "feedback", "ticket", "incident", "postmortem", "reminder")
 USERS = {"few": 1, "some": 2, "most": 3, "unknown": 1}
 SEVERITY = {"low": 1, "medium": 2, "high": 3}
 CONFIDENCE = {"low": 0.5, "medium": 0.75, "high": 1.0}
@@ -295,14 +295,70 @@ def monitor_change(project: Project, change: Change, at: str) -> dict:
             sig = ingest(project, type="metrics", source="monitor", change=change.id, severity="medium", at=at,
                          summary=f"{change.id} 观察期结束，未达成功标准 {'、'.join(unmet)}：{detail}")
             report["signals"].append(sig["id"])
+        # 机器给不出结论的标准（不可度量的）留给人评估，全部有结论后才关闭
+        waiting = [i for i, v in outcome.items() if v == "not_evaluated"]
+        days = (project.config.get("thresholds") or {}).get("evaluation_days", 14)
         with change.locked_status() as locked:
-            locked["outcome"] = {"evaluated_at": at, "criteria": outcome}
-            locked["state"] = "done"
-        report.update(closed=True, outcome=outcome)
+            locked["outcome"] = {"evaluated_at": at, "criteria": outcome, "evaluations": {}, "reminder_signal": None}
+            if waiting:
+                locked["outcome"]["evaluate_by"] = (parse_time(at) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                locked["state"] = "awaiting_evaluation"
+            else:
+                locked["state"] = "done"
+        report.update(closed=not waiting, outcome=outcome, awaiting=pending_evaluations(change))
     reports = project.root / "signals" / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     dump_yaml(report, reports / f"{change.id}.yaml")
     return report
+
+
+def pending_evaluations(change: Change) -> list[dict]:
+    """还在等人评估的成功标准，带上当初写下的判断方式。"""
+    outcome = change.status.get("outcome") or {}
+    out = []
+    for sc in (change.trace or {}).get("success_criteria") or []:
+        if (outcome.get("criteria") or {}).get(sc["id"]) == "not_evaluated":
+            ev = sc.get("evaluation") or {}
+            out.append({"id": sc["id"], "statement": sc["statement"], "how": sc.get("reason") or "",
+                        "by": ev.get("by") or "未指定", "when": ev.get("when") or "未指定"})
+    return out
+
+
+def set_outcome(project: Project, change: Change, sc_id: str, verdict: str, note: str, by: str) -> tuple[dict, str | None]:
+    """记录人对一条成功标准的结论。全部有结论后关闭变更。返回 (status, 新信号的 ID)。"""
+    signal_id = None
+    with change.locked_status() as status:
+        if status["stage"] != "maintain" or status["state"] != "awaiting_evaluation":
+            raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}，不在等待评估的状态。")
+        criteria = status["outcome"]["criteria"]
+        if sc_id not in criteria:
+            raise AipmError(f"{change.id} 没有成功标准 {sc_id}。")
+        if criteria[sc_id] != "not_evaluated":
+            raise AipmError(f"{sc_id} 已有结论（{criteria[sc_id]}）。可度量的标准由监控判定，不能人工修改。")
+        criteria[sc_id] = verdict
+        status["outcome"].setdefault("evaluations", {})[sc_id] = {"by": by, "at": now(), "note": note}
+        if verdict == "not_met":
+            sig = ingest(project, type="metrics", source="human-evaluation", change=change.id, severity="medium",
+                         summary=f"{change.id} 的成功标准 {sc_id} 经人工评估未达成：{note}")
+            signal_id = sig["id"]
+        if "not_evaluated" not in criteria.values():
+            status["state"] = "done"
+        result = dict(status)
+    return result, signal_id
+
+
+def remind_overdue(project: Project, change: Change, at: str) -> str | None:
+    """人工评估超过时限时发一条提醒信号。只发一次。"""
+    outcome = change.status.get("outcome") or {}
+    if outcome.get("reminder_signal") or not outcome.get("evaluate_by") or parse_time(at) <= parse_time(outcome["evaluate_by"]):
+        return None
+    waiting = pending_evaluations(change)
+    who = "、".join(sorted({w["by"] for w in waiting}))
+    sig = ingest(project, type="reminder", source="engine", change=change.id, severity="medium", at=at,
+                 summary=f"{change.id} 的成功标准 {'、'.join(w['id'] for w in waiting)} 等待人工评估，已超过时限 {outcome['evaluate_by']}。评估人：{who}")
+    with change.locked_status() as status:
+        status["outcome"]["reminder_signal"] = sig["id"]
+    return sig["id"]
 
 
 def run_monitor(project: Project, at: str | None, only: str | None = None) -> list[dict]:
@@ -311,8 +367,16 @@ def run_monitor(project: Project, at: str | None, only: str | None = None) -> li
     for change_id in project.change_ids():
         change = project.change(change_id)
         status = change.status
-        if status["stage"] == "maintain" and status["state"] == "in_progress" and only in (None, change_id):
+        if status["stage"] != "maintain" or only not in (None, change_id):
+            continue
+        if status["state"] == "in_progress":
             reports.append(monitor_change(project, change, at))
+        elif status["state"] == "awaiting_evaluation":
+            reminder = remind_overdue(project, change, at)
+            reports.append({"change_id": change.id, "at": at, "monitors": [], "incidents": [], "errors": [], "closed": False,
+                            "outcome": status["outcome"]["criteria"], "signals": [reminder] if reminder else [],
+                            "window_ends_at": status["outcome"]["evaluated_at"], "awaiting": pending_evaluations(change),
+                            "evaluate_by": status["outcome"].get("evaluate_by")})
     command = (project.config.get("monitoring") or {}).get("on_incident")
     new_incidents = [s for r in reports for s in r["signals"] if s in r["incidents"]]
     if command and new_incidents:
