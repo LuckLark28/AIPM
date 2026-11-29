@@ -275,12 +275,6 @@ def test_critical_lane_requires_human_approval_of_tech_plan(tmp_path, monkeypatc
     assert s["stage"] == "develop" and s["approvals"][-1]["artifact"] == "tech-plan.md"
 
 
-def test_lanes_outside_m1_are_refused(ws):
-    code, out = ws.run("new", "--title", "修个错别字", "--lane", "minor", "--by", "alice", "--no-branch")
-    assert code == 2 and "M4" in out
-    assert not (ws.root / "changes" / "CHG-0002").exists()
-
-
 def test_change_ids_increment_and_status_lists_all(ws):
     assert ws.run("new", "--title", "第二个", "--by", "alice", "--no-branch")[0] == 0
     code, out = ws.run("status", "--all")

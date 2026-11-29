@@ -20,7 +20,7 @@
 
 | 命令 | 调用方 | 作用 |
 |---|---|---|
-| `aipm new --origin <type> [--ref <id>]` | 人、引擎 | 创建变更目录和分支，运行分流，写入初始通道 |
+| `aipm new --lane <lane> --origin <type> [--ref <id>]` | 人、引擎 | 创建变更目录和分支，写入初始通道。hotfix 还要给出回滚情况、修改范围和回归测试路径 |
 | `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
@@ -38,7 +38,7 @@
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动合并进各角色的工作区 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人 | 熔断或暂停后的处置 |
-| `aipm lane verify` | CI | 用 diff 套通道升级规则和硬限制 |
+| `aipm lane verify [--apply]` | CI、任何 | 用相对主干的实际改动套通道升级规则和硬限制；`--apply` 时直接升级并回退阶段 |
 | `aipm lane set <lane> --reason` | 人 | 手动改通道（降级的唯一途径） |
 | `aipm guard write` | hook | 判断当前角色能否写某个路径 |
 | `aipm contract diff` | CI | 对比实现和契约，对比契约新旧版本的兼容性 |
@@ -74,7 +74,7 @@
 | `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 |
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
-| `G2` | 全部 | 通道校验通过 |
+| `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过 |
 
 ## 4. agent 角色和权限
 

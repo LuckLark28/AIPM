@@ -5,24 +5,56 @@
   "description": "只校验结构。引用是否存在、覆盖是否完整、依赖是否成环，由 aipm check 的 A1 检查。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["change_id", "success_criteria"],
+  "required": [
+    "change_id",
+    "success_criteria"
+  ],
   "properties": {
-    "change_id": { "type": "string", "pattern": "^CHG-[0-9]{4,}$" },
+    "change_id": {
+      "type": "string",
+      "pattern": "^CHG-[0-9]{4,}$"
+    },
     "success_criteria": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/successCriterion" }
+      "items": {
+        "$ref": "#/$defs/successCriterion"
+      }
     },
     "acceptance_criteria": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "satisfies", "statement"],
+        "required": [
+          "id",
+          "satisfies",
+          "statement"
+        ],
         "properties": {
-          "id": { "$ref": "#/$defs/acId" },
-          "satisfies": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/scId" } },
-          "statement": { "type": "string", "minLength": 1 }
+          "id": {
+            "$ref": "#/$defs/acId"
+          },
+          "satisfies": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/scId"
+            }
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ref": {
+            "type": "string",
+            "pattern": "^CHG-[0-9]{4,}:AC-[0-9]+$",
+            "description": "引用另一个变更里已有的验收标准（minor 通道：实现偏离了它）"
+          },
+          "invariant": {
+            "type": "boolean",
+            "description": "行为不变的约束，不是新的产品行为（重构、依赖升级、故障修复）"
+          }
         }
       }
     },
@@ -31,13 +63,45 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "role", "covers", "scope", "depends_on"],
+        "required": [
+          "id",
+          "role",
+          "covers",
+          "scope",
+          "depends_on"
+        ],
         "properties": {
-          "id": { "$ref": "#/$defs/taskId" },
-          "role": { "enum": ["dev", "test", "e2e"] },
-          "covers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/acId" } },
-          "scope": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-          "depends_on": { "type": "array", "items": { "$ref": "#/$defs/taskId" } }
+          "id": {
+            "$ref": "#/$defs/taskId"
+          },
+          "role": {
+            "enum": [
+              "dev",
+              "test",
+              "e2e"
+            ]
+          },
+          "covers": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/acId"
+            }
+          },
+          "scope": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/taskId"
+            }
+          }
         }
       }
     },
@@ -46,13 +110,39 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "kind", "verifies", "task", "path"],
+        "required": [
+          "id",
+          "kind",
+          "verifies",
+          "task",
+          "path"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^TS-[0-9]{2,}$" },
-          "kind": { "enum": ["unit", "integration", "e2e"] },
-          "verifies": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/acId" } },
-          "task": { "$ref": "#/$defs/taskId" },
-          "path": { "type": "string", "minLength": 1 }
+          "id": {
+            "type": "string",
+            "pattern": "^TS-[0-9]{2,}$"
+          },
+          "kind": {
+            "enum": [
+              "unit",
+              "integration",
+              "e2e"
+            ]
+          },
+          "verifies": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/acId"
+            }
+          },
+          "task": {
+            "$ref": "#/$defs/taskId"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
@@ -61,22 +151,52 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "measures", "source", "query", "target"],
+        "required": [
+          "id",
+          "measures",
+          "source",
+          "query",
+          "target"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^M-[0-9]+$" },
-          "measures": { "$ref": "#/$defs/scId" },
-          "source": { "type": "string", "minLength": 1 },
-          "query": { "type": "string", "minLength": 1 },
-          "target": { "$ref": "#/$defs/comparison" },
-          "slo_breach": { "$ref": "#/$defs/comparison" }
+          "id": {
+            "type": "string",
+            "pattern": "^M-[0-9]+$"
+          },
+          "measures": {
+            "$ref": "#/$defs/scId"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "$ref": "#/$defs/comparison"
+          },
+          "slo_breach": {
+            "$ref": "#/$defs/comparison"
+          }
         }
       }
     }
   },
   "$defs": {
-    "scId": { "type": "string", "pattern": "^SC-[0-9]+$" },
-    "acId": { "type": "string", "pattern": "^AC-[0-9]+$" },
-    "taskId": { "type": "string", "pattern": "^T-[0-9]{2,}$" },
+    "scId": {
+      "type": "string",
+      "pattern": "^SC-[0-9]+$"
+    },
+    "acId": {
+      "type": "string",
+      "pattern": "^AC-[0-9]+$"
+    },
+    "taskId": {
+      "type": "string",
+      "pattern": "^T-[0-9]{2,}$"
+    },
     "comparison": {
       "type": "string",
       "pattern": "^(>=|<=|>|<|==) ?-?[0-9]+(\\.[0-9]+)?$"
@@ -84,26 +204,66 @@
     "successCriterion": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "statement", "measurable"],
+      "required": [
+        "id",
+        "statement",
+        "measurable"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/scId" },
-        "statement": { "type": "string", "minLength": 1 },
-        "measurable": { "type": "boolean" },
+        "id": {
+          "$ref": "#/$defs/scId"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "measurable": {
+          "type": "boolean"
+        },
         "metric": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["name", "target", "window_days"],
+          "required": [
+            "name",
+            "target",
+            "window_days"
+          ],
           "properties": {
-            "name": { "type": "string", "minLength": 1 },
-            "target": { "$ref": "#/$defs/comparison" },
-            "window_days": { "type": "integer", "minimum": 1 }
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "$ref": "#/$defs/comparison"
+            },
+            "window_days": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         },
-        "reason": { "type": "string", "minLength": 1 }
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "if": { "properties": { "measurable": { "const": true } } },
-      "then": { "required": ["metric"] },
-      "else": { "required": ["reason"] }
+      "if": {
+        "properties": {
+          "measurable": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "metric"
+        ]
+      },
+      "else": {
+        "required": [
+          "reason"
+        ]
+      }
     }
   }
 }

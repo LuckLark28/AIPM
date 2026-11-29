@@ -9,12 +9,12 @@ lanes:
     human_gates: [deploy]
     entry:
       origin: [incident]         # 只有事故能进这条通道
-      requires: [rollback_attempted_or_inapplicable]
+      # 创建时还必须说明回滚情况（--rollback）、修改范围（--scope）和回归测试路径（--test-path）
     limits:
       forbid_paths: ["@contracts", "@migrations", "@sensitive"]
       max_files_changed: 10
       max_lines_changed: 200
-      require: [regression_test] # diff 中必须包含新增的、修复前失败修复后通过的测试
+      require: [regression_test] # 回归测试文件必须在本次改动里
     followup:
       postmortem_candidate: true # 上线后自动起草复盘 intent
 
@@ -98,5 +98,5 @@ escalation_rules:
     min_lane: minor
     reason: 改动超出 hotfix 的规模限制
 
-# 升级后回到哪个阶段：新通道的 stages 里，最早一个尚未完成的阶段。
+# 升级后回到哪个阶段，见 docs/design/01-protocol.md 第 7.1 节。
 # 降级只能由人执行 aipm lane set，并填写理由。

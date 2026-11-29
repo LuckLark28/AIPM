@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+M4：lane verify / lane set，new 支持 hotfix 和 minor 通道
 M3：cr new / list / show / brief / arbitrate / resolve / apply，test result，develop sync，regress / resume / cancel
 """
 from __future__ import annotations
@@ -18,7 +19,6 @@ from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
                    resource_root, sha256)
 
-M1_LANES = ("feature", "critical")
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop")
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
 
@@ -135,21 +135,47 @@ def cmd_init(args) -> int:
 
 def cmd_new(args) -> int:
     project = Project(find_project_root())
-    if args.lane not in M1_LANES:
-        raise AipmError(f"M1 只支持 {' / '.join(M1_LANES)} 通道，{args.lane} 通道在 M4 实现。")
     if args.lane not in project.lanes:
         raise AipmError(f"lanes.yaml 里没有通道 {args.lane}。")
+    lane = project.lanes[args.lane]
+    entry = lane.get("entry") or {}
+    if entry.get("origin") and args.origin not in entry["origin"]:
+        raise AipmError(f"{args.lane} 通道只接受来源为 {' / '.join(entry['origin'])} 的变更，当前来源是 {args.origin}。")
+    first_stage = lane["stages"][0]
+    hotfix = first_stage == "develop"  # 没有规划阶段的通道：创建时就要给出范围
+    if hotfix:
+        missing = [flag for flag, value in (("--rollback", args.rollback), ("--scope", args.scope), ("--test-path", args.test_path)) if not value]
+        if missing:
+            raise AipmError(f"{args.lane} 通道直接进入 develop，创建时必须提供：{'、'.join(missing)}。\n"
+                            "  --rollback 说明回滚的情况；--scope 是允许修改的实现文件；--test-path 是回归测试的路径。")
     change_id = project.next_change_id()
     change = Change(project, change_id)
     change.dir.mkdir(parents=True)
     (change.dir / "change-requests").mkdir()
 
-    text = _from_template("intent.md").replace("# Intent：<标题>", f"# Intent：{args.title}")
+    template = lane.get("intent_template") or ("intent-lite.md" if hotfix else "intent.md")
+    text = _from_template(template).replace("<标题>", args.title, 1)
     for key, value in (("change_id", change_id), ("title", args.title), ("origin", args.origin),
                        ("origin_refs", args.ref or [])):
         text = md.set_front_matter(text, key, value)
+    trace = {"change_id": change_id, "success_criteria": []}
+    if hotfix:
+        rollback = {"attempted": "已尝试回滚，没有解决", "inapplicable": "回滚不适用"}[args.rollback]
+        text = (text.replace("## 1. 问题\n", f"## 1. 问题\n\n线上故障：{args.title}。{rollback}。\n", 1)
+                .replace("## 2. 依据\n", "## 2. 依据\n\n线上故障，走 hotfix 通道。\n", 1)
+                .replace("### SC-1 <名称>", "### SC-1 故障不再发生", 1)
+                .replace("- 表述：\n", "- 表述：故障场景不再复现\n", 1))
+        trace = {
+            "change_id": change_id,
+            "success_criteria": [{"id": "SC-1", "statement": "故障场景不再复现", "measurable": False,
+                                  "reason": "以回归测试通过和事故信号消失为准"}],
+            "acceptance_criteria": [{"id": "AC-1", "satisfies": ["SC-1"], "statement": "故障场景不再复现", "invariant": True}],
+            "tasks": [{"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
+                      {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}],
+            "tests": [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}],
+        }
     change.path("intent.md").write_text(text, encoding="utf-8")
-    dump_yaml({"change_id": change_id, "success_criteria": []}, change.path("trace.yaml"))
+    dump_yaml(trace, change.path("trace.yaml"))
 
     ts = now()
     branch = f"chg/{change_id}"
@@ -157,9 +183,12 @@ def cmd_new(args) -> int:
         "change_id": change_id, "title": args.title, "branch": branch,
         "origin": {"type": args.origin, "refs": args.ref or []},
         "lane": args.lane,
-        "lane_history": [{"lane": args.lane, "at": ts, "by": _actor(args), "reason": args.reason or "创建时指定"}],
-        "stage": "plan", "state": "in_progress", "blocked_reason": None, "baseline_commit": None,
-        "approvals": [], "tasks": {}, "tests": {},
+        "lane_history": [{"lane": args.lane, "at": ts, "by": _actor(args),
+                          "reason": args.reason or ("线上故障，" + rollback if hotfix else "创建时指定")}],
+        "stage": first_stage, "state": "in_progress", "blocked_reason": None, "baseline_commit": None,
+        "approvals": [],
+        "tasks": {t["id"]: {"status": "pending", "blocked_by": None} for t in trace.get("tasks", [])},
+        "tests": {t["id"]: {"status": "pending", "fix_attempts": 0, "disputes": 0} for t in trace.get("tests", [])},
         "change_requests": {"open": [], "l2_plus_count": 0},
         "outcome": None, "created_at": ts, "updated_at": ts,
     }
@@ -180,7 +209,9 @@ def cmd_new(args) -> int:
                 notes.append(f"已从 {base} 切出并切换到分支 {branch}")
     rel = change.dir.relative_to(project.root)
     emit(args, {"change_id": change_id, "dir": str(rel), "notes": notes},
-         "\n".join([f"已创建 {change_id}：{rel}/", f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes]))
+         "\n".join([f"已创建 {change_id}：{rel}/",
+                    "下一步：提交这些文件，然后运行 aipm develop start" if hotfix else
+                    f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes]))
     return 0
 
 
@@ -254,7 +285,11 @@ def cmd_submit(args) -> int:
 
 
 def _record(change: Change, status: dict, stage: str, decision: str, by: str, comment: str) -> None:
-    for artifact in gates.STAGE_ARTIFACTS.get(stage, []):
+    artifacts = list(gates.STAGE_ARTIFACTS.get(stage, []))
+    lane = change.lane
+    if stage == "architect" and "plan" in lane["stages"] and "plan" not in lane.get("human_gates", []):
+        artifacts.insert(0, "intent.md")  # plan 没有单独审批的通道，intent 在这里一并审
+    for artifact in artifacts:
         path = change.path(artifact)
         if path.is_file():
             status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
@@ -507,6 +542,81 @@ def _human_change(args) -> tuple[Change, str]:
     return Project(find_project_root()).resolve_change(args.change), _actor(args)
 
 
+def _reset_and_regress(change: Change, status: dict, to_stage: str, by: str, reason: str) -> list[str]:
+    """退回到更早的阶段：关闭未决的变更请求，重置任务和测试，作废之后阶段的审批。"""
+    closed = []
+    for c in crs.all_crs(change):
+        if c["status"] in crs.UNRESOLVED:
+            c["status"] = "rejected"
+            c["resolution"] = {"decision": "rejected", "decided_by": by, "decided_at": now(),
+                               "reason": f"变更退回 {to_stage}：{reason}"}
+            crs.save(change, c)
+            closed.append(c["id"])
+    for t in status["tasks"].values():
+        t.update(status="pending", blocked_by=None)
+    for t in status["tests"].values():
+        t.update(status="pending", fix_attempts=0)
+    status["change_requests"] = {"open": [], "l2_plus_count": 0}
+    crs.regress(change, status, to_stage, by, reason)
+    return closed
+
+
+def _change_lane(change: Change, status: dict, new: str, by: str, reason: str) -> list[str]:
+    old = status["lane"]
+    target = lanes.stage_after_lane_change(change, status, old, new)
+    status["lane"] = new
+    status["lane_history"].append({"lane": new, "at": now(), "by": by, "reason": reason})
+    notes = [f"通道 {old} → {new}"]
+    if target != status["stage"]:
+        _reset_and_regress(change, status, target, by, f"通道改为 {new}")
+        notes.append(f"退回 {target} 阶段，任务重置")
+        if old in lanes.LITE_LANES and change.project.lanes[new].get("intent_template") == "intent.md":
+            notes.append("intent.md 是简版，需要按完整模板重写（templates/change/intent.md）")
+    return notes
+
+
+def cmd_lane_verify(args) -> int:
+    """用实际改动核对通道。只升不降：命中升级规则时，--apply 会把通道提升到要求的级别。"""
+    change = Project(find_project_root()).resolve_change(args.change)
+    v = lanes.verify(change)
+    lines = [f"{change.id}：当前通道 {v['lane']}"]
+    applied: list[str] = []
+    if not v["determinable"]:
+        lines.append("不在 git 仓库里或找不到主干分支，无法校验通道")
+        emit(args, {"change_id": change.id, **v, "applied": applied}, "\n".join(lines))
+        return 1
+    lines += [f"  需要升级到 {e['min_lane']}：{e['reason']}" for e in v["escalations"]]
+    if v["escalations"] and args.apply:
+        reason = "；".join(e["reason"] for e in v["escalations"])
+        with change.locked_status() as status:
+            applied = _change_lane(change, status, v["required"], os.environ.get("AIPM_ROLE") or "ci", reason)
+        lines += [f"  {n}" for n in applied]
+        v = lanes.verify(change)
+    lines += [f"  违反通道限制：{x}" for x in v["violations"]]
+    ok = not v["escalations"] and not v["violations"]
+    if ok and not applied:
+        lines.append("  符合当前通道的规则")
+    elif v["escalations"]:
+        lines.append("  运行 aipm lane verify --apply 升级通道")
+    emit(args, {"change_id": change.id, **v, "applied": applied}, "\n".join(lines))
+    return 0 if ok else 1
+
+
+def cmd_lane_set(args) -> int:
+    """人工指定通道。这是降级的唯一途径。"""
+    change, by = _human_change(args)
+    if args.lane not in change.project.lanes:
+        raise AipmError(f"lanes.yaml 里没有通道 {args.lane}。")
+    with change.locked_status() as status:
+        if status["lane"] == args.lane:
+            raise AipmError(f"{change.id} 已经在 {args.lane} 通道。")
+        if status["state"] in ("done", "cancelled"):
+            raise AipmError(f"{change.id} 已经是 {status['state']}。")
+        notes = _change_lane(change, status, args.lane, by, args.reason)
+    emit(args, {"change_id": change.id, "lane": args.lane, "notes": notes}, f"{change.id}：" + "；".join(notes))
+    return 0
+
+
 def cmd_regress(args) -> int:
     """人工把变更退回到更早的阶段。熔断后用它退回 architect。"""
     change, by = _human_change(args)
@@ -517,20 +627,7 @@ def cmd_regress(args) -> int:
             raise AipmError(f"只能退回到 {status['stage']} 之前的阶段。")
         if args.to not in change.lane["stages"]:
             raise AipmError(f"{status['lane']} 通道没有 {args.to} 阶段。")
-        closed = []
-        for c in crs.all_crs(change):
-            if c["status"] in crs.UNRESOLVED:
-                c["status"] = "rejected"
-                c["resolution"] = {"decision": "rejected", "decided_by": by, "decided_at": now(),
-                                   "reason": f"变更退回 {args.to}：{args.reason}"}
-                crs.save(change, c)
-                closed.append(c["id"])
-        for t in status["tasks"].values():
-            t.update(status="pending", blocked_by=None)
-        for t in status["tests"].values():
-            t.update(status="pending", fix_attempts=0)
-        status["change_requests"] = {"open": [], "l2_plus_count": 0}
-        crs.regress(change, status, args.to, by, args.reason)
+        closed = _reset_and_regress(change, status, args.to, by, args.reason)
     text = f"{change.id}：已退回 {args.to} 阶段，全部任务重置。" + (f"已关闭变更请求：{', '.join(closed)}" if closed else "")
     emit(args, {"change_id": change.id, "stage": args.to, "closed": closed}, text)
     return 0
@@ -587,6 +684,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", help="选择该通道的理由")
     s.add_argument("--by", help="创建人；默认取 git 用户名")
     s.add_argument("--no-branch", action="store_true", help="不创建 git 分支")
+    s.add_argument("--rollback", choices=["attempted", "inapplicable"], help="hotfix：回滚已尝试无效，或不适用")
+    s.add_argument("--scope", action="append", metavar="GLOB", help="hotfix：允许修改的实现文件，可重复")
+    s.add_argument("--test-path", metavar="PATH", help="hotfix：回归测试文件的路径")
     s.set_defaults(func=cmd_new)
 
     s = sub.add_parser("status", parents=[common, target], help="查看变更状态")
@@ -664,6 +764,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("test", metavar="TS-NN")
     s.add_argument("result", choices=["pass", "fail"])
     s.set_defaults(func=cmd_test_result)
+
+    ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
+    s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")
+    s.add_argument("--apply", action="store_true", help="命中升级规则时直接升级")
+    s.set_defaults(func=cmd_lane_verify)
+    s = ln.add_parser("set", parents=[common, target], help="人工指定通道（降级的唯一途径）")
+    s.add_argument("lane", choices=["hotfix", "minor", "feature", "critical"])
+    s.add_argument("--reason", required=True)
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_lane_set)
 
     s = sub.add_parser("regress", parents=[common, target], help="把变更退回更早的阶段（仅限人）")
     s.add_argument("--to", required=True, choices=["plan", "design", "architect"])

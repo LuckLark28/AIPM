@@ -32,11 +32,31 @@ def declared_dependencies(change: Change) -> str | None:
     return "" if value.strip() in NO_DEPENDENCY else value.strip()
 
 
+# 一次校验里会反复问同样的问题（分叉点、改了哪些文件），期间仓库不会变，所以只算一次
+_memo: dict | None = None
+
+
+def _once(key: str, fn):
+    if _memo is None:
+        return fn()
+    if key not in _memo:
+        _memo[key] = fn()
+    return _memo[key]
+
+
+def fork_point(change: Change) -> str | None:
+    base = change.project.config.get("base_branch", "main")
+    return _once("fork", lambda: git(change.project.root, "merge-base", base, "HEAD"))
+
+
 def changed_since_base(change: Change) -> list[str] | None:
     """相对主干分叉点，本变更改动的全部文件（含未提交和未跟踪的）。判定不了返回 None。"""
+    return _once("changed", lambda: _changed_since_base(change))
+
+
+def _changed_since_base(change: Change) -> list[str] | None:
     root = change.project.root
-    base = change.project.config.get("base_branch", "main")
-    fork = git(root, "merge-base", base, "HEAD")
+    fork = fork_point(change)
     if fork is None:
         return None
     tracked = git(root, "diff", "--name-only", "-z", fork)
@@ -87,3 +107,189 @@ def triggered(change: Change, stage: str) -> list[str]:
             label = rule.get("reason") or rule.get("id") or "条件审批"
             reasons.append(f"{label}（{'；'.join(hits)}）")
     return reasons
+
+
+# ====================================================================
+# 通道校验：升级规则和硬限制（lanes.yaml 的 escalation_rules 和各通道的 limits）
+# ====================================================================
+
+ENGINE_PATHS = ["changes/**"]  # 引擎自己的文件不计入改动规模
+LITE_LANES = ("hotfix", "minor")  # 这些通道的文档是简版，升到更重的通道要从 plan 重来
+
+
+def lane_rank(change: Change, name: str) -> int:
+    return change.project.lanes[name]["rank"]
+
+
+def is_lite_intent(change: Change) -> bool:
+    return change.lane.get("intent_template") == "intent-lite.md"
+
+
+def new_acceptance_criteria(change: Change) -> list[str]:
+    """既不引用已有验收标准、也不是“行为不变”约束的验收标准，即新增的产品行为。"""
+    return [a["id"] for a in (change.trace or {}).get("acceptance_criteria") or []
+            if not a.get("ref") and not a.get("invariant")]
+
+
+def diff_size(change: Change) -> tuple[int, int] | None:
+    """相对主干分叉点改动的文件数和行数，不含引擎自己的文件。判定不了返回 None。"""
+    return _once("size", lambda: _diff_size(change))
+
+
+def _diff_size(change: Change) -> tuple[int, int] | None:
+    root = change.project.root
+    fork = fork_point(change)
+    if fork is None:
+        return None
+    numstat = git(root, "diff", "--numstat", fork)
+    untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    if numstat is None or untracked is None:
+        return None
+    files = lines = 0
+    for row in numstat.splitlines():
+        added, removed, path = row.split("\t", 2)
+        if permissions.matches(path, ENGINE_PATHS):
+            continue
+        files += 1
+        lines += sum(int(n) for n in (added, removed) if n.isdigit())
+    for path in (p for p in untracked.split("\0") if p and not permissions.matches(p, ENGINE_PATHS)):
+        files += 1
+        try:
+            lines += len((root / path).read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            pass
+    return files, lines
+
+
+def size_violations(change: Change) -> list[str]:
+    limits = change.lane.get("limits") or {}
+    if "max_files_changed" not in limits and "max_lines_changed" not in limits:
+        return []
+    size = diff_size(change)
+    if size is None:
+        return ["无法统计改动规模（不在 git 仓库里或找不到主干分支）"]
+    out = []
+    if size[0] > limits.get("max_files_changed", size[0]):
+        out.append(f"改动了 {size[0]} 个文件，超过上限 {limits['max_files_changed']}")
+    if size[1] > limits.get("max_lines_changed", size[1]):
+        out.append(f"改动了 {size[1]} 行，超过上限 {limits['max_lines_changed']}")
+    return out
+
+
+def _schema_deletions(change: Change) -> list[str]:
+    """数据模型契约里有被删除或修改的行，按破坏性变更处理。"""
+    root = change.project.root
+    fork = fork_point(change)
+    if fork is None:
+        return []
+    out = []
+    for row in (git(root, "diff", "--numstat", fork, "--", "contracts/schema.sql") or "").splitlines():
+        added, removed, path = row.split("\t", 2)
+        if removed not in ("0", "-"):
+            out.append(path)
+    return out
+
+
+def _evaluate_escalation(change: Change, key: str, value) -> str | None:
+    if key == "lane":
+        return f"当前通道是 {value}" if change.status["lane"] == value else None
+    if key == "limits_exceeded":
+        hit = size_violations(change)
+        return "；".join(hit) if value and hit else None
+    if key == "trace_added":
+        hit = new_acceptance_criteria(change) if "acceptance_criteria" in (value or []) else []
+        return f"新增了验收标准 {'、'.join(hit)}" if hit else None
+    if key == "contract_breaking":
+        hit = _schema_deletions(change) if "schema" in (value or []) else []
+        hit += [f for f in declared_breaking(change) if "schema" in f]
+        return f"数据模型有不向后兼容的改动：{'、'.join(sorted(set(hit)))}" if hit else None
+    if key == "spec_security_answers_yes":
+        text = change.read("spec.md") or ""
+        section = md.find_section(md.sections(md.split_front_matter(text)[1]), "安全与合规") or ""
+        hit = [r[0] for r in md.table_rows(section) if len(r) >= 2 and r[1].startswith("是")]
+        return f"spec 的安全与合规一节回答为“是”：{'、'.join(hit)}" if value and hit else None
+    return _evaluate(change, key, value)
+
+
+def limit_violations(change: Change) -> list[str]:
+    """当前通道的硬限制里被违反的项。"""
+    config = change.project.config
+    limits = change.lane.get("limits") or {}
+    out = list(size_violations(change))
+    forbidden = permissions.expand(limits.get("forbid_paths"), config.get("paths") or {})
+    if forbidden:
+        changed = changed_since_base(change) or []
+        hit = [f for f in changed if permissions.matches(f, forbidden)]
+        if hit:
+            out.append(f"{change.status['lane']} 通道不允许改动：{'、'.join(hit[:5])}")
+    if "new_acceptance_criteria" in (limits.get("forbid") or []):
+        hit = new_acceptance_criteria(change)
+        if hit:
+            out.append(f"{change.status['lane']} 通道不允许新增验收标准：{'、'.join(hit)}")
+    for item in limits.get("require") or []:
+        if item == "regression_test":
+            paths = [t["path"] for t in (change.trace or {}).get("tests") or []]
+            changed = changed_since_base(change) or []
+            if change.status["stage"] != "develop" or change.status["state"] != "in_progress":
+                continue
+            if not any(p in changed for p in paths):
+                out.append("还没有回归测试：trace.yaml 里登记的测试文件都不在本次改动中")
+        elif item == "rollback_plan":
+            if change.read("tech-plan.md") is not None:
+                f = md.fields(md.find_section(plan_sections(change), "数据迁移与回滚") or "")
+                if md.is_blank_value(f.get("回滚步骤")):
+                    out.append("tech-plan 没有填写回滚步骤")
+        # staged_rollout 在 deploy 阶段核对
+    return out
+
+
+def verify(change: Change) -> dict:
+    """判定这个变更是否还适合留在当前通道。"""
+    global _memo
+    _memo = {}
+    try:
+        return _verify(change)
+    finally:
+        _memo = None
+
+
+def _verify(change: Change) -> dict:
+    lanes_file = load_rules(change)
+    current = change.status["lane"]
+    if fork_point(change) is None:
+        return {"lane": current, "determinable": False, "required": current, "escalations": [], "violations": []}
+    escalations = []
+    for rule in lanes_file:
+        when = rule.get("when") or {}
+        hits = [_evaluate_escalation(change, k, v) for k, v in when.items()]
+        if when and all(hits):
+            escalations.append({"id": rule.get("id", "?"), "min_lane": rule["min_lane"],
+                                "reason": f"{rule.get('reason', rule.get('id', ''))}（{'；'.join(hits)}）"})
+    required = current
+    for e in escalations:
+        if lane_rank(change, e["min_lane"]) > lane_rank(change, required):
+            required = e["min_lane"]
+    needed = [e for e in escalations if lane_rank(change, e["min_lane"]) > lane_rank(change, current)]
+    # 会被升级解决的限制不再重复报告
+    violations = [] if required != current else limit_violations(change)
+    return {"lane": current, "determinable": True, "required": required, "escalations": needed, "violations": violations}
+
+
+def load_rules(change: Change) -> list[dict]:
+    from .repo import load_yaml
+
+    return (load_yaml(change.project.root / "lanes.yaml") or {}).get("escalation_rules") or []
+
+
+def stage_after_lane_change(change: Change, status: dict, old: str, new: str) -> str:
+    """换通道后变更应该处在哪个阶段：新通道要求的、最早一个还没按新通道的要求完成的阶段。"""
+    stages = change.project.lanes[new]["stages"]
+    current = status["stage"]
+    if old in LITE_LANES and old != new:
+        return stages[0]  # 简版文档不满足更重通道的要求，从头来
+    if "architect" in change.project.lanes[new].get("human_gates", []):
+        order = ["plan", "design", "architect", "develop", "deploy", "maintain"]
+        approved = {a["artifact"]: a["decision"] for a in status["approvals"]}
+        if order.index(current) > order.index("architect") and approved.get("tech-plan.md") != "approved":
+            return "architect"  # 新通道要求人审批技术方案，而它还没被人批准过
+    return current if current in stages else stages[0]

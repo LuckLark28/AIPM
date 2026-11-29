@@ -53,6 +53,16 @@ def require_develop(change: Change) -> dict:
 
 def start(change: Change) -> list[dict]:
     """为有任务的每个角色建一个 worktree，起点都是 baseline。已存在的不重复创建。"""
+    status = change.status
+    if status["stage"] == "develop" and not status.get("baseline_commit") and change.lane["stages"][0] == "develop":
+        # 直接从 develop 开始的通道没有经过“进入 develop”这一步，在这里确定 baseline
+        dirty = dirty_files(change)
+        if dirty is None:
+            raise AipmError("develop 阶段的编排需要 git 仓库。")
+        if dirty:
+            raise AipmError("开始之前请先提交：" + "、".join(dirty[:8]))
+        with change.locked_status() as locked:
+            locked["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
     status = require_develop(change)
     root = change.project.root
     out = []

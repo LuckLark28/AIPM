@@ -19,6 +19,7 @@ STAGE_ARTIFACTS = {
 }
 
 INTENT_REQUIRED = ["解决谁的问题", "核心价值", "最小场景"]
+INTENT_LITE_REQUIRED = ["问题", "依据"]
 AC_FIELDS = ["前置条件", "操作", "预期结果"]
 
 
@@ -100,13 +101,25 @@ def g1_approved_unchanged(c: Context) -> Result:
     return _result("G1", "已批准的文档未被改动", errs)
 
 
+def g2_lane_fits(c: Context) -> Result:
+    title = "变更符合当前通道的规则"
+    v = lanes.verify(c.change)
+    if not v["determinable"]:
+        return Result("G2", title, "skip", ["不在 git 仓库里或找不到主干分支，无法校验通道"])
+    errs = [f"需要升级到 {e['min_lane']} 通道：{e['reason']}" for e in v["escalations"]]
+    if errs:
+        errs.append("运行 aipm lane verify --apply 升级通道")
+    return _result("G2", title, errs + v["violations"])
+
+
 # ---------- plan ----------
 
 def p1_intent_answers(c: Context) -> Result:
     if c.intent is None:
         return _result("P1", "intent.md 四个必答问题有内容", ["intent.md 不存在"])
     secs = md.sections(c.body(c.intent))
-    errs = [f"小节“{k}”缺失或没有实质内容" for k in INTENT_REQUIRED if not md.has_content(md.find_section(secs, k))]
+    required = INTENT_LITE_REQUIRED if lanes.is_lite_intent(c.change) else INTENT_REQUIRED
+    errs = [f"小节“{k}”缺失或没有实质内容" for k in required if not md.has_content(md.find_section(secs, k))]
     if not md.id_blocks(c.body(c.intent), "SC"):
         errs.append("小节“成功标准”里没有任何 `### SC-n` 条目")
     return _result("P1", "intent.md 四个必答问题有内容", errs)
@@ -130,7 +143,8 @@ def p2_success_criteria(c: Context) -> Result:
 
 def p3_assumptions_present(c: Context) -> Result:
     secs = md.sections(c.body(c.intent))
-    errs = [f"intent.md 缺少小节“{k}”" for k in ("AI 做的假设", "待定问题") if md.find_section(secs, k) is None]
+    needed = ("AI 做的假设",) if lanes.is_lite_intent(c.change) else ("AI 做的假设", "待定问题")
+    errs = [f"intent.md 缺少小节“{k}”" for k in needed if md.find_section(secs, k) is None]
     return _result("P3", "intent.md 有“假设”和“待定问题”两节", errs)
 
 
@@ -247,7 +261,16 @@ def a1_trace_complete(c: Context) -> Result:
             errs.append(f"{m.get('id')} 指向不存在的成功标准 {m.get('measures')}")
     # 规则 5：文档与 trace 的 ID 一致
     errs += _sync("成功标准", set(md.id_blocks(c.body(c.intent), "SC")), set(scs), "intent.md")
-    errs += _sync("验收标准", set(md.id_blocks(c.body(c.spec), "AC")), acs, "spec.md")
+    if "design" in c.change.lane["stages"]:
+        errs += _sync("验收标准", set(md.id_blocks(c.body(c.spec), "AC")), acs, "spec.md")
+    # 引用其他变更的验收标准时，被引用的必须存在
+    for ac in t.get("acceptance_criteria") or []:
+        if ac.get("ref"):
+            other_id, _, ac_id = ac["ref"].partition(":")
+            other = c.change.project.changes_dir / other_id / "trace.yaml"
+            known = _ids((load_yaml(other) or {}).get("acceptance_criteria")) if other.is_file() else []
+            if ac_id not in known:
+                errs.append(f"{ac['id']} 引用的 {ac['ref']} 不存在")
     if c.plan is None:
         errs.append("tech-plan.md 不存在")
     else:
@@ -446,6 +469,8 @@ def run(change: Change, stage: str) -> list[Result]:
     c = Context(change)
     results = [g0_structure(c), g1_approved_unchanged(c)]
     structure_ok = results[0].status == "pass"
+    if structure_ok:
+        results.append(g2_lane_fits(c))
     for check in STAGE_CHECKS.get(stage, []):
         if structure_ok:
             results.append(check(c))
