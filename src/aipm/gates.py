@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from . import develop, lanes, md, permissions
-from .repo import AipmError, Change, git, load_yaml, schema_errors, sha256
+from .repo import parse_yaml, AipmError, Change, git, load_yaml, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
 STAGE_ARTIFACTS = {
@@ -301,7 +301,7 @@ def a2_contracts_valid(c: Context) -> Result:
             notes.append(f"contracts/{name} 不存在，跳过")
             return None
         try:
-            return yaml.safe_load(path.read_text(encoding="utf-8"))
+            return parse_yaml(path.read_text(encoding="utf-8"))
         except yaml.YAMLError as e:
             errs.append(f"contracts/{name} 不是合法的 YAML：{str(e).splitlines()[0]}")
             return None
@@ -528,15 +528,17 @@ STAGE_CHECKS = {
 
 def run(change: Change, stage: str) -> list[Result]:
     c = Context(change)
-    results = [g0_structure(c), g1_approved_unchanged(c)]
-    structure_ok = results[0].status == "pass"
-    if structure_ok:
-        results.append(g2_lane_fits(c))
-    for check in STAGE_CHECKS.get(stage, []):
+    # 闸门是只读检查，期间仓库不变：分叉点、改动的文件这些查询各项检查共用一份结果
+    with lanes.memoized():
+        results = [g0_structure(c), g1_approved_unchanged(c)]
+        structure_ok = results[0].status == "pass"
         if structure_ok:
-            results.append(check(c))
-        else:  # 结构不合法时，后面的检查读不到可靠的数据
-            results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
+            results.append(g2_lane_fits(c))
+        for check in STAGE_CHECKS.get(stage, []):
+            if structure_ok:
+                results.append(check(c))
+            else:  # 结构不合法时，后面的检查读不到可靠的数据
+                results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
     return results
 
 

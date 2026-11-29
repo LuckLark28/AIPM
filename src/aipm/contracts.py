@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from . import permissions
-from .repo import Change
+from .repo import parse_yaml, Change
 
 API, SCHEMA, UI = "contracts/api.openapi.yaml", "contracts/schema.sql", "contracts/ui-manifest.yaml"
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
@@ -224,7 +224,7 @@ def sql_breaking(old_text: str, new_text: str) -> list[str]:
 def _load_yaml_text(text: str | None) -> dict | None:
     if text is None:
         return None
-    data = yaml.safe_load(text)
+    data = parse_yaml(text)
     return data if isinstance(data, dict) else {}
 
 
@@ -304,7 +304,7 @@ def conformance(change: Change) -> tuple[list[str], list[str]]:
         else:
             r = _run(change, command)
             try:
-                impl = yaml.safe_load(r.stdout) if r.returncode == 0 else None
+                impl = parse_yaml(r.stdout) if r.returncode == 0 else None
             except yaml.YAMLError:
                 impl = None
             if not isinstance(impl, dict):

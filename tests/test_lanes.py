@@ -9,7 +9,7 @@ import yaml
 
 from aipm import cli
 
-from conftest import PLAN_BODY, TRACE_REST, TRACE_SC
+from conftest import PLAN_BODY, TRACE_REST, TRACE_SC, cached_state
 from test_develop import CHG, ENV_VARS, TEST_COMMAND, DevWorkspace, commit_file, dev, git, started  # noqa: F401
 
 LITE_BODY = """
@@ -215,11 +215,18 @@ HOTFIX = ["new", "--title", "订单列表重复返回一条", "--lane", "hotfix"
 
 @pytest.fixture
 def hotfix(tmp_path, monkeypatch, capsys) -> DevWorkspace:
-    repo(tmp_path, monkeypatch)
-    config = tmp_path / "aipm.yaml"
-    config.write_text(config.read_text(encoding="utf-8").replace(TEST_COMMAND, "test -f tests/unit/orders/page.test.ts"), encoding="utf-8")
-    git(tmp_path, "commit", "-q", "-am", "测试命令")
-    assert cli.main(HOTFIX) == 0
+    monkeypatch.chdir(tmp_path)
+
+    def build():
+        repo(tmp_path, monkeypatch)
+        config = tmp_path / "aipm.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace(TEST_COMMAND, "test -f tests/unit/orders/page.test.ts"), encoding="utf-8")
+        git(tmp_path, "commit", "-q", "-am", "测试命令")
+        assert cli.main(HOTFIX) == 0
+
+    for var in ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    cached_state("hotfix", tmp_path, build)
     return DevWorkspace(tmp_path, capsys)
 
 

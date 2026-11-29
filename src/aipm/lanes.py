@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from . import md, permissions
 from .repo import Change, git
 
@@ -58,6 +60,20 @@ def _once(key: str, fn):
     if key not in _memo:
         _memo[key] = fn()
     return _memo[key]
+
+
+@contextmanager
+def memoized():
+    """在这段代码执行期间，对仓库的重复查询只算一次。可以嵌套。只用于期间不会改动仓库的只读检查。"""
+    global _memo
+    if _memo is not None:
+        yield
+        return
+    _memo = {}
+    try:
+        yield
+    finally:
+        _memo = None
 
 
 def fork_point(change: Change) -> str | None:
@@ -247,12 +263,8 @@ def limit_violations(change: Change) -> list[str]:
 
 def verify(change: Change) -> dict:
     """判定这个变更是否还适合留在当前通道。"""
-    global _memo
-    _memo = {}
-    try:
+    with memoized():
         return _verify(change)
-    finally:
-        _memo = None
 
 
 def _verify(change: Change) -> dict:

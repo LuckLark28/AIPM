@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from . import develop, permissions
-from .repo import AipmError, Change, git, load_yaml, now, schema_errors
+from .repo import parse_yaml, AipmError, Change, git, load_yaml, now, schema_errors
 
 PLAN = "deploy-plan.yaml"
 
@@ -32,7 +32,7 @@ def load_plan(change: Change, commit: str | None = None) -> dict | None:
     r = subprocess.run(["git", "-C", str(change.project.root), "show", f"{commit}:{rel}"], capture_output=True)
     if r.returncode != 0:
         return None
-    data = yaml.safe_load(r.stdout.decode("utf-8"))
+    data = parse_yaml(r.stdout.decode("utf-8"))
     return data if isinstance(data, dict) else None
 
 

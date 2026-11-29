@@ -8,6 +8,7 @@ import yaml
 
 from aipm import cli, maintain
 
+from conftest import cached_state
 from test_deploy import deploying, set_config, write_release_plan  # noqa: F401
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 from test_lanes import HOTFIX, hotfix, repo  # noqa: F401
@@ -136,15 +137,18 @@ def test_signal_and_candidate_files_are_engine_only(ws, monkeypatch):
 @pytest.fixture
 def live(deploying):
     """已发布、处于 maintain 阶段的变更。指标来源是一个文件，方便改数。"""
-    set_config(deploying, 'command: ""                # 例如 "scripts/metric.sh {query}"', 'command: "cat metrics/{query}"')
-    deploying.commit_all("指标来源")
-    assert deploying.run("submit")[0] == 0 and deploying.run("approve", "--by", "alice")[0] == 0
-    assert deploying.status()["stage"] == "maintain"
-    status_file = deploying.dir / "status.yaml"  # 把发布时间固定下来，方便算观察期
-    status = yaml.safe_load(status_file.read_text(encoding="utf-8"))
-    status["approvals"][-1]["at"] = RELEASED
-    status_file.write_text(yaml.safe_dump(status, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    (deploying.root / "metrics").mkdir()
+    def build():
+        set_config(deploying, 'command: ""                # 例如 "scripts/metric.sh {query}"', 'command: "cat metrics/{query}"')
+        deploying.commit_all("指标来源")
+        assert deploying.run("submit")[0] == 0 and deploying.run("approve", "--by", "alice")[0] == 0
+        assert deploying.status()["stage"] == "maintain"
+        status_file = deploying.dir / "status.yaml"  # 把发布时间固定下来，方便算观察期
+        status = yaml.safe_load(status_file.read_text(encoding="utf-8"))
+        status["approvals"][-1]["at"] = RELEASED
+        status_file.write_text(yaml.safe_dump(status, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        (deploying.root / "metrics").mkdir()
+
+    cached_state("live", deploying.root, build)
     return deploying
 
 

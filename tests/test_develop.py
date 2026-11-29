@@ -10,7 +10,7 @@ import yaml
 
 from aipm import cli
 
-from conftest import PLAN_BODY, Workspace
+from conftest import PLAN_BODY, Workspace, cached_state
 
 CHG = "CHG-0001"
 ENV_VARS = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_HOME", "AIPM_STATE_ROOT")
@@ -65,25 +65,32 @@ def dev(tmp_path, monkeypatch, capsys) -> DevWorkspace:
     monkeypatch.chdir(tmp_path)
     for var in ENV_VARS:
         monkeypatch.delenv(var, raising=False)
-    git(tmp_path, "init", "-q", "-b", "main")
-    assert cli.main(["init"]) == 0
-    config = tmp_path / "aipm.yaml"
-    config.write_text(config.read_text(encoding="utf-8").replace('test: ""', f"test: {json.dumps(TEST_COMMAND)}"),
-                      encoding="utf-8")
-    git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-q", "-m", "init")
-    assert cli.main(["new", "--title", "新手引导", "--by", "alice"]) == 0
     ws = DevWorkspace(tmp_path, capsys)
-    ws.to_architect_filled()
+
+    def build():
+        git(tmp_path, "init", "-q", "-b", "main")
+        assert cli.main(["init"]) == 0
+        config = tmp_path / "aipm.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace('test: ""', f"test: {json.dumps(TEST_COMMAND)}"),
+                          encoding="utf-8")
+        git(tmp_path, "add", "-A")
+        git(tmp_path, "commit", "-q", "-m", "init")
+        assert cli.main(["new", "--title", "新手引导", "--by", "alice"]) == 0
+        ws.to_architect_filled()
+
+    cached_state("dev", tmp_path, build)
     return ws
 
 
 @pytest.fixture
 def started(dev) -> DevWorkspace:
-    dev.commit_all("上游文档")
-    assert dev.run("submit")[0] == 0
-    code, out = dev.run("develop", "start")
-    assert code == 0, out
+    def build():
+        dev.commit_all("上游文档")
+        assert dev.run("submit")[0] == 0
+        code, out = dev.run("develop", "start")
+        assert code == 0, out
+
+    cached_state("started", dev.root, build)
     return dev
 
 

@@ -1,8 +1,12 @@
 """测试夹具：在临时目录里建一个项目，并提供把各阶段文档填好的辅助函数。"""
 from __future__ import annotations
 
+import atexit
 import copy
 import json
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -146,6 +150,39 @@ TRACE_REST = {
     "monitors": [{"id": "M-1", "measures": "SC-1", "source": "analytics", "query": "d7_retention",
                   "target": ">= 0.35", "slo_breach": "< 0.20"}],
 }
+
+
+# ---------- 仓库快照 ----------
+# 很多测试需要“已经走到某个阶段”的仓库，从头建一次要上百次 git 调用。
+# 每种状态只真正建一次，存成快照；之后的测试直接复制快照。
+
+_snapshots: dict[str, Path] = {}
+
+
+def _cleanup_snapshots() -> None:
+    for path in _snapshots.values():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_snapshots)
+
+
+def cached_state(name: str, root: Path, build) -> None:
+    """让 root 处于名为 name 的状态。build() 负责从 root 的当前状态走到那个状态，只在第一次被调用。"""
+    snapshot = _snapshots.get(name)
+    if snapshot is None:
+        build()
+        snapshot = Path(tempfile.mkdtemp(prefix=f"aipm-snap-{name}-"))
+        shutil.copytree(root, snapshot, symlinks=True, dirs_exist_ok=True)
+        _snapshots[name] = snapshot
+        return
+    for child in root.iterdir():
+        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+    shutil.copytree(snapshot, root, symlinks=True, dirs_exist_ok=True)
+    # git 在 worktree 的元数据里记了绝对路径，复制到新位置后要修正
+    worktrees = [str(p) for p in (root / ".aipm" / "worktrees").glob("*/*") if p.is_dir()]
+    if worktrees:
+        subprocess.run(["git", "-C", str(root), "worktree", "repair", *worktrees], capture_output=True, check=True)
 
 
 class Workspace:

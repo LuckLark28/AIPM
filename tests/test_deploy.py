@@ -10,7 +10,7 @@ import yaml
 
 from aipm import contracts
 
-from conftest import PLAN_BODY
+from conftest import PLAN_BODY, cached_state
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -180,13 +180,16 @@ def write_release_plan(ws, change_id: str = CHG, **overrides) -> None:
 @pytest.fixture
 def deploying(started, monkeypatch):
     """已合并、已进入 deploy 阶段、发布方案已写好的变更。"""
-    started.finish_all_work(monkeypatch)
-    assert started.run("develop", "merge")[0] == 0
-    code, out = started.run("submit")
-    assert code == 0, out
-    assert started.status()["stage"] == "deploy"
-    write_release_plan(started)
-    started.commit_all("状态和发布方案")
+    def build():
+        started.finish_all_work(monkeypatch)
+        assert started.run("develop", "merge")[0] == 0
+        code, out = started.run("submit")
+        assert code == 0, out
+        assert started.status()["stage"] == "deploy"
+        write_release_plan(started)
+        started.commit_all("状态和发布方案")
+
+    cached_state("deploying", started.root, build)
     return started
 
 

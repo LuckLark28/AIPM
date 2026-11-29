@@ -1,6 +1,7 @@
 """项目定位、配置加载、status.yaml 读写。"""
 from __future__ import annotations
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -9,6 +10,7 @@ import re
 import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -61,19 +63,39 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# 有 libyaml 时用 C 实现的解析器，比纯 Python 的快一个数量级
+_Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_Dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+# 一条命令里同一个文件会被读很多次（配置、状态、追溯链）。按文件内容缓存解析结果：
+# 内容没变就不重新解析，内容变了一定重新解析，不依赖修改时间。
+_parsed: dict[str, tuple[bytes, object]] = {}
+
+
+def parse_yaml(text: str | bytes):
+    return yaml.load(text, Loader=_Loader)
+
+
 def load_yaml(path: Path):
-    with path.open(encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    raw = path.read_bytes()
+    hit = _parsed.get(str(path))
+    if hit is None or hit[0] != raw:
+        hit = (raw, parse_yaml(raw))
+        _parsed[str(path)] = hit
+    return copy.deepcopy(hit[1])  # 调用方会修改返回值，不能共用同一个对象
 
 
 def dump_yaml(data, path: Path) -> None:
     with path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+        yaml.dump(data, f, Dumper=_Dumper, allow_unicode=True, sort_keys=False, default_flow_style=False)
+
+
+@lru_cache(maxsize=None)
+def _validator(schema_path: str) -> Draft202012Validator:
+    return Draft202012Validator(json.loads(Path(schema_path).read_text(encoding="utf-8")))
 
 
 def schema_errors(data, name: str) -> list[str]:
-    schema = json.loads((resource_root() / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
-    validator = Draft202012Validator(schema)
+    validator = _validator(str(resource_root() / "schemas" / f"{name}.schema.json"))
     out = []
     for e in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
         where = "/".join(str(p) for p in e.absolute_path) or "(根)"

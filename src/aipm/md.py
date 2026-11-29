@@ -5,6 +5,8 @@ import re
 
 import yaml
 
+from .repo import parse_yaml
+
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _FIELD = re.compile(r"^\s*[-*]\s+(.+?)[：:]\s*(.*)$")
@@ -20,7 +22,7 @@ def split_front_matter(text: str) -> tuple[dict, str]:
     m = _FRONT.match(text)
     if not m:
         return {}, text
-    data = yaml.safe_load(m.group(1)) or {}
+    data = parse_yaml(m.group(1)) or {}
     return (data if isinstance(data, dict) else {}), text[m.end():]
 
 
