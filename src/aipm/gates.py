@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import md
-from .repo import Change, schema_errors, sha256
+from . import develop, md
+from .repo import AipmError, Change, git, load_yaml, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
 STAGE_ARTIFACTS = {
@@ -362,10 +362,59 @@ def a5_migration_plan(c: Context) -> Result:
     return _result("A5", title, [f"{why}，但“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
 
 
+# ---------- develop ----------
+
+def v1_tasks_done(c: Context) -> Result:
+    tasks = c.status.get("tasks") or {}
+    pending = sorted(t for t, s in tasks.items() if s["status"] != "done")
+    errs = [f"未完成的任务：{', '.join(pending)}"] if pending else []
+    if not tasks:
+        errs.append("status.yaml 里没有登记任何任务")
+    return _result("V1", "全部任务已完成", errs)
+
+
+def v2_tests_pass(c: Context) -> Result:
+    ok, note = develop.run_tests(c.change)
+    return Result("V2", "全部测试通过", "pass" if ok else "fail", [note])
+
+
+def v3_no_open_crs(c: Context) -> Result:
+    open_ids = set(c.status["change_requests"]["open"])
+    cr_dir = c.change.path("change-requests")
+    for path in sorted(cr_dir.glob("*.yaml")) if cr_dir.is_dir() else []:
+        try:
+            data = load_yaml(path) or {}
+        except Exception:  # 读不了的 CR 文件按未关闭处理
+            open_ids.add(path.stem)
+            continue
+        if data.get("status") in ("open", "under_review", "accepted"):
+            open_ids.add(data.get("id") or path.stem)
+    return _result("V3", "没有未关闭的变更请求",
+                   [f"未关闭的变更请求：{', '.join(sorted(open_ids))}"] if open_ids else [])
+
+
+def _git_gate(c: Context, id: str, title: str, fn) -> Result:
+    if not c.status.get("baseline_commit") or git(c.change.project.root, "rev-parse", "--git-dir") is None:
+        return _result(id, title, ["没有 baseline_commit 或不在 git 仓库里，无法核对提交"])
+    try:
+        return _result(id, title, fn(c.change, "HEAD"))
+    except AipmError as e:
+        return _result(id, title, [str(e)])
+
+
+def v4_commits_in_scope(c: Context) -> Result:
+    return _git_gate(c, "V4", "每个提交都在所属任务的文件范围内", develop.commit_scope_errors)
+
+
+def v5_upstream_untouched(c: Context) -> Result:
+    return _git_gate(c, "V5", "develop 期间上游文档和契约未被改动", develop.upstream_change_errors)
+
+
 STAGE_CHECKS = {
     "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
     "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
     "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan],
+    "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched, v2_tests_pass],
 }
 
 

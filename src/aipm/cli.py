@@ -1,4 +1,8 @@
-"""aipm 命令行入口。M1 范围：init / new / status / check / submit / approve / reject。"""
+"""aipm 命令行入口。
+
+M1：init / new / status / check / submit / approve / reject
+M2：guard write / develop start / develop merge / task start / task done
+"""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +12,12 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import gates, md
-from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, git, now,
+from . import develop, gates, md, permissions
+from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
                    resource_root, sha256)
 
 M1_LANES = ("feature", "critical")
-M1_STAGES = ("plan", "design", "architect")
+IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop")
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
 
 
@@ -55,6 +59,11 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
         change.path("tech-plan.md").write_text(text, encoding="utf-8")
         notes.append("已创建 tech-plan.md")
     if stage == "develop":
+        dirty = develop.dirty_files(change)
+        if dirty:
+            shown = "、".join(dirty[:8]) + (f" 等 {len(dirty)} 个文件" if len(dirty) > 8 else "")
+            raise AipmError("进入 develop 前，上游文档和契约必须已提交：三个开发工作区都从这个提交检出，"
+                            f"未提交的内容它们看不到。\n  未提交：{shown}")
         status["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
         trace = change.trace or {}
         status["tasks"] = {t["id"]: {"status": "pending", "blocked_by": None} for t in trace.get("tasks") or []}
@@ -62,7 +71,9 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
                            for t in trace.get("tests") or []}
         notes.append(f"已登记 {len(status['tasks'])} 个任务、{len(status['tests'])} 个测试")
         if status["baseline_commit"] is None:
-            notes.append("当前目录不是 git 仓库或没有提交，baseline_commit 为空")
+            notes.append("当前目录不是 git 仓库或没有提交，baseline_commit 为空，无法使用 aipm develop")
+        else:
+            notes.append("下一步：aipm develop start")
     return notes
 
 
@@ -77,8 +88,8 @@ def _advance(change: Change, status: dict) -> list[str]:
 
 
 def _require_m1_stage(stage: str) -> None:
-    if stage not in M1_STAGES:
-        raise AipmError(f"{stage} 阶段的闸门尚未实现（M1 只覆盖 {' / '.join(M1_STAGES)}）。")
+    if stage not in IMPLEMENTED_STAGES:
+        raise AipmError(f"{stage} 阶段的闸门尚未实现（目前覆盖 {' / '.join(IMPLEMENTED_STAGES)}）。")
 
 
 def _actor(args) -> str:
@@ -107,6 +118,11 @@ def cmd_init(args) -> int:
         if not (root / d).exists():
             (root / d).mkdir()
             created.append(d + "/")
+    ignore = root / ".gitignore"
+    lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+    if ".aipm/" not in lines:
+        ignore.write_text("\n".join([*lines, ".aipm/"]) + "\n", encoding="utf-8")
+        created.append(".gitignore 中的 .aipm/")
     emit(args, {"created": created}, "已创建：" + "、".join(created) if created else "项目已初始化，无需改动。")
     return 0
 
@@ -179,6 +195,10 @@ def cmd_status(args) -> int:
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
+        if s["tasks"]:
+            done = sum(1 for t in s["tasks"].values() if t["status"] == "done")
+            line += f"\n          任务 {done}/{len(s['tasks'])} 完成：" + "，".join(
+                f"{t} {v['status']}" for t, v in sorted(s["tasks"].items()))
         for a in s["approvals"]:
             verdict = "批准" if a["decision"] == "approved" else "驳回"
             line += f"\n          {a['at']} {a['by']} {verdict} {a['artifact']}"
@@ -265,6 +285,82 @@ def cmd_reject(args) -> int:
     return 0
 
 
+def cmd_guard_write(args) -> int:
+    """PreToolUse hook 的入口。放行返回 0；拒绝返回 2，并把原因和出路写到标准错误。"""
+    role = os.environ.get("AIPM_ROLE")
+    try:
+        if args.path:
+            target = args.path
+        else:
+            raw = sys.stdin.read()
+            payload = json.loads(raw) if raw.strip() else {}
+            tool_input = payload.get("tool_input") or {}
+            target = tool_input.get("file_path") or tool_input.get("notebook_path")
+        if not role or not target:
+            return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
+        decision = permissions.decide(Project(find_project_root()), find_work_root(), role,
+                                      os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target))
+    except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
+        if not role:
+            return 0
+        print(f"aipm guard 无法判定这次写入，已拒绝：{e}", file=sys.stderr)
+        return 2
+    if decision.allowed:
+        return 0
+    print(decision.reason, file=sys.stderr)
+    return 2
+
+
+def cmd_develop_start(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    infos = develop.start(change)
+    lines = [f"{change.id}：develop 工作区"]
+    for i in infos:
+        env = " ".join(f"{k}={v}" for k, v in i["env"].items())
+        lines += [f"  {i['role']:<5} {'新建' if i['created'] else '已存在'}  {i['path']}",
+                  f"        分支 {i['branch']}，任务 {', '.join(i['tasks'])}",
+                  f"        启动 agent 时设置：{env}"]
+    lines.append("每个 agent 在各自的工作区里工作，提交信息带任务 ID，完成后运行 aipm task done <任务>。")
+    emit(args, {"change_id": change.id, "worktrees": infos}, "\n".join(lines))
+    return 0
+
+
+def cmd_develop_merge(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    notes = develop.merge(change)
+    emit(args, {"change_id": change.id, "notes": notes},
+         f"{change.id}：" + "；".join(notes) + "\n下一步：aipm check，通过后 aipm submit")
+    return 0
+
+
+def _set_task(args, new: str) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    develop.require_develop(change)
+    task = next((t for t in (change.trace or {}).get("tasks") or [] if t["id"] == args.task), None)
+    if task is None:
+        raise AipmError(f"{change.id} 没有任务 {args.task}。")
+    role = os.environ.get("AIPM_ROLE")
+    if role and role != task["role"]:
+        raise AipmError(f"{args.task} 是 {task['role']} 的任务，当前会话的角色是 {role}。")
+    with change.locked_status() as status:
+        entry = status["tasks"].setdefault(args.task, {"status": "pending", "blocked_by": None})
+        if entry["status"] == "blocked":
+            raise AipmError(f"{args.task} 被 {entry.get('blocked_by')} 阻塞，不能改状态。")
+        entry["status"] = new
+        left = sorted(t for t, v in status["tasks"].items() if v["status"] != "done")
+    text = f"{change.id}：{args.task} → {new}。" + (f"剩余：{', '.join(left)}" if left else "全部任务已完成，可以运行 aipm develop merge")
+    emit(args, {"change_id": change.id, "task": args.task, "status": new, "remaining": left}, text)
+    return 0
+
+
+def cmd_task_start(args) -> int:
+    return _set_task(args, "in_progress")
+
+
+def cmd_task_done(args) -> int:
+    return _set_task(args, "done")
+
+
 # ---------- 参数 ----------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -307,6 +403,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True)
     s.add_argument("--by", help="审批人；默认取 git 用户名")
     s.set_defaults(func=cmd_reject)
+
+    g = sub.add_parser("guard", help="权限拦截（供 hook 调用）").add_subparsers(dest="guard_command", required=True)
+    s = g.add_parser("write", help="判断当前角色能否写某个文件；从标准输入读 hook 的 JSON")
+    s.add_argument("--path", help="直接指定路径，用于手动排查")
+    s.set_defaults(func=cmd_guard_write)
+
+    d = sub.add_parser("develop", help="develop 阶段的编排").add_subparsers(dest="develop_command", required=True)
+    d.add_parser("start", parents=[common, target], help="为各角色创建互相隔离的工作区").set_defaults(func=cmd_develop_start)
+    d.add_parser("merge", parents=[common, target], help="核对并合并各角色的产出").set_defaults(func=cmd_develop_merge)
+
+    t = sub.add_parser("task", help="更新任务状态").add_subparsers(dest="task_command", required=True)
+    for name, fn, text in (("start", cmd_task_start, "标记任务开始"), ("done", cmd_task_done, "标记任务完成")):
+        s = t.add_parser(name, parents=[common, target], help=text)
+        s.add_argument("task", metavar="T-NN")
+        s.set_defaults(func=fn)
     return p
 
 

@@ -50,10 +50,18 @@ def test_full_flow_plan_to_develop(ws):
     assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "spec.md"]
 
 
-def test_develop_stage_not_implemented_in_m1(ws):
-    ws.to_architect_filled()
-    assert ws.run("submit")[0] == 0
-    code, out = ws.run("submit")
+def test_develop_gate_fails_without_git_and_finished_tasks(ws):
+    ws.to_develop()
+    checks = ws.check()
+    assert "T-01" in failed(checks, "V1")
+    assert "baseline_commit" in failed(checks, "V4")
+    assert "commands.test" in failed(checks, "V2")
+    assert ws.run("submit")[0] == 1
+    assert ws.status()["stage"] == "develop"
+
+
+def test_stages_after_develop_are_not_implemented(ws):
+    code, out = ws.run("check", "--stage", "deploy")
     assert code == 2 and "尚未实现" in out
 
 

@@ -25,7 +25,10 @@
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有人工闸门则转 `awaiting_approval` |
 | `aipm approve` / `aipm reject --reason` | 人 | 记录审批和文件哈希，推进或退回 |
-| `aipm run` | 引擎、人 | 按当前阶段启动对应的 agent |
+| `aipm run` | 引擎、人 | 按当前阶段启动对应的 agent（尚未实现，目前由人按 `develop start` 给出的环境变量启动） |
+| `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
+| `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后合并进变更分支；冲突时撤销 |
+| `aipm task start\|done <T>` | agent | 更新任务状态；角色必须与任务匹配 |
 | `aipm cr new` | agent | 从模板创建 CR，核对级别，挂起被阻塞的任务 |
 | `aipm cr resolve <CR> --accept\|--reject` | 裁决方 | 记录裁决；采纳时重置受影响的任务和测试 |
 | `aipm lane verify` | CI | 用 diff 套通道升级规则和硬限制 |
@@ -66,7 +69,14 @@
 
 ## 4. agent 角色和权限
 
-每个 agent 是一次独立的会话。引擎启动它时通过环境变量 `AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_TASK` 告诉 hook 当前是谁。
+每个 agent 是一次独立的会话。引擎启动它时通过环境变量告诉 hook 当前是谁：
+
+| 变量 | 含义 |
+|---|---|
+| `AIPM_ROLE` | 角色。没有设置时 `aipm guard` 一律放行，视为人的会话 |
+| `AIPM_CHANGE` | 正在处理的变更 |
+| `AIPM_TASK` | 可选。设置后 dev、test、e2e 的可写范围收窄到这一个任务 |
+| `AIPM_STATE_ROOT` | 主检出的路径。在 worktree 里工作的角色必须设置，见第 6 节 |
 
 | 角色 | 阶段 | 能读 | 能写 |
 |---|---|---|---|
@@ -97,7 +107,7 @@ hook 负责让 agent 少走弯路，CI 负责兜底。只有 CI 的结论决定�
 
 ### 5.1 hook 配置示例
 
-Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。下面是写入拦截的示例，字段以 Claude Code 当前文档为准：
+Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。下面是写入拦截的示例（模板在 `templates/config/claude-settings.json`，`aipm init` 不会自动写入，由人合并进项目配置），字段以 Claude Code 当前文档为准：
 
 ```json
 {
@@ -150,6 +160,16 @@ Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。�
 ```
 
 合并阶段如果出现文件冲突，说明任务范围划分有问题（`A3` 本该拦住），作为 L1 的 CR 退回 architect。
+
+### 实现上的约定
+
+- **进入 develop 前，上游产物必须已提交**。三个工作区都从 baseline 检出，未提交的 tech-plan 和契约它们看不到。未提交时 `aipm submit` 拒绝推进并列出文件。
+- **工作区位置**：`.aipm/worktrees/<变更>/<角色>`，`.aipm/` 由 `aipm init` 加入 `.gitignore`。分支名是 `wt/<变更>/<角色>`。
+- **状态只在主检出**。工作区里的 `status.yaml` 是 baseline 时的旧副本，停在 architect 阶段。所以在工作区里运行的 `aipm guard` 和 `aipm task` 通过 `AIPM_STATE_ROOT` 读写主检出的状态，权限配置也从主检出读，agent 改不了自己工作区里的那份来给自己放权。
+- **变更请求写到主检出**的 `changes/<变更>/change-requests/`，不写在工作区里。写在工作区里引擎看不到，合并时还会带进无关文件。
+- **提交信息必须带任务 ID**。合并前和 `V4` 都按它核对：提交改动的文件必须落在所引用任务的 `scope` 内，且任务必须属于该角色。只改 `status.yaml` 和变更请求的提交不要求任务 ID。
+- **合并是全有或全无的前置检查加逐个合并**：任何一个分支核对不过，一个都不合并；合并中途冲突则撤销当次合并。重复运行是安全的。
+- **`V2` 运行 `aipm.yaml` 里的 `commands.test`**，退出码为 0 即通过。单个测试的状态和失败后的仲裁在 M3。
 
 ### 仲裁的输入输出
 
@@ -227,7 +247,7 @@ aipm candidates triage（定时）
 | 里程碑 | 内容 | 做完后能干什么 |
 |---|---|---|
 | M1 | 模板、schema、`aipm new/status/check/submit/approve`，plan、design、architect 三个阶段的闸门 | 手动驱动 agent 走完前三个阶段，文档质量有机器把关 |
-| M2 | `aipm guard`、hooks、worktree 编排、`V1`–`V5` | 三个 agent 并行开发，权限被强制 |
+| M2 | `aipm guard`、hooks、worktree 编排、`V1`–`V5` | 三个 agent 并行开发，权限被强制（agent 会话目前由人启动） |
 | M3 | CR 全流程、仲裁、熔断 | 回退路径可用 |
 | M4 | `lanes.yaml`、`aipm lane verify`、四条通道 | 小改动和故障不必走全流程 |
 | M5 | CI 作业、契约一致性检查、AI 配置回归 | deploy 阶段完整 |

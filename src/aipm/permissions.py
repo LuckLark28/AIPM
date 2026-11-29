@@ -1,0 +1,184 @@
+"""路径权限：某个角色在某个变更的当前阶段，能不能写某个文件。
+
+同一套判定被两处使用：hook（aipm guard write，写之前拦截）和 CI（V4/V5，提交之后核对）。
+拒绝时一定给出出路，告诉 agent 正确的做法是什么。
+"""
+from __future__ import annotations
+
+import re
+import tempfile
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from .repo import Project
+
+# 角色只在对应的阶段工作
+ROLE_STAGE = {
+    "planner": "plan", "designer": "design", "architect": "architect", "reviewer": "architect",
+    "dev": "develop", "test": "develop", "e2e": "develop", "arbiter": "develop",
+}
+STAGELESS_ROLES = {"triager"}
+TASK_ROLES = ("dev", "test", "e2e")
+
+
+@dataclass
+class Decision:
+    allowed: bool
+    reason: str = ""
+
+
+@lru_cache(maxsize=512)
+def _compile(glob: str) -> re.Pattern:
+    out, i = [], 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def matches(path: str, globs) -> bool:
+    return any(_compile(g).match(path) for g in globs or [])
+
+
+def expand(globs, paths_cfg: dict) -> list[str]:
+    """把 @名字 展开成 aipm.yaml 的 paths 里对应的 glob 列表。"""
+    out: list[str] = []
+    for g in globs or []:
+        out += list(paths_cfg.get(g[1:], [])) if g.startswith("@") else [g]
+    return out
+
+
+def named(config: dict, name: str) -> list[str]:
+    return list((config.get("paths") or {}).get(name, []))
+
+
+def task_scopes(trace: dict, role: str, task_id: str | None = None) -> list[str] | None:
+    """该角色（或指定任务）允许修改的文件范围。任务不存在或不属于该角色时返回 None。"""
+    tasks = [t for t in (trace or {}).get("tasks") or [] if t.get("role") == role]
+    if task_id:
+        tasks = [t for t in tasks if t.get("id") == task_id]
+        if not tasks:
+            return None
+    return [g for t in tasks for g in t.get("scope") or []]
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _in_temp(path: Path) -> bool:
+    roots = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    return any(_is_under(path, r) for r in roots)
+
+
+def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
+           task_id: str | None, target: Path) -> Decision:
+    """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区。"""
+    if not role:
+        return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
+
+    config = project.config
+    paths_cfg = config.get("paths") or {}
+    roles = config.get("roles") or {}
+    if role not in roles:
+        return Decision(False, f"aipm.yaml 里没有角色 {role}。")
+
+    state_root = project.root.resolve()
+    work_root = work_root.resolve()
+    target = (target if target.is_absolute() else work_root / target).resolve()
+    in_worktree = work_root != state_root
+
+    if _is_under(target, work_root):
+        rel, area = target.relative_to(work_root).as_posix(), "work"
+    elif _is_under(target, state_root):
+        rel, area = target.relative_to(state_root).as_posix(), "state"
+    elif _in_temp(target):
+        return Decision(True)  # 临时文件不属于项目
+    else:
+        return Decision(False, f"{target} 在项目目录之外。临时文件请写到系统临时目录。")
+
+    # 1. 对所有角色都禁止的路径
+    if matches(rel, named(config, "engine_state")):
+        return Decision(False, f"{rel} 只由引擎写。更新任务状态请用 aipm task start / aipm task done。")
+    if matches(rel, named(config, "migrations")):
+        return Decision(False, f"{rel} 是迁移文件，由工具根据 contracts/schema.sql 生成，不能手写或修改。")
+    if matches(rel, expand(config.get("always_deny"), paths_cfg)):
+        return Decision(False, f"{rel} 对所有 agent 只读（权限配置、hook 或 CI 配置）。需要修改请交给人处理。")
+
+    # 2. 只能动自己的变更
+    m = re.match(r"changes/([^/]+)/", rel)
+    if role not in STAGELESS_ROLES:
+        if not change_id:
+            return Decision(False, "没有设置 AIPM_CHANGE，无法判断你在处理哪个变更。")
+        if m and m.group(1) != change_id:
+            return Decision(False, f"你在处理 {change_id}，不能修改 {m.group(1)} 的文件。")
+
+    # 3. 阶段和状态
+    change = None
+    if role not in STAGELESS_ROLES:
+        change = project.change(change_id)
+        status = change.status
+        expected = ROLE_STAGE.get(role)
+        if expected and status["stage"] != expected:
+            return Decision(False, f"{change_id} 当前在 {status['stage']} 阶段，{role} 只在 {expected} 阶段工作。")
+        if status["state"] != "in_progress":
+            return Decision(False, f"{change_id} 当前状态是 {status['state']}，文档已冻结，不能修改。")
+
+    cr_globs = named(config, "change_requests")
+    cr_dir = state_root / "changes" / (change_id or "") / "change-requests"
+    is_cr = matches(rel, cr_globs)
+    allowed = expand(roles[role].get("write"), paths_cfg)
+
+    # 4. 在 worktree 里工作的角色：CR 写到主检出，其余写在自己的工作区
+    if in_worktree:
+        if area == "state":
+            if is_cr and matches(rel, allowed):
+                return Decision(True)
+            return Decision(False, f"{rel} 在主检出里。请在你的工作区 {work_root} 里修改；主检出里你只能新建变更请求。")
+        if is_cr:
+            return Decision(False, f"变更请求要写到主检出：{cr_dir}/，不要写在工作区里，否则引擎看不到。")
+
+    # 5. 角色的可写范围
+    if not matches(rel, allowed):
+        upstream = matches(rel, named(config, "contracts")) or matches(rel, named(config, "upstream_docs"))
+        # 变更请求是 develop 阶段的机制；更早的阶段只是各写各的文档
+        if upstream and ROLE_STAGE.get(role) == "develop":
+            hint = (f"{rel} 在当前阶段对 {role} 只读。认为它有问题，请提变更请求："
+                    f"在 {cr_dir}/ 下按模板新建 CR 文件，写明主张、证据和建议改法。")
+        elif role == "dev" and matches(rel, named(config, "unit_tests") + named(config, "e2e_tests")):
+            hint = (f"dev 不能修改测试（{rel}）。认为测试本身有错，请提 target: test 的变更请求："
+                    f"在 {cr_dir}/ 下新建 CR 文件，引用 spec 或契约的具体条款作为证据。")
+        elif role in ("test", "e2e") and matches(rel, named(config, "src")):
+            hint = f"{role} 不能修改实现代码（{rel}）。测试只依据 spec 和契约编写。"
+        else:
+            hint = f"{role} 不能写 {rel}。可写范围：{', '.join(allowed) or '无'}。"
+        return Decision(False, hint)
+
+    # 6. 开发角色还要落在任务的文件范围内
+    if role in TASK_ROLES and not is_cr:
+        scopes = task_scopes(change.trace or {}, role, task_id)
+        if scopes is None:
+            return Decision(False, f"任务 {task_id} 不存在，或不是 {role} 的任务。")
+        if not matches(rel, scopes):
+            which = f"任务 {task_id}" if task_id else f"{role} 的全部任务"
+            return Decision(False, f"{rel} 不在{which}的文件范围内（{', '.join(scopes) or '无'}）。"
+                                   f"范围不够用，请提 target: tech-plan 的变更请求：在 {cr_dir}/ 下新建 CR 文件。")
+    return Decision(True)

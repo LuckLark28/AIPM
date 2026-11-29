@@ -1,0 +1,195 @@
+"""develop 阶段的编排：为三个角色建互相隔离的 worktree，合并它们的产出，并核对提交。"""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from . import permissions
+from .repo import AipmError, Change, git
+
+ROLES = permissions.TASK_ROLES
+TASK_ID = re.compile(r"\bT-\d{2,}\b")
+
+
+def wt_branch(change_id: str, role: str) -> str:
+    # 不能用 chg/<id>/<role>：chg/<id> 已经是一个分支，git 不允许它同时是目录
+    return f"wt/{change_id}/{role}"
+
+
+def wt_path(change: Change, role: str) -> Path:
+    base = change.project.config.get("worktrees_dir", ".aipm/worktrees")
+    return change.project.root / base / change.id / role
+
+
+def roles_with_tasks(change: Change) -> list[str]:
+    tasks = (change.trace or {}).get("tasks") or []
+    return [r for r in ROLES if any(t.get("role") == r for t in tasks)]
+
+
+def _git_ok(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+
+
+def dirty_files(change: Change) -> list[str] | None:
+    """未提交的文件（不含本变更的 status.yaml）。不在 git 仓库里返回 None。"""
+    root = change.project.root
+    if git(root, "rev-parse", "--git-dir") is None:
+        return None
+    r = _git_ok(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    own_status = f"changes/{change.id}/status.yaml"
+    return [e[3:] for e in r.stdout.split("\0") if len(e) > 3 and e[3:] != own_status]
+
+
+def require_develop(change: Change) -> dict:
+    status = change.status
+    if status["stage"] != "develop" or status["state"] != "in_progress":
+        raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}，不在 develop 阶段的进行中状态。")
+    if not status.get("baseline_commit"):
+        raise AipmError(f"{change.id} 没有 baseline_commit。develop 阶段的编排需要 git 仓库。")
+    return status
+
+
+def start(change: Change) -> list[dict]:
+    """为有任务的每个角色建一个 worktree，起点都是 baseline。已存在的不重复创建。"""
+    status = require_develop(change)
+    root = change.project.root
+    out = []
+    for role in roles_with_tasks(change):
+        path, branch = wt_path(change, role), wt_branch(change.id, role)
+        created = False
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            r = _git_ok(root, "worktree", "add", "-b", branch, str(path), status["baseline_commit"])
+            if r.returncode != 0:
+                raise AipmError(f"创建 {role} 的工作区失败：{r.stderr.strip()}")
+            created = True
+        out.append({
+            "role": role, "path": str(path), "branch": branch, "created": created,
+            "tasks": [t["id"] for t in change.trace["tasks"] if t["role"] == role],
+            "env": {"AIPM_ROLE": role, "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(root)},
+        })
+    return out
+
+
+# ---------- 提交核对（V4、V5 和合并前检查共用） ----------
+
+def _commits(root: Path, base: str, tip: str) -> list[tuple[str, str, list[str]]]:
+    """base..tip 之间的非合并提交：[(哈希, 提交信息, 改动的文件)]。"""
+    r = _git_ok(root, "log", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..{tip}")
+    if r.returncode != 0:
+        raise AipmError(f"读取提交历史失败：{r.stderr.strip()}")
+    out = []
+    for entry in r.stdout.split("\x1e"):
+        if "\x1f" not in entry:
+            continue
+        sha, message = entry.strip().split("\x1f", 1)
+        files = _git_ok(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha).stdout
+        out.append((sha, message.strip(), [f for f in files.split("\0") if f]))
+    return out
+
+
+def commit_scope_errors(change: Change, tip: str, only_role: str | None = None) -> list[str]:
+    """每个提交都要带任务 ID，且只改这些任务声明范围内的文件。
+
+    只改引擎状态和变更请求的提交是日常维护，不要求任务 ID。
+    """
+    config = change.project.config
+    base = change.status["baseline_commit"]
+    tasks = {t["id"]: t for t in (change.trace or {}).get("tasks") or []}
+    housekeeping = permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
+    errs = []
+    for sha, message, files in _commits(change.project.root, base, tip):
+        files = [f for f in files if not permissions.matches(f, housekeeping)]
+        if not files:
+            continue
+        short, subject = sha[:8], message.splitlines()[0] if message else ""
+        ids = sorted(set(TASK_ID.findall(message)))
+        if not ids:
+            errs.append(f"提交 {short}（{subject}）的提交信息里没有任务 ID")
+            continue
+        unknown = [i for i in ids if i not in tasks]
+        if unknown:
+            errs.append(f"提交 {short} 引用了不存在的任务：{', '.join(unknown)}")
+            continue
+        if only_role and any(tasks[i]["role"] != only_role for i in ids):
+            errs.append(f"提交 {short} 引用了不属于 {only_role} 的任务")
+            continue
+        scopes = [g for i in ids for g in tasks[i].get("scope") or []]
+        outside = [f for f in files if not permissions.matches(f, scopes)]
+        if outside:
+            errs.append(f"提交 {short}（{', '.join(ids)}）改了任务范围之外的文件：{', '.join(outside)}")
+    return errs
+
+
+def upstream_change_errors(change: Change, tip: str) -> list[str]:
+    """develop 期间不能改上游文档和契约。（经批准的变更请求带来的改动在 M3 放行。）"""
+    config = change.project.config
+    base = change.status["baseline_commit"]
+    r = _git_ok(change.project.root, "diff", "--name-only", "-z", base, tip)
+    if r.returncode != 0:
+        raise AipmError(f"对比 baseline 失败：{r.stderr.strip()}")
+    protected = permissions.named(config, "upstream_docs") + permissions.named(config, "contracts")
+    touched = [f for f in r.stdout.split("\0") if f and permissions.matches(f, protected)]
+    return [f"develop 期间被改动的上游文件：{f}" for f in touched]
+
+
+# ---------- 合并 ----------
+
+def merge(change: Change) -> list[str]:
+    """把各角色的分支合并进变更分支。合并前逐个分支核对提交。"""
+    status = require_develop(change)
+    root = change.project.root
+    current = git(root, "branch", "--show-current")
+    if current != status["branch"]:
+        raise AipmError(f"请先在主检出里切换到 {status['branch']}（当前在 {current or '游离状态'}）。")
+    pending = sorted(t for t, s in status["tasks"].items() if s["status"] != "done")
+    if pending:
+        raise AipmError(f"还有未完成的任务：{', '.join(pending)}。")
+
+    branches = []
+    problems: list[str] = []
+    for role in roles_with_tasks(change):
+        branch = wt_branch(change.id, role)
+        if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
+            problems.append(f"{role} 的分支 {branch} 不存在。先运行 aipm develop start")
+            continue
+        wt = wt_path(change, role)
+        if wt.exists() and _git_ok(wt, "status", "--porcelain").stdout.strip():
+            problems.append(f"{role} 的工作区有未提交的改动：{wt}")
+        problems += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role)]
+        problems += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
+        branches.append((role, branch))
+    if problems:
+        raise AipmError("合并前检查未通过，未做任何合并：\n  " + "\n  ".join(problems))
+
+    notes = []
+    for role, branch in branches:
+        if _git_ok(root, "merge-base", "--is-ancestor", branch, "HEAD").returncode == 0:
+            notes.append(f"{role}：已合并过，跳过")
+            continue
+        r = _git_ok(root, "merge", "--no-ff", "-m", f"aipm: 合并 {change.id} 的 {role} 产出", branch)
+        if r.returncode != 0:
+            conflicts = _git_ok(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            _git_ok(root, "merge", "--abort")
+            raise AipmError(f"合并 {role} 时冲突，已撤销这次合并：{', '.join(conflicts) or r.stderr.strip()}\n"
+                            "  三个角色的文件范围本不该重叠。这说明任务划分有问题，需要回 architect 调整。")
+        notes.append(f"{role}：已合并 {branch}")
+    return notes
+
+
+def run_tests(change: Change) -> tuple[bool, str]:
+    """运行 aipm.yaml 里配置的测试命令。返回 (是否通过, 说明)。"""
+    commands = change.project.config.get("commands") or {}
+    command = commands.get("test")
+    if not command:
+        return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
+    timeout = commands.get("test_timeout_seconds", 1800)
+    try:
+        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"测试命令超过 {timeout} 秒未结束：{command}"
+    if r.returncode == 0:
+        return True, f"测试命令通过：{command}"
+    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-15:])
+    return False, f"测试命令失败（退出码 {r.returncode}）：{command}\n{tail}"

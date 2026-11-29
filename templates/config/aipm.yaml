@@ -5,6 +5,14 @@ project: example
 # 主干分支。每个变更的分支 chg/<id> 都从它切出。
 base_branch: main
 
+# develop 阶段各角色的工作区放在哪里（相对项目根目录，需被 git 忽略）
+worktrees_dir: .aipm/worktrees
+
+# 引擎运行的命令。test 的退出码为 0 即视为全部测试通过（闸门 V2）
+commands:
+  test: ""                       # 例如 "npm test" 或 "pytest -q"
+  test_timeout_seconds: 1800
+
 # 项目的目录约定。下面的角色权限和通道规则都引用这里的名字。
 paths:
   src: ["src/**"]

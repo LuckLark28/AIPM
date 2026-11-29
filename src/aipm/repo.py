@@ -1,11 +1,13 @@
 """项目定位、配置加载、status.yaml 读写。"""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,12 +29,28 @@ def resource_root() -> Path:
     return Path(env) if env else Path(__file__).resolve().parents[2]
 
 
-def find_project_root(start: Path | None = None) -> Path:
+def find_work_root(start: Path | None = None) -> Path:
+    """当前工作区的根目录：从当前目录向上找 aipm.yaml。在 worktree 里就是 worktree 的根。"""
     cur = (start or Path.cwd()).resolve()
     for p in [cur, *cur.parents]:
         if (p / "aipm.yaml").is_file():
             return p
     raise AipmError("找不到 aipm.yaml。请在项目目录内运行，或先执行 aipm init。")
+
+
+def find_project_root(start: Path | None = None) -> Path:
+    """状态和配置所在的根目录（主检出）。
+
+    develop 阶段的 agent 在 worktree 里工作，worktree 里的 status.yaml 是创建时的旧副本，
+    所以引擎启动 agent 时用 AIPM_STATE_ROOT 指向主检出，状态和权限配置都从那里读。
+    """
+    env = os.environ.get("AIPM_STATE_ROOT")
+    if env:
+        root = Path(env).resolve()
+        if not (root / "aipm.yaml").is_file():
+            raise AipmError(f"AIPM_STATE_ROOT 指向的目录里没有 aipm.yaml：{root}")
+        return root
+    return find_work_root(start)
 
 
 def now() -> str:
@@ -149,6 +167,17 @@ class Change:
         if errs:
             raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
         dump_yaml(status, self.path("status.yaml"))
+
+    @contextmanager
+    def locked_status(self):
+        """读-改-写 status.yaml 的互斥区。多个 agent 会并发更新任务状态。"""
+        lock_dir = self.project.root / ".aipm" / "locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with (lock_dir / f"{self.id}.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            status = self.status
+            yield status
+            self.save_status(status)
 
     @property
     def trace(self) -> dict | None:

@@ -207,11 +207,15 @@ class Workspace:
         self.write_body("tech-plan.md", PLAN_BODY)
         self.write_trace(**TRACE_REST)
 
+    def to_develop(self):
+        self.to_architect_filled()
+        code, out = self.run("submit")
+        assert code == 0, out
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     monkeypatch.chdir(tmp_path)
-    for var in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_HOME"):
+    for var in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_HOME", "AIPM_STATE_ROOT"):
         monkeypatch.delenv(var, raising=False)
     assert cli.main(["init"]) == 0
     assert cli.main(["new", "--title", "新手引导", "--by", "alice", "--no-branch"]) == 0

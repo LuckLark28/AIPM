@@ -1,0 +1,265 @@
+"""develop 阶段的编排：在临时目录里用真实的 git 仓库走完 worktree 创建、提交核对、合并和闸门。"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from aipm import cli
+
+from conftest import Workspace
+
+CHG = "CHG-0001"
+ENV_VARS = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_HOME", "AIPM_STATE_ROOT")
+# 实现和测试都就位才算通过，用来代替真实的测试命令
+TEST_COMMAND = "test -f src/onboarding/impl.txt && test -f tests/unit/onboarding/case.txt"
+
+
+def git(root, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def commit_file(root: Path, rel: str, message: str, content: str = "x\n") -> None:
+    path = Path(root) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", message)
+
+
+class DevWorkspace(Workspace):
+    def commit_all(self, message: str) -> None:
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+
+    def wt(self, role: str) -> Path:
+        return self.root / ".aipm" / "worktrees" / CHG / role
+
+    def as_role(self, monkeypatch, role: str | None) -> None:
+        for var in ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+        if role:
+            monkeypatch.setenv("AIPM_ROLE", role)
+            monkeypatch.setenv("AIPM_CHANGE", CHG)
+            monkeypatch.setenv("AIPM_STATE_ROOT", str(self.root))
+
+    def finish_all_work(self, monkeypatch) -> None:
+        """两个角色各自在工作区里完成任务并提交。"""
+        commit_file(self.wt("dev"), "src/onboarding/impl.txt", "T-01 实现引导页")
+        commit_file(self.wt("test"), "tests/unit/onboarding/case.txt", "T-02 跳转逻辑单测")
+        for role, task in (("dev", "T-01"), ("test", "T-02")):
+            self.as_role(monkeypatch, role)
+            assert self.run("task", "done", task)[0] == 0
+        self.as_role(monkeypatch, None)
+
+
+@pytest.fixture
+def dev(tmp_path, monkeypatch, capsys) -> DevWorkspace:
+    """一个已进入 develop 阶段、上游产物都已提交的变更。"""
+    monkeypatch.chdir(tmp_path)
+    for var in ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    git(tmp_path, "init", "-q", "-b", "main")
+    assert cli.main(["init"]) == 0
+    config = tmp_path / "aipm.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace('test: ""', f"test: {json.dumps(TEST_COMMAND)}"),
+                      encoding="utf-8")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "init")
+    assert cli.main(["new", "--title", "新手引导", "--by", "alice"]) == 0
+    ws = DevWorkspace(tmp_path, capsys)
+    ws.to_architect_filled()
+    return ws
+
+
+@pytest.fixture
+def started(dev) -> DevWorkspace:
+    dev.commit_all("上游文档")
+    assert dev.run("submit")[0] == 0
+    code, out = dev.run("develop", "start")
+    assert code == 0, out
+    return dev
+
+
+# ---------- 进入 develop ----------
+
+def test_entering_develop_requires_committed_upstream(dev):
+    code, out = dev.run("submit")
+    assert code == 2 and "必须已提交" in out and "tech-plan.md" in out
+    assert dev.status()["stage"] == "architect"  # 没有推进
+
+    dev.commit_all("上游文档")
+    code, out = dev.run("submit")
+    assert code == 0, out
+    s = dev.status()
+    assert s["stage"] == "develop" and s["baseline_commit"] == git(dev.root, "rev-parse", "HEAD")
+
+
+def test_develop_start_refused_before_develop_stage(dev):
+    code, out = dev.run("develop", "start")
+    assert code == 2 and "不在 develop 阶段" in out
+
+
+# ---------- 工作区 ----------
+
+def test_worktrees_are_isolated_and_start_from_baseline(started):
+    baseline = started.status()["baseline_commit"]
+    assert started.wt("dev").is_dir() and started.wt("test").is_dir()
+    assert not started.wt("e2e").exists()  # 这个变更没有 e2e 任务
+    for role in ("dev", "test"):
+        assert git(started.wt(role), "rev-parse", "HEAD") == baseline
+        assert git(started.wt(role), "branch", "--show-current") == f"wt/{CHG}/{role}"
+        assert (started.wt(role) / "changes" / CHG / "tech-plan.md").is_file()  # 都能读到方案
+
+    commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 实现")
+    # test 的工作区里看不到实现代码
+    assert not (started.wt("test") / "src" / "onboarding" / "impl.txt").exists()
+    # 工作区不会被主检出当成未提交的改动
+    assert ".aipm" not in git(started.root, "status", "--porcelain")
+    # 再次运行不会重建
+    code, out = started.run("develop", "start")
+    assert code == 0 and "已存在" in out and "新建" not in out
+
+
+def test_guard_reads_live_state_from_main_checkout_inside_a_worktree(started, monkeypatch):
+    wt = started.wt("dev")
+    # 工作区里的 status.yaml 是 baseline 时的旧副本，停在 architect 阶段
+    stale = yaml.safe_load((wt / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
+    assert stale["stage"] == "architect"
+
+    monkeypatch.chdir(wt)
+    started.as_role(monkeypatch, "dev")
+    assert started.run("guard", "write", "--path", str(wt / "src/onboarding/impl.txt"))[0] == 0
+    code, out = started.run("guard", "write", "--path", str(wt / "contracts/schema.sql"))
+    assert code == 2 and "只读" in out
+    code, out = started.run("guard", "write", "--path", str(started.root / "src/onboarding/impl.txt"))
+    assert code == 2 and "请在你的工作区" in out
+    assert started.run("guard", "write", "--path", str(started.dir / "change-requests/CR-001.yaml"))[0] == 0
+
+
+# ---------- 任务状态 ----------
+
+def test_task_status_updates_respect_roles(started, monkeypatch):
+    started.as_role(monkeypatch, "test")
+    code, out = started.run("task", "done", "T-01")
+    assert code == 2 and "是 dev 的任务" in out
+    code, out = started.run("task", "done", "T-77")
+    assert code == 2 and "没有任务" in out
+
+    monkeypatch.chdir(started.wt("dev"))  # 从工作区里运行，状态写到主检出
+    started.as_role(monkeypatch, "dev")
+    assert started.run("task", "start", "T-01")[0] == 0
+    assert started.status()["tasks"]["T-01"]["status"] == "in_progress"
+    code, out = started.run("task", "done", "T-01")
+    assert code == 0 and "剩余：T-02" in out
+    assert started.status()["tasks"]["T-01"]["status"] == "done"
+
+
+# ---------- 合并 ----------
+
+def test_full_develop_flow_to_deploy(started, monkeypatch):
+    code, out = started.run("develop", "merge")
+    assert code == 2 and "未完成的任务" in out
+
+    started.finish_all_work(monkeypatch)
+    assert "commands.test" not in str(started.check()["V2"])  # 配置了测试命令
+    assert started.check()["V2"]["status"] == "fail"  # 合并前主检出里还没有产出
+
+    code, out = started.run("develop", "merge")
+    assert code == 0, out
+    assert (started.root / "src/onboarding/impl.txt").is_file()
+    assert (started.root / "tests/unit/onboarding/case.txt").is_file()
+
+    checks = started.check()
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {f"V{i}": "pass" for i in range(1, 6)}
+    code, out = started.run("submit")
+    assert code == 0, out
+    assert (started.status()["stage"], started.status()["state"]) == ("deploy", "in_progress")
+    # 重复合并是安全的
+    assert "尚未实现" in started.run("check")[1]
+
+
+def test_merge_is_idempotent(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    head = git(started.root, "rev-parse", "HEAD")
+    code, out = started.run("develop", "merge")
+    assert code == 0 and out.count("已合并过") == 2
+    assert git(started.root, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("rel, message, expected", [
+    ("src/onboarding/extra.txt", "补充实现", "没有任务 ID"),
+    ("src/billing/invoice.txt", "T-01 顺手改了账单", "改了任务范围之外的文件：src/billing/invoice.txt"),
+    ("src/onboarding/extra.txt", "T-02 用了别人的任务号", "不属于 dev 的任务"),
+    ("src/onboarding/extra.txt", "T-42 不存在的任务", "引用了不存在的任务：T-42"),
+    ("contracts/schema.sql", "T-01 改契约", "develop 期间被改动的上游文件：contracts/schema.sql"),
+    (f"changes/{CHG}/spec.md", "T-01 改 spec", f"develop 期间被改动的上游文件：changes/{CHG}/spec.md"),
+])
+def test_merge_refuses_out_of_bounds_commits(started, monkeypatch, rel, message, expected):
+    started.finish_all_work(monkeypatch)
+    commit_file(started.wt("dev"), rel, message)
+    head = git(started.root, "rev-parse", "HEAD")
+    code, out = started.run("develop", "merge")
+    assert code == 2 and expected in out
+    assert git(started.root, "rev-parse", "HEAD") == head  # 一个分支都没合并
+
+
+def test_merge_refuses_uncommitted_work_and_wrong_branch(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    (started.wt("dev") / "src/onboarding/wip.txt").write_text("x", encoding="utf-8")
+    code, out = started.run("develop", "merge")
+    assert code == 2 and "未提交的改动" in out
+    (started.wt("dev") / "src/onboarding/wip.txt").unlink()
+
+    git(started.root, "switch", "-q", "-c", "scratch")  # 主检出不在变更分支上
+    code, out = started.run("develop", "merge", "--change", CHG)
+    assert code == 2 and f"切换到 chg/{CHG}" in out
+
+
+def test_conflicting_branches_are_rolled_back(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    # 主检出和 dev 分支改了同一个文件的同一处
+    commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 改实现", "dev 的版本\n")
+    commit_file(started.root, "src/onboarding/impl.txt", "T-01 主检出里的改动", "主检出的版本\n")
+    head = git(started.root, "rev-parse", "HEAD")
+    code, out = started.run("develop", "merge")
+    assert code == 2 and "冲突" in out and "src/onboarding/impl.txt" in out
+    assert git(started.root, "rev-parse", "HEAD") == head
+    assert git(started.root, "status", "--porcelain", "--untracked-files=no").replace(f" M changes/{CHG}/status.yaml", "") == ""
+
+
+# ---------- 闸门 ----------
+
+def test_gate_catches_commits_made_directly_on_the_change_branch(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    commit_file(started.root, "src/billing/invoice.txt", "顺手改一下")
+    commit_file(started.root, "contracts/schema.sql", "T-01 改契约")
+    checks = started.check()
+    assert "没有任务 ID" in "\n".join(checks["V4"]["messages"])
+    assert "contracts/schema.sql" in "\n".join(checks["V5"]["messages"])
+    assert started.run("submit")[0] == 1
+
+
+def test_engine_state_commits_do_not_need_a_task_id(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    started.commit_all("记录状态")  # 只有 status.yaml
+    assert started.check()["V4"]["status"] == "pass"
+
+
+def test_open_change_request_blocks_develop_exit(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    cr = started.dir / "change-requests" / "CR-001.yaml"
+    cr.write_text("id: CR-001\nstatus: open\n", encoding="utf-8")
+    assert "CR-001" in "\n".join(started.check()["V3"]["messages"])
+    cr.write_text("id: CR-001\nstatus: rejected\n", encoding="utf-8")
+    assert started.check()["V3"]["status"] == "pass"
