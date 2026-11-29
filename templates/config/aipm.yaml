@@ -68,12 +68,14 @@ roles:
   arbiter:
     write: []                    # 只通过 aipm cr arbitrate 给出结论
   triager:
-    write: ["candidates/**"]
+    write: []                    # 只通过 aipm candidate 命令整理信号
 
 # 对所有角色都禁止写入，优先级高于上面的 write
 always_deny:
   - "@engine_state"
   - "@change_requests"           # 变更请求文件只由引擎写，agent 用 aipm cr 命令
+  - "signals/**"                 # 信号和候选同样只由引擎写
+  - "candidates/**"
   - "@migrations"
   - "@ai_config"
   - ".github/**"
@@ -100,7 +102,11 @@ evals:
 monitoring:
   report_interval_minutes: 60
   default_window_days: 30
+  # 指标来源。command 把一个数打印到标准输出的最后一行，{query} 会被替换成监控项的 query。
+  # 凭据通过环境变量提供，不写在这里。
   sources:
     analytics:
-      kind: http                 # 指标来源的访问方式，由监控脚本实现；凭据不写在这里
-      endpoint_env: ANALYTICS_URL
+      command: ""                # 例如 "scripts/metric.sh {query}"
+      timeout_seconds: 60
+  # 出现新的事故信号时运行的命令（告警、回滚）。确定性脚本，不经过 AI。信号 ID 在环境变量 AIPM_INCIDENT_SIGNALS 里
+  on_incident: ""

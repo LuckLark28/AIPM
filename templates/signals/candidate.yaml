@@ -1,29 +1,33 @@
-# intent 候选。由 triager agent 从信号整理而来，等待人批量审批。
+# intent 候选。这个文件只由引擎写：triager agent 通过 `aipm candidate new` 创建，人通过
+# `aipm candidate approve / reject` 处理。这里展示的是文件格式，供阅读和排查时参考。
 id: CAND-0000
 created_at: "2026-01-01T00:00:00Z"
+created_by: triager
 title: 一句话说明建议做什么
 
 # 来自哪些信号。合并多条信号时全部列出
 sources:
   - signal: SIG-0000
     type: metrics                # metrics | feedback | ticket | incident | postmortem
-    summary: CHG-0012 的 SC-1 观察期结束未达成：d7_retention 为 0.31，目标 0.35
+    summary: CHG-0012 观察期结束，未达成功标准 SC-1：M-1 当前 0.31，目标 >= 0.35
 
 # 与现有工作的关系，由 triager 查重后填写
 related:
   changes: []                    # 相关的进行中或已完成变更
-  candidates: []                 # 被本候选合并掉的其他候选
-  previously_rejected: []        # 相似的、曾被否决的候选及否决理由
+  candidates: []                 # 被合并进本候选的其他候选
+  previously_rejected: []        # 相似的、曾被否决的候选
 
 problem: 现在的情况和证据
 proposal: 建议的方向，不写实现方案
-suggested_lane: feature          # hotfix | minor | feature | critical
+suggested_lane: feature          # minor | feature | critical。hotfix 不经过候选池
 
 priority:
-  score: 0                       # 由下面三项按固定公式算出，公式在引擎里
-  users_affected: unknown        # few | some | most | unknown
+  score: 30                      # 影响面 × 严重程度 × 证据充分程度 × 10，由引擎按固定公式算出
+  users_affected: some           # few | some | most | unknown
   severity: medium               # low | medium | high
   confidence: medium             # 证据的充分程度：low | medium | high
+
+due_at: null                     # 处理时限。hotfix 复盘有时限，超时后不能再开新的 hotfix
 
 status: pending                  # pending | approved | rejected | merged
 decision: null

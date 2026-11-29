@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+M6：signal ingest / list / dismiss，candidate new / list / show / brief / merge / approve / reject，monitor run
 M5：deploy 阶段的闸门和发布确认，deploy ready，contract diff，eval run
 M4：lane verify / lane set，new 支持 hotfix 和 minor 通道
 M3：cr new / list / show / brief / arbitrate / resolve / apply，test result，develop sync，regress / resume / cancel
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import hashlib
 
-from . import contracts, evals
+from . import contracts, evals, maintain
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
@@ -139,6 +140,12 @@ def cmd_init(args) -> int:
 
 
 def cmd_new(args) -> int:
+    created = _create_change(args)
+    emit(args, {"change_id": created["change_id"], "dir": created["dir"], "notes": created["notes"]}, created["text"])
+    return 0
+
+
+def _create_change(args) -> dict:
     project = Project(find_project_root())
     if args.lane not in project.lanes:
         raise AipmError(f"lanes.yaml 里没有通道 {args.lane}。")
@@ -153,6 +160,11 @@ def cmd_new(args) -> int:
         if missing:
             raise AipmError(f"{args.lane} 通道直接进入 develop，创建时必须提供：{'、'.join(missing)}。\n"
                             "  --rollback 说明回滚的情况；--scope 是允许修改的实现文件；--test-path 是回归测试的路径。")
+        overdue = maintain.overdue_postmortems(project)
+        if overdue:
+            raise AipmError("有 hotfix 的复盘超过时限还没处理，不能再开新的 hotfix：" +
+                            "、".join(f"{c['id']}（{c['title']}，截止 {c['due_at']}）" for c in overdue) +
+                            "。\n  用 aipm candidate approve 或 aipm candidate reject 处理它们。")
     change_id = project.next_change_id()
     change = Change(project, change_id)
     change.dir.mkdir(parents=True)
@@ -198,6 +210,7 @@ def cmd_new(args) -> int:
         "outcome": None, "created_at": ts, "updated_at": ts,
     }
     change.save_status(status)
+    maintain.mark_handled(project, args.ref or [], change_id)
 
     notes = []
     if not args.no_branch:
@@ -213,11 +226,10 @@ def cmd_new(args) -> int:
             else:
                 notes.append(f"已从 {base} 切出并切换到分支 {branch}")
     rel = change.dir.relative_to(project.root)
-    emit(args, {"change_id": change_id, "dir": str(rel), "notes": notes},
-         "\n".join([f"已创建 {change_id}：{rel}/",
-                    "下一步：提交这些文件，然后运行 aipm develop start" if hotfix else
-                    f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes]))
-    return 0
+    text = "\n".join([f"已创建 {change_id}：{rel}/",
+                      "下一步：提交这些文件，然后运行 aipm develop start" if hotfix else
+                      f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes])
+    return {"change_id": change_id, "dir": str(rel), "notes": notes, "text": text}
 
 
 def cmd_status(args) -> int:
@@ -268,6 +280,8 @@ def cmd_submit(args) -> int:
     if status["state"] != "in_progress":
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，只有 in_progress 才能提交。")
     stage = status["stage"]
+    if stage == "maintain":
+        raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run 在观察期结束时给出结论并关闭，不用提交。")
     _require_m1_stage(stage)
     results = gates.run(change, stage)
     if not gates.passed(results):
@@ -334,6 +348,9 @@ def cmd_approve(args) -> int:
     notes = _advance(change, status)
     status["approval_reasons"] = []
     change.save_status(status)
+    if stage == "deploy" and (change.lane.get("followup") or {}).get("postmortem_candidate"):
+        cand = maintain.open_postmortem(change.project, change, by="engine")
+        notes.append(f"已起草复盘 {cand['id']}，需要在 {cand['due_at']} 之前处理，否则不能再开新的 hotfix")
     emit(args, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "notes": notes},
          f"{change.id}：已批准 {stage}；" + "；".join(notes))
     return 0
@@ -681,6 +698,174 @@ def cmd_eval_status(args) -> int:
     return 0 if ok else 1
 
 
+# ---------- maintain：信号、候选、监控 ----------
+
+def _signal_line(s: dict) -> str:
+    where = f" {s['change']}" if s["change"] else ""
+    return f"{s['id']}  {s['type']:<10} {s['severity']:<6} {s['status']:<9}{where}  {s['summary']}"
+
+
+def _cand_line(c: dict) -> str:
+    due = f"  截止 {c['due_at']}" if c.get("due_at") and c["status"] == "pending" else ""
+    return f"{c['id']}  {c['priority']['score']:>3}  {c['suggested_lane']:<8} {c['status']:<8} {c['title']}（{len(c['sources'])} 条信号）{due}"
+
+
+def cmd_signal_ingest(args) -> int:
+    project = Project(find_project_root())
+    if args.change and args.change not in project.change_ids():
+        raise AipmError(f"变更 {args.change} 不存在。")
+    s = maintain.ingest(project, type=args.type, summary=args.summary, source=args.source,
+                        change=args.change, severity=args.severity)
+    emit(args, s, f"已记录 {_signal_line(s)}")
+    return 0
+
+
+def cmd_signal_list(args) -> int:
+    items = maintain.signals(Project(find_project_root()))
+    if not args.all:
+        items = [s for s in items if s["status"] == "new"]
+    emit(args, {"signals": items}, "\n".join(_signal_line(s) for s in items) if items else "没有未处理的信号。")
+    return 0
+
+
+def cmd_signal_dismiss(args) -> int:
+    project = Project(find_project_root())
+    by = _who(args)
+    with maintain.project_lock(project):
+        s = maintain.signal(project, args.signal)
+        if s["status"] != "new":
+            raise AipmError(f"{args.signal} 的状态是 {s['status']}，不能忽略。")
+        if s["type"] in ("incident", "postmortem") and os.environ.get("AIPM_ROLE"):
+            raise AipmError("事故和复盘信号只能由人忽略。")
+        s.update(status="dismissed", dismissed={"by": by, "at": now(), "reason": args.reason})
+        maintain._save(project, "signal", s)
+    emit(args, s, f"已忽略 {args.signal}。理由：{args.reason}")
+    return 0
+
+
+def _triage_actor(args) -> str:
+    role = os.environ.get("AIPM_ROLE")
+    if role and role != "triager":
+        raise AipmError(f"候选由 triager 或人整理，当前会话的角色是 {role}。")
+    return role or _actor(args)
+
+
+def cmd_candidate_brief(args) -> int:
+    """给 triager 的整理材料：未处理的信号、待处理的候选、被否决过的候选、进行中的变更。"""
+    project = Project(find_project_root())
+    new_signals = [s for s in maintain.signals(project) if s["status"] == "new"]
+    pending = maintain.pending(project)
+    rejected = [c for c in maintain.candidates(project) if c["status"] == "rejected"]
+    active = [project.change(c).status for c in project.change_ids()]
+    active = [s for s in active if s["state"] not in ("done", "cancelled")]
+    def section(title: str, rows: list[str]) -> list[str]:
+        return [title, *(rows or ["  无"])]
+
+    lines = (section("未处理的信号：", [f"  {_signal_line(s)}" for s in new_signals])
+             + section("待处理的候选（同一个问题请合并进去，不要重复建）：", [f"  {_cand_line(c)}" for c in pending])
+             + section("被否决过的候选（相似的问题请在新候选里注明）：",
+                       [f"  {c['id']}  {c['title']}  否决理由：{c['decision']['reason']}" for c in rejected])
+             + section("进行中的变更（已经在做的问题不需要再建候选）：",
+                       [f"  {s['change_id']}  {s['stage']:<9} {s['title']}" for s in active]))
+    emit(args, {"signals": new_signals, "pending": pending, "rejected": rejected, "active_changes": active}, "\n".join(lines))
+    return 0
+
+
+def cmd_candidate_new(args) -> int:
+    project = Project(find_project_root())
+    c = maintain.new_candidate(
+        project, title=args.title, signal_ids=args.signal or [], problem=args.problem, proposal=args.proposal,
+        lane=args.lane, users=args.users_affected, severity=args.severity, confidence=args.confidence,
+        related_changes=args.related_change or [], previously_rejected=args.previously_rejected or [],
+        created_by=_triage_actor(args))
+    emit(args, c, f"已创建 {_cand_line(c)}")
+    return 0
+
+
+def cmd_candidate_list(args) -> int:
+    project = Project(find_project_root())
+    items = maintain.candidates(project) if args.all else maintain.pending(project)
+    emit(args, {"candidates": items}, "\n".join(_cand_line(c) for c in items) if items else "候选池是空的。")
+    return 0
+
+
+def cmd_candidate_show(args) -> int:
+    c = maintain.candidate(Project(find_project_root()), args.candidate)
+    lines = [_cand_line(c), f"  问题：{c['problem']}", f"  建议：{c['proposal']}",
+             f"  影响面 {c['priority']['users_affected']}，严重程度 {c['priority']['severity']}，证据 {c['priority']['confidence']}",
+             *[f"  信号 {s['signal']}（{s['type']}）：{s['summary']}" for s in c["sources"]]]
+    if c["related"]["previously_rejected"]:
+        lines.append(f"  相似的候选曾被否决：{', '.join(c['related']['previously_rejected'])}")
+    if c["decision"]:
+        lines.append(f"  处理：{c['status']}（{c['decision']['by']}）{c['decision']['reason']}")
+    emit(args, c, "\n".join(lines))
+    return 0
+
+
+def cmd_candidate_merge(args) -> int:
+    _triage_actor(args)
+    c = maintain.merge(Project(find_project_root()), args.keep, args.absorb)
+    emit(args, c, f"已把 {args.absorb} 合并进 {_cand_line(c)}")
+    return 0
+
+
+def cmd_candidate_approve(args) -> int:
+    """批准一个候选：创建对应的变更，回到 plan 阶段。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    c = maintain.candidate(project, args.candidate)
+    if c["status"] != "pending":
+        raise AipmError(f"{args.candidate} 的状态是 {c['status']}，不能再处理。")
+    by = _actor(args)
+    types = [s["type"] for s in c["sources"]]
+    origin = next(t for t in ("postmortem", "incident", "metrics", "ticket", "feedback") if t in types)
+    created = _create_change(argparse.Namespace(
+        title=c["title"].removeprefix("复盘："), origin=origin, ref=[s["signal"] for s in c["sources"]],
+        lane=args.lane or c["suggested_lane"], reason=f"来自候选 {c['id']}", by=by, no_branch=args.no_branch,
+        rollback=None, scope=None, test_path=None))
+    maintain.decide(project, c["id"], approved=True, by=by, reason=args.reason or "", change_id=created["change_id"])
+    change = project.change(created["change_id"])
+    intent = change.path("intent.md")
+    seed = f"<!-- 来自候选 {c['id']}。问题：{c['problem']} 建议：{c['proposal']} -->\n"
+    intent.write_text(intent.read_text(encoding="utf-8") + "\n" + seed, encoding="utf-8")
+    emit(args, {"candidate": c["id"], **{k: created[k] for k in ("change_id", "dir", "notes")}},
+         f"已批准 {c['id']}，" + created["text"])
+    return 0
+
+
+def cmd_candidate_reject(args) -> int:
+    _refuse_agents()
+    c = maintain.decide(Project(find_project_root()), args.candidate, approved=False, by=_actor(args), reason=args.reason)
+    emit(args, c, f"已否决 {c['id']}。理由：{args.reason}")
+    return 0
+
+
+def cmd_monitor_run(args) -> int:
+    """确定性的监控：按追溯链里的监控项取数。有事故或取数失败时返回非零。"""
+    project = Project(find_project_root())
+    reports = maintain.run_monitor(project, args.at, args.change)
+    lines = []
+    for r in reports:
+        lines.append(f"{r['change_id']}：观察期到 {r['window_ends_at']}")
+        for m in r["monitors"]:
+            if m["value"] is None:
+                lines.append(f"  {m['id']} → {m['measures']}  取数失败：{m['error']}")
+            else:
+                verdict = "事故" if m["breach"] else ("达标" if m["met"] else "未达标")
+                lines.append(f"  {m['id']} → {m['measures']}  当前 {m['value']:g}，目标 {m['target']}  {verdict}")
+        if r["incidents"]:
+            lines.append(f"  事故信号：{', '.join(r['incidents'])}。先回滚；回滚解决不了再开 hotfix（aipm new --lane hotfix --origin incident --ref <信号>）")
+        if r["closed"]:
+            lines.append("  观察期结束：" + "，".join(f"{k} {v}" for k, v in r["outcome"].items()) + "。变更已关闭")
+        new = [s for s in r["signals"] if s not in r["incidents"]]
+        if new:
+            lines.append(f"  新信号：{', '.join(new)}")
+    if not reports:
+        lines.append("没有处于 maintain 阶段的变更。")
+    emit(args, {"reports": reports}, "\n".join(lines))
+    return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
+
+
 def cmd_lane_verify(args) -> int:
     """用实际改动核对通道。只升不降：命中升级规则时，--apply 会把通道提升到要求的级别。"""
     change = Project(find_project_root()).resolve_change(args.change)
@@ -889,6 +1074,67 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--runs", type=int, help="每个任务运行几次；默认取配置")
     s.set_defaults(func=cmd_eval_run)
     ev.add_parser("status", parents=[common], help="当前配置是否已有达标的回归结果").set_defaults(func=cmd_eval_status)
+
+    sg = sub.add_parser("signal", help="信号").add_subparsers(dest="signal_command", required=True)
+    s = sg.add_parser("ingest", parents=[common], help="记录一条信号（用户反馈、工单等）")
+    s.add_argument("--type", required=True, choices=list(maintain.SIGNAL_TYPES))
+    s.add_argument("--summary", required=True)
+    s.add_argument("--source", required=True, help="来源系统的名字")
+    s.add_argument("--change", metavar="CHG", help="相关的变更")
+    s.add_argument("--severity", default="medium", choices=["low", "medium", "high"])
+    s.set_defaults(func=cmd_signal_ingest)
+    s = sg.add_parser("list", parents=[common], help="列出未处理的信号")
+    s.add_argument("--all", action="store_true")
+    s.set_defaults(func=cmd_signal_list)
+    s = sg.add_parser("dismiss", parents=[common], help="忽略一条信号")
+    s.add_argument("signal", metavar="SIG-NNNN")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_signal_dismiss)
+
+    cd = sub.add_parser("candidate", help="intent 候选池").add_subparsers(dest="candidate_command", required=True)
+    cd.add_parser("brief", parents=[common], help="给 triager 的整理材料").set_defaults(func=cmd_candidate_brief)
+    s = cd.add_parser("new", parents=[common], help="由信号整理出一个候选（triager 或人）")
+    s.add_argument("--title", required=True)
+    s.add_argument("--signal", action="append", metavar="SIG-NNNN", help="来源信号，可重复")
+    s.add_argument("--problem", required=True)
+    s.add_argument("--proposal", required=True)
+    s.add_argument("--lane", default="feature", choices=["minor", "feature", "critical"])
+    s.add_argument("--users-affected", default="unknown", choices=list(maintain.USERS))
+    s.add_argument("--severity", default="medium", choices=list(maintain.SEVERITY))
+    s.add_argument("--confidence", default="medium", choices=list(maintain.CONFIDENCE))
+    s.add_argument("--related-change", action="append", metavar="CHG")
+    s.add_argument("--previously-rejected", action="append", metavar="CAND-NNNN", help="相似的、曾被否决的候选")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_candidate_new)
+    s = cd.add_parser("list", parents=[common], help="按优先级列出待处理的候选")
+    s.add_argument("--all", action="store_true")
+    s.set_defaults(func=cmd_candidate_list)
+    s = cd.add_parser("show", parents=[common], help="查看一个候选")
+    s.add_argument("candidate", metavar="CAND-NNNN")
+    s.set_defaults(func=cmd_candidate_show)
+    s = cd.add_parser("merge", parents=[common], help="把第二个候选合并进第一个")
+    s.add_argument("keep", metavar="CAND-保留")
+    s.add_argument("absorb", metavar="CAND-并入")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_candidate_merge)
+    s = cd.add_parser("approve", parents=[common], help="批准候选并创建变更（仅限人）")
+    s.add_argument("candidate", metavar="CAND-NNNN")
+    s.add_argument("--lane", choices=["minor", "feature", "critical"], help="默认用候选建议的通道")
+    s.add_argument("--reason")
+    s.add_argument("--by")
+    s.add_argument("--no-branch", action="store_true")
+    s.set_defaults(func=cmd_candidate_approve)
+    s = cd.add_parser("reject", parents=[common], help="否决候选（仅限人）")
+    s.add_argument("candidate", metavar="CAND-NNNN")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_candidate_reject)
+
+    s = sub.add_parser("monitor", help="线上监控").add_subparsers(dest="monitor_command", required=True).add_parser(
+        "run", parents=[common, target], help="按追溯链里的监控项取数并判定（供定时任务调用）")
+    s.add_argument("--at", metavar="时间", help="以这个时间为准（格式 2026-01-31T00:00:00Z），默认为现在")
+    s.set_defaults(func=cmd_monitor_run)
 
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")

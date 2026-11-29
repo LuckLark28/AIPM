@@ -45,8 +45,12 @@
 | `aipm eval run [--smoke]` | CI | 运行 AI 配置回归，结果写入 `.aipm/evals/` |
 | `aipm eval status` | CI | 当前的 AI 配置是否已有达标的回归结果 |
 | `aipm deploy ready [--commit]` | CI 的发布作业 | 这个提交是否已被人确认发布 |
-| `aipm signal ingest` | 监控脚本、集成 | 写入一条信号 |
-| `aipm candidates triage` | 定时任务 | 调 AI 把信号整理成候选 |
+| `aipm monitor run [--at]` | 定时任务 | 按追溯链里的监控项取数并判定；有事故或取数失败时返回非零 |
+| `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略 |
+| `aipm candidate brief` | triager | 整理材料：未处理的信号、待处理和被否决过的候选、进行中的变更 |
+| `aipm candidate new` / `merge` | triager、人 | 由信号建候选，合并重复的候选 |
+| `aipm candidate list` / `show` | 任何 | 按优先级查看候选 |
+| `aipm candidate approve` / `reject` | 人 | 批准后创建变更进入 plan；否决必须写理由 |
 
 所有命令支持 `--json` 输出，供工作台和 CI 使用。
 
@@ -103,7 +107,7 @@
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
 | e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
 | arbiter | develop | spec、契约、被争议的测试、CR | 不写文件，通过 `aipm cr arbitrate` 给出结论 |
-| triager | maintain | 信号、候选、进行中的变更 | `candidates/` |
+| triager | maintain | 信号、候选、进行中的变更 | 不写文件，通过 `aipm candidate` 命令整理 |
 
 具体的路径在 `aipm.yaml` 的 `roles` 里配置，因为每个项目的目录结构不同。
 
@@ -300,7 +304,7 @@ aipm candidates triage（定时）
 | M3 | CR 全流程、仲裁、熔断 | 回退路径可用 |
 | M4 | `lanes.yaml`、`aipm lane verify`、四条通道 | 小改动和故障不必走全流程 |
 | M5 | CI 模板、契约兼容性和一致性检查、AI 配置回归、发布确认 | deploy 阶段完整（CI 模板未在真实环境运行过） |
-| M6 | 监控脚本、信号、候选池 | 循环闭合 |
+| M6 | 监控、信号、候选池、hotfix 复盘 | 循环闭合（triager agent 仍由人启动） |
 | M7 | 工作台 | 审批体验 |
 
 M1 到 M3 只用 feature 一条通道跑通，M4 再引入其余三条。

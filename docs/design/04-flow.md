@@ -19,7 +19,7 @@ flowchart LR
     DEV(["develop<br/>代码和测试"]) -->|"机器闸门 V"| DEPLOY
     DEPLOY(["deploy<br/>上线版本"]) -->|"机器闸门 R + 人确认发布"| MAINTAIN
     MAINTAIN(["maintain<br/>监控线上指标"]) -->|"未达成功标准 / 趋势恶化"| CAND
-    MAINTAIN -.->|"突破 SLO：事故"| HOTFIX["回滚脚本<br/>或 hotfix 通道"]
+    MAINTAIN -.->|"突破事故阈值"| HOTFIX["回滚脚本<br/>或 hotfix 通道"]
 
     DEV -.->|"变更请求 L3"| DESIGN
     DEV -.->|"变更请求 L4"| PLAN
@@ -224,11 +224,41 @@ flowchart TD
 
 agent 不能批准发布，也拿不到生产密钥。回滚是确定性脚本，由人或监控直接触发，不经过 AI。
 
-## 10. 实现状态
+## 10. maintain：监控、信号、候选池
+
+```mermaid
+flowchart TD
+    CRON["aipm monitor run<br/>定时运行，确定性脚本"] --> Q["按 trace.yaml 的监控项取数"]
+    Q --> ERR{"取到数了？"}
+    ERR -->|"否"| NOVERDICT["报告取数失败<br/>不下结论，等下一次"]
+    ERR -->|"是"| SLO{"突破事故阈值？"}
+    SLO -->|"是"| INC["事故信号<br/>同一事故持续期间只记一次"]
+    INC --> HOOK["运行处置脚本：告警、回滚<br/>不经过 AI"]
+    HOOK -.->|"回滚解决不了"| HOTFIX(["人开 hotfix<br/>发布后自动起草复盘候选"])
+    SLO -->|"否"| WIN{"观察期结束？"}
+    WIN -->|"否"| REPORT["更新监控报告"]
+    WIN -->|"是"| OUT["给出每条成功标准的结论<br/>变更关闭"]
+    OUT --> UNMET{"有未达成的？"}
+    UNMET -->|"是"| MSIG["指标信号"]
+    UNMET -->|"否"| END(["结束"])
+
+    EXT["用户反馈 / 客服工单<br/>aipm signal ingest"] --> POOL
+    MSIG --> POOL["未处理的信号"]
+    HOTFIX --> CANDS
+    POOL --> TRIAGE["triager 整理<br/>去重、合并、注明被否决过的相似候选"]
+    TRIAGE --> CANDS["候选池<br/>按固定公式算出的优先级排序"]
+    CANDS --> H{"人批量处理"}
+    H -->|"批准"| NEWCHG(["创建新变更，进入 plan"])
+    H -->|"否决，必须写理由"| REJ["理由留给下一次整理参考"]
+```
+
+hotfix 的复盘候选带有时限。超过时限没有被人批准或否决，就不能再开新的 hotfix。
+
+## 11. 实现状态
 
 | 部分 | 状态 |
 |---|---|
 | 第 1–9 节的流转 | 已实现 |
 | CI 配置 | 有模板（`templates/ci/github-actions.yml`），没有在真实 CI 里运行过 |
-| maintain、候选池、事故触发 hotfix | M6，尚未实现 |
+| 第 10 节 maintain | 已实现。指标来源的取数命令由项目提供 |
 | 引擎自动启动 agent 会话 | 尚未实现，目前由人按引擎给出的环境变量启动 |

@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aipm/signal.schema.json",
+  "title": "signals/SIG-xxxx.yaml",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "at",
+    "summary",
+    "source",
+    "change",
+    "monitor",
+    "severity",
+    "status",
+    "candidate"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^SIG-[0-9]{4,}$"
+    },
+    "type": {
+      "enum": [
+        "metrics",
+        "feedback",
+        "ticket",
+        "incident",
+        "postmortem"
+      ]
+    },
+    "at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "谁产生的：monitor、engine，或外部系统的名字"
+    },
+    "change": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^CHG-[0-9]{4,}$"
+    },
+    "monitor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^M-[0-9]+$"
+    },
+    "severity": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "status": {
+      "enum": [
+        "new",
+        "triaged",
+        "dismissed"
+      ]
+    },
+    "candidate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^CAND-[0-9]{4,}$"
+    },
+    "dismissed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "at",
+        "reason"
+      ],
+      "properties": {
+        "by": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

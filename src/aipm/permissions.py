@@ -121,6 +121,8 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     if matches(rel, named(config, "change_requests")):
         return Decision(False, "变更请求文件只由引擎写。提出用 aipm cr new，仲裁用 aipm cr arbitrate，"
                                "裁决用 aipm cr resolve，落实用 aipm cr apply。")
+    if matches(rel, ["signals/**", "candidates/**"]):
+        return Decision(False, "信号和候选只由引擎写。记录信号用 aipm signal ingest，整理候选用 aipm candidate new / merge。")
     if matches(rel, named(config, "migrations")):
         return Decision(False, f"{rel} 是迁移文件，由工具根据 contracts/schema.sql 生成，不能手写或修改。")
     if matches(rel, expand(config.get("always_deny"), paths_cfg)):
