@@ -147,10 +147,15 @@ def cmd_new(args) -> int:
     if not args.no_branch:
         if git(project.root, "rev-parse", "--git-dir") is None:
             notes.append("当前目录不是 git 仓库，未创建分支")
-        elif git(project.root, "switch", "-c", branch) is None:
-            notes.append(f"创建分支 {branch} 失败，请手动处理")
         else:
-            notes.append(f"已切换到分支 {branch}")
+            # 总是从主干切出，保证各变更互相独立
+            base = project.config.get("base_branch", "main")
+            if git(project.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}") is None:
+                notes.append(f"主干分支 {base} 不存在（或还没有提交），未创建分支。可在 aipm.yaml 的 base_branch 里修改")
+            elif git(project.root, "switch", "-c", branch, base) is None:
+                notes.append(f"从 {base} 创建分支 {branch} 失败，请手动处理")
+            else:
+                notes.append(f"已从 {base} 切出并切换到分支 {branch}")
     rel = change.dir.relative_to(project.root)
     emit(args, {"change_id": change_id, "dir": str(rel), "notes": notes},
          "\n".join([f"已创建 {change_id}：{rel}/", f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes]))
