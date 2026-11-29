@@ -84,12 +84,14 @@ def g0_structure(c: Context) -> Result:
 
 
 def g1_approved_unchanged(c: Context) -> Result:
+    # 每个文档以最后一条记录为准：被驳回或因退回而作废后，文档可以再改
     latest: dict[str, dict] = {}
     for a in c.status.get("approvals", []):
-        if a["decision"] == "approved":
-            latest[a["artifact"]] = a
+        latest[a["artifact"]] = a
     errs = []
     for artifact, a in latest.items():
+        if a["decision"] != "approved":
+            continue
         path = c.change.path(artifact)
         if not path.is_file():
             errs.append(f"{artifact} 已被批准，但文件不存在了")
@@ -450,6 +452,15 @@ def run(change: Change, stage: str) -> list[Result]:
         else:  # 结构不合法时，后面的检查读不到可靠的数据
             results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
     return results
+
+
+def run_stage(change: Change, stage: str) -> list[Result]:
+    """只运行某个阶段自己的检查（不含 G1）。用于变更请求落实时重新核对上游文档。"""
+    c = Context(change)
+    structure = g0_structure(c)
+    if structure.status == "fail":
+        return [structure]
+    return [check(c) for check in STAGE_CHECKS.get(stage, [])]
 
 
 def passed(results: list[Result]) -> bool:

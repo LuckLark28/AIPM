@@ -1,0 +1,464 @@
+"""变更请求（CR）：develop 阶段向上游文档提出修改的唯一途径。
+
+生命周期：open → under_review → accepted → applied，或 → rejected。
+CR 文件只由引擎写，agent 通过 aipm cr 命令操作，所以级别、状态这些字段无法被自报。
+规则见 docs/design/01-protocol.md 第 8、9 节。
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import permissions
+from .repo import AipmError, Change, dump_yaml, git, load_yaml, now, schema_errors, sha256
+
+TARGET_LEVEL = {"test": "dispute", "tech-plan": "L1", "contract": "L2", "spec": "L3", "intent": "L4"}
+RANK = {"dispute": 0, "L1": 1, "L2": 2, "L3": 3, "L4": 4}
+REGRESS_TO = {"L3": "design", "L4": "plan"}
+UNRESOLVED = ("open", "under_review", "accepted")
+VERDICTS = ("code_wrong", "test_wrong", "spec_ambiguous", "undecided")
+STAGE_ORDER = ["plan", "design", "architect", "develop", "deploy", "maintain"]
+STAGE_ARTIFACTS = {"plan": ["intent.md"], "design": ["spec.md"], "architect": ["tech-plan.md"]}
+
+
+# ---------- 读写 ----------
+
+def cr_dir(change: Change) -> Path:
+    return change.path("change-requests")
+
+
+def load(change: Change, cr_id: str) -> dict:
+    path = cr_dir(change) / f"{cr_id}.yaml"
+    if not path.is_file():
+        raise AipmError(f"{change.id} 没有变更请求 {cr_id}。")
+    return load_yaml(path)
+
+
+def save(change: Change, cr: dict) -> None:
+    errs = schema_errors(cr, "change-request")
+    if errs:
+        raise AipmError(f"引擎内部错误：将要写入的 {cr['id']} 不合法：\n  " + "\n  ".join(errs))
+    cr_dir(change).mkdir(exist_ok=True)
+    dump_yaml(cr, cr_dir(change) / f"{cr['id']}.yaml")
+
+
+def all_crs(change: Change) -> list[dict]:
+    if not cr_dir(change).is_dir():
+        return []
+    return [load_yaml(p) for p in sorted(cr_dir(change).glob("CR-*.yaml"))]
+
+
+def _next_id(change: Change) -> str:
+    nums = [int(p.stem.split("-")[1]) for p in cr_dir(change).glob("CR-*.yaml")] if cr_dir(change).is_dir() else []
+    return f"CR-{(max(nums) + 1 if nums else 1):03d}"
+
+
+# ---------- 分类 ----------
+
+def classify(change: Change, rel: str) -> str | None:
+    """一个文件属于哪一层。返回 target 名，或 None（不是上游文件也不是测试）。"""
+    config = change.project.config
+    prefix = f"changes/{change.id}/"
+    if rel == prefix + "intent.md":
+        return "intent"
+    if rel == prefix + "spec.md":
+        return "spec"
+    if rel in (prefix + "tech-plan.md", prefix + "trace.yaml"):
+        return "tech-plan"
+    if permissions.matches(rel, permissions.named(config, "contracts")):
+        return "contract"
+    if permissions.matches(rel, permissions.named(config, "unit_tests") + permissions.named(config, "e2e_tests")):
+        return "test"
+    return None
+
+
+def accepted_level(change: Change) -> int:
+    """已采纳、尚未落实的 L1/L2 变更请求里最高的级别。没有则为 0。"""
+    return max((RANK[c["level"]] for c in all_crs(change)
+                if c["status"] == "accepted" and c["level"] in ("L1", "L2")), default=0)
+
+
+# ---------- 状态辅助 ----------
+
+def _threshold(change: Change, name: str, default: int) -> int:
+    return (change.project.config.get("thresholds") or {}).get(name, default)
+
+
+def _actor_is_agent() -> str | None:
+    return os.environ.get("AIPM_ROLE")
+
+
+def _require_develop(status: dict, change: Change, allow_blocked: bool = False) -> None:
+    ok_states = ("in_progress", "blocked") if allow_blocked else ("in_progress",)
+    if status["stage"] != "develop" or status["state"] not in ok_states:
+        raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}。变更请求只在 develop 阶段处理。")
+
+
+def _block_tasks(status: dict, cr: dict) -> None:
+    previous = {}
+    for t in cr["blocking_tasks"]:
+        entry = status["tasks"].setdefault(t, {"status": "pending", "blocked_by": None})
+        if entry["status"] != "blocked":
+            previous[t] = entry["status"]
+            entry["status"], entry["blocked_by"] = "blocked", cr["id"]
+    cr["previous_task_status"] = previous
+
+
+def _release(status: dict, cr: dict, redo_tasks=(), redo_tests=()) -> None:
+    """解除这个 CR 造成的阻塞。需要重做的任务和测试回到 pending，其余恢复原状态。"""
+    previous = cr.get("previous_task_status") or {}
+    for t in cr["blocking_tasks"]:
+        entry = status["tasks"].get(t)
+        if entry and entry.get("blocked_by") == cr["id"]:
+            entry["status"], entry["blocked_by"] = previous.get(t, "pending"), None
+    for t in redo_tasks:
+        if t in status["tasks"] and status["tasks"][t]["status"] != "blocked":
+            status["tasks"][t]["status"] = "pending"
+    for t in redo_tests:
+        if t in status["tests"]:
+            status["tests"][t].update(status="pending", fix_attempts=0)
+    if cr["id"] in status["change_requests"]["open"]:
+        status["change_requests"]["open"].remove(cr["id"])
+    if status["state"] == "blocked" and status["blocked_reason"] == cr["id"]:
+        status["state"], status["blocked_reason"] = "in_progress", None
+
+
+def _resolution(decision: str, by: str, reason: str, **extra) -> dict:
+    return {"decision": decision, "decided_by": by, "decided_at": now(), "reason": reason, **extra}
+
+
+def supersede_approvals(change: Change, status: dict, from_stage: str, by: str, comment: str) -> None:
+    """退回到 from_stage 时，这个阶段及之后的已批准文档不再受“批准后不可改”的约束。"""
+    latest = {}
+    for a in status["approvals"]:
+        latest[a["artifact"]] = a
+    for stage in STAGE_ORDER[STAGE_ORDER.index(from_stage):]:
+        for artifact in STAGE_ARTIFACTS.get(stage, []):
+            path = change.path(artifact)
+            if latest.get(artifact, {}).get("decision") == "approved" and path.is_file():
+                status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
+                                            "decision": "superseded", "by": by, "at": now(), "comment": comment})
+
+
+def regress(change: Change, status: dict, to_stage: str, by: str, comment: str) -> None:
+    supersede_approvals(change, status, to_stage, by, comment)
+    status.update(stage=to_stage, state="in_progress", blocked_reason=None, approval_reasons=[])
+
+
+# ---------- 创建 ----------
+
+def new(change: Change, *, raised_by: str, target: str, tasks: list[str], claim: str, evidence: list[dict],
+        proposed: str, touches: list[str], test_id: str | None, compatible: bool) -> tuple[dict, list[str]]:
+    trace = change.trace or {}
+    task_ids = {t["id"] for t in trace.get("tasks") or []}
+    tests = {t["id"]: t for t in trace.get("tests") or []}
+    unknown = [t for t in tasks if t not in task_ids]
+    if unknown:
+        raise AipmError(f"不存在的任务：{', '.join(unknown)}。")
+    if not evidence:
+        raise AipmError("变更请求必须有证据：用 --evidence '出处::原文' 引用 spec 或契约的具体条款。")
+    if target == "test":
+        if test_id not in tests:
+            raise AipmError("target 为 test 时必须用 --test 指定被争议的测试，且它要在 trace.yaml 里。")
+        touches = [tests[test_id]["path"]]
+    elif not touches:
+        raise AipmError("请用 --touches 列出这个改动需要修改的文件，引擎据此核定级别。")
+
+    notes = []
+    declared = target
+    for rel in touches:
+        kind = classify(change, rel)
+        if kind is None:
+            raise AipmError(f"{rel} 不是上游文档、契约或测试，不需要变更请求。")
+        if RANK[TARGET_LEVEL[kind]] > RANK[TARGET_LEVEL[target]]:
+            target = kind
+    if target != declared:
+        notes.append(f"涉及的文件属于更高的层级，target 已从 {declared} 上调为 {target}")
+    level = TARGET_LEVEL[target]
+
+    with change.locked_status() as status:
+        _require_develop(status, change)
+        breaking = None
+        requires_human = level in ("L3", "L4")
+        if level == "L2":
+            breaking = not compatible
+            requires_human = breaking
+        if level == "dispute":
+            entry = status["tests"].setdefault(test_id, {"status": "pending", "fix_attempts": 0, "disputes": 0})
+            if entry["disputes"] >= _threshold(change, "max_disputes_per_test", 1):
+                requires_human = True
+                notes.append(f"{test_id} 已被争议过 {entry['disputes']} 次，这次直接转人工裁决")
+            entry["status"], entry["disputes"] = "disputed", entry["disputes"] + 1
+
+        cr = {
+            "id": _next_id(change), "change_id": change.id, "raised_by": raised_by, "raised_at": now(),
+            "blocking_tasks": tasks, "target": target, "disputed_test": test_id,
+            "claim": claim, "evidence": evidence, "proposed_change": proposed, "touches": touches,
+            "level": level, "breaking": breaking, "requires_human": requires_human, "status": "open",
+            "arbitration": None, "resolution": None,
+        }
+        _block_tasks(status, cr)
+        status["change_requests"]["open"].append(cr["id"])
+
+        if RANK[level] >= 2:
+            status["change_requests"]["l2_plus_count"] += 1
+            limit = _threshold(change, "l2_plus_cr_limit", 3)
+            if status["change_requests"]["l2_plus_count"] > limit:
+                status["state"], status["blocked_reason"] = "blocked", "circuit_breaker"
+                notes.append(f"L2 及以上的变更请求已达 {status['change_requests']['l2_plus_count']} 个，超过上限 {limit}，"
+                             "触发熔断：变更暂停，等人决定退回 architect（aipm regress）或取消（aipm cancel）")
+        if level in ("L3", "L4") and status["state"] != "blocked":
+            status["state"], status["blocked_reason"] = "blocked", cr["id"]
+            notes.append(f"{level} 涉及产品行为，变更暂停，等人裁决")
+        save(change, cr)
+    return cr, notes
+
+
+# ---------- 仲裁（target: test） ----------
+
+def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], reasoning: str,
+              retarget: str | None, by: str) -> tuple[dict, list[str]]:
+    role = _actor_is_agent()
+    if role and role != "arbiter":
+        raise AipmError(f"仲裁只能由 arbiter 或人执行，当前会话的角色是 {role}。")
+    notes = []
+    with change.locked_status() as status:
+        _require_develop(status, change, allow_blocked=True)
+        cr = load(change, cr_id)
+        if cr["level"] != "dispute" or cr["status"] not in ("open", "under_review"):
+            raise AipmError(f"{cr_id} 不是待仲裁的测试争议（级别 {cr['level']}，状态 {cr['status']}）。")
+        if cr["requires_human"] and role:
+            raise AipmError(f"{cr_id} 已转人工裁决，arbiter 不能处理。")
+        test_id = cr["disputed_test"]
+        test = status["tests"].setdefault(test_id, {"status": "disputed", "fix_attempts": 0, "disputes": 1})
+        cr["arbitration"] = {"verdict": verdict, "cited_clauses": cited, "reasoning": reasoning}
+
+        if verdict == "code_wrong":
+            cr["status"], cr["resolution"] = "rejected", _resolution("rejected", by, "仲裁结论：代码错")
+            test["status"] = "failing"
+            if not test.get("reset_used"):
+                test.update(fix_attempts=0, reset_used=True)
+                notes.append(f"测试没有问题。{test_id} 的修复次数已重置一次，退回 dev 修改实现")
+            else:
+                notes.append(f"测试没有问题。{test_id} 的修复次数不再重置")
+            _release(status, cr)
+        elif verdict == "test_wrong":
+            owner = next(t["task"] for t in change.trace["tests"] if t["id"] == test_id)
+            cr["status"] = "accepted"
+            cr["resolution"] = _resolution("accepted", by, "仲裁结论：测试错",
+                                           invalidated={"tasks": [owner], "tests": [test_id]})
+            test.update(status="pending", fix_attempts=0)
+            if status["tasks"].get(owner, {}).get("status") != "blocked":
+                status["tasks"].setdefault(owner, {"blocked_by": None})["status"] = "pending"
+            notes.append(f"测试有问题。{owner} 重新打开，由写这个测试的角色修改；改完后运行 aipm cr apply {cr_id}")
+        elif verdict == "spec_ambiguous":
+            if retarget not in ("tech-plan", "contract", "spec"):
+                raise AipmError("结论为规格有歧义时，必须用 --retarget 指明要改哪一层：tech-plan、contract 或 spec。")
+            cr.update(target=retarget, level=TARGET_LEVEL[retarget], status="open")
+            cr["breaking"] = True if retarget == "contract" else None
+            cr["requires_human"] = retarget in ("contract", "spec")
+            test["status"] = "failing"
+            notes.append(f"规格有歧义。{cr_id} 改为 {cr['level']}，按上游变更请求处理")
+            if RANK[cr["level"]] >= 2:
+                status["change_requests"]["l2_plus_count"] += 1
+                if status["change_requests"]["l2_plus_count"] > _threshold(change, "l2_plus_cr_limit", 3):
+                    status["state"], status["blocked_reason"] = "blocked", "circuit_breaker"
+                    notes.append("L2 及以上的变更请求超过上限，触发熔断")
+            if cr["level"] == "L3" and status["state"] != "blocked":
+                status["state"], status["blocked_reason"] = "blocked", cr["id"]
+        else:  # undecided
+            cr["status"], cr["requires_human"] = "under_review", True
+            notes.append("仲裁给不出结论，已转人工：aipm cr arbitrate 由人执行")
+        save(change, cr)
+    return cr, notes
+
+
+def brief(change: Change, cr_id: str) -> Path:
+    """为仲裁准备一个只含四样东西的目录：spec、契约、被争议的测试、变更请求。不含实现代码。"""
+    cr = load(change, cr_id)
+    if cr["level"] != "dispute":
+        raise AipmError(f"{cr_id} 不是测试争议。")
+    root = change.project.root
+    out = root / ".aipm" / "arbitration" / change.id / cr_id
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    shutil.copyfile(change.path("spec.md"), out / "spec.md")
+    if (root / "contracts").is_dir():
+        shutil.copytree(root / "contracts", out / "contracts")
+    dump_yaml(cr, out / f"{cr_id}.yaml")
+
+    test = next(t for t in change.trace["tests"] if t["id"] == cr["disputed_test"])
+    owner_role = next(t["role"] for t in change.trace["tasks"] if t["id"] == test["task"])
+    target = out / "disputed-test" / Path(test["path"]).name
+    target.parent.mkdir()
+    # 测试还没合并时在该角色的分支上
+    r = subprocess.run(["git", "-C", str(root), "show", f"wt/{change.id}/{owner_role}:{test['path']}"], capture_output=True)
+    if r.returncode == 0:
+        target.write_bytes(r.stdout)
+    elif (root / test["path"]).is_file():
+        shutil.copyfile(root / test["path"], target)
+    else:
+        raise AipmError(f"找不到被争议的测试文件 {test['path']}（分支和主检出里都没有）。")
+    (out / "README.md").write_text(
+        f"# 仲裁 {change.id} / {cr_id}\n\n"
+        f"被争议的测试：{cr['disputed_test']}（disputed-test/{target.name}）\n\n"
+        "只依据本目录里的 spec.md、contracts/ 和变更请求判断：这个测试的断言是否符合规格。\n"
+        "这里没有实现代码，也不需要。\n\n"
+        "给出结论：\n\n"
+        f"    aipm cr arbitrate {cr_id} --verdict <code_wrong|test_wrong|spec_ambiguous|undecided> \\\n"
+        "        --cite '<引用的条款>' --reasoning '<理由>'\n\n"
+        "- code_wrong：测试符合规格，是实现错了\n"
+        "- test_wrong：测试不符合规格\n"
+        "- spec_ambiguous：规格本身有歧义或矛盾，同时用 --retarget 指明要改 tech-plan、contract 还是 spec\n"
+        "- undecided：判断不了，转人工\n", encoding="utf-8")
+    return out
+
+
+# ---------- 裁决（L1–L4） ----------
+
+def resolve(change: Change, cr_id: str, *, accept: bool, reason: str, by: str,
+            redo_tasks: list[str], redo_tests: list[str]) -> tuple[dict, list[str]]:
+    role = _actor_is_agent()
+    notes = []
+    with change.locked_status() as status:
+        _require_develop(status, change, allow_blocked=True)
+        cr = load(change, cr_id)
+        if cr["level"] == "dispute":
+            raise AipmError(f"{cr_id} 是测试争议，用 aipm cr arbitrate 处理。")
+        if cr["status"] not in ("open", "under_review"):
+            raise AipmError(f"{cr_id} 的状态是 {cr['status']}，不能再裁决。")
+        if cr["requires_human"] and role:
+            raise AipmError(f"{cr_id}（{cr['level']}）需要人裁决，当前会话的角色是 {role}。")
+        if role and role != "reviewer":
+            raise AipmError(f"变更请求由 reviewer 或人裁决，当前会话的角色是 {role}。")
+        if role and role == cr["raised_by"]:
+            raise AipmError("不能裁决自己提出的变更请求。")
+
+        if not accept:
+            cr["status"], cr["resolution"] = "rejected", _resolution("rejected", by, reason)
+            _release(status, cr)
+            notes.append("已驳回，被阻塞的任务恢复，按原文档继续")
+        elif cr["level"] in ("L1", "L2"):
+            head = git(change.project.root, "rev-parse", "HEAD")
+            if head is None:
+                raise AipmError("采纳变更请求需要 git 仓库：引擎要用提交来核对上游文档的改动。")
+            tasks = sorted(set(cr["blocking_tasks"]) | set(redo_tasks))
+            cr["status"] = "accepted"
+            cr["resolution"] = _resolution("accepted", by, reason, accepted_commit=head, human=not role,
+                                           invalidated={"tasks": tasks, "tests": sorted(set(redo_tests))})
+            allowed = "tech-plan.md、trace.yaml" + ("、contracts/" if cr["level"] == "L2" else "")
+            notes.append(f"已采纳。由 architect 修改 {allowed} 并提交，然后运行 aipm cr apply {cr_id}")
+        else:  # L3、L4：回到上游阶段
+            to_stage = REGRESS_TO[cr["level"]]
+            cr["status"] = "accepted"
+            all_tasks, all_tests = sorted(status["tasks"]), sorted(status["tests"])
+            cr["resolution"] = _resolution("accepted", by, reason, human=True,
+                                           invalidated={"tasks": redo_tasks or all_tasks, "tests": redo_tests or all_tests})
+            _release(status, cr, redo_tasks or all_tasks, redo_tests or all_tests)
+            status["change_requests"]["open"].append(cr["id"])  # 回到 develop 之前仍算未落实
+            regress(change, status, to_stage, by, cr_id)
+            notes.append(f"已采纳。变更退回 {to_stage} 阶段，按正常流程修改并重新审批；回到 develop 时 {cr_id} 自动标记为已落实")
+        save(change, cr)
+    return cr, notes
+
+
+# ---------- 落实 ----------
+
+def _git_out(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+
+
+def apply(change: Change, cr_id: str, *, by: str) -> tuple[dict, list[str]]:
+    from . import develop, gates  # 避免循环导入
+
+    role = _actor_is_agent()
+    root = change.project.root
+    notes = []
+    with change.locked_status() as status:
+        _require_develop(status, change)
+        cr = load(change, cr_id)
+        if cr["status"] != "accepted":
+            raise AipmError(f"{cr_id} 的状态是 {cr['status']}，只有已采纳的变更请求才能落实。")
+        res = cr["resolution"]
+        redo = res.get("invalidated") or {}
+
+        if cr["level"] == "dispute":
+            if role and role not in ("test", "e2e"):
+                raise AipmError(f"测试的修改由 test、e2e 或人确认，当前会话的角色是 {role}。")
+        else:
+            if role and role != "architect":
+                raise AipmError(f"上游文档的修改由 architect 或人落实，当前会话的角色是 {role}。")
+            upstream_dirty = [f for f in develop.dirty_files(change) or [] if classify(change, f) not in (None, "test")]
+            if upstream_dirty:
+                raise AipmError("上游文档的修改还没有提交：" + "、".join(upstream_dirty))
+            r = _git_out(root, "diff", "--name-only", "-z", res["accepted_commit"], "HEAD")
+            changed = [f for f in r.stdout.split("\0") if f and classify(change, f) not in (None, "test")]
+            if not changed:
+                raise AipmError(f"{cr_id} 被采纳后，上游文档没有任何已提交的改动。")
+            too_high = [f for f in changed if RANK[TARGET_LEVEL[classify(change, f)]] > RANK[cr["level"]]]
+            if too_high:
+                raise AipmError(f"{cr_id} 是 {cr['level']}，不能改动：{'、'.join(too_high)}。这些改动需要更高级别的变更请求。")
+            contracts = [f for f in changed if classify(change, f) == "contract"]
+            # 没有经过人裁决、又由 agent 落实的契约改动，要核对是否真的只是新增
+            if contracts and role and not res.get("human"):
+                stat = _git_out(root, "diff", "--numstat", res["accepted_commit"], "HEAD", "--", *contracts).stdout
+                removed = [line.split("\t")[2] for line in stat.splitlines() if line.split("\t")[1] not in ("0", "-")]
+                if removed:
+                    cr.update(breaking=True, requires_human=True)
+                    save(change, cr)
+                    raise AipmError(f"契约里有被删除或修改的行（{'、'.join(removed)}），可能不向后兼容。"
+                                    f"已标记为需要人确认：请由人运行 aipm cr apply {cr_id}。")
+            failures = [r for r in gates.run_stage(change, "architect") if r.status == "fail"]
+            if failures:
+                raise AipmError("修改后的上游文档没有通过 architect 阶段的闸门：\n  " +
+                                "\n  ".join(f"{r.id} {m}" for r in failures for m in r.messages))
+            if not role:
+                res["human"] = True  # 由人落实，等于人确认了这次改动
+            elif cr["requires_human"] and not res.get("human"):
+                raise AipmError(f"{cr_id} 已标记为需要人确认，请由人运行 aipm cr apply {cr_id}。")
+            res["applied_files"] = {f: sha256(root / f) for f in changed if (root / f).is_file()}
+            # 被人批准过的文档改了，把新版本记为经这个变更请求批准
+            approved = {a["artifact"] for a in status["approvals"] if a["decision"] == "approved"}
+            for f in changed:
+                name = Path(f).name
+                if f.startswith(f"changes/{change.id}/") and name in approved:
+                    stage = next(s for s, arts in STAGE_ARTIFACTS.items() if name in arts)
+                    status["approvals"].append({"stage": stage, "artifact": name, "sha256": sha256(root / f),
+                                                "decision": "approved", "by": by, "at": now(), "comment": cr_id})
+            notes.append("已落实：" + "、".join(changed))
+
+        res["applied_at"] = now()
+        cr["status"] = "applied"
+        _release(status, cr, redo.get("tasks") or [], redo.get("tests") or [])
+        if redo.get("tasks"):
+            notes.append("需要重做的任务：" + "、".join(redo["tasks"]))
+        save(change, cr)
+    if cr["level"] != "dispute":
+        notes += develop.sync(change)
+    return cr, notes
+
+
+def on_reenter_develop(change: Change, status: dict) -> list[str]:
+    """变更因 L3/L4 退回上游后重新进入 develop：这些变更请求视为已落实。"""
+    done = []
+    for cr in all_crs(change):
+        if cr["status"] == "accepted" and cr["level"] in ("L3", "L4"):
+            cr["status"] = "applied"
+            cr["resolution"]["applied_at"] = now()
+            save(change, cr)
+            if cr["id"] in status["change_requests"]["open"]:
+                status["change_requests"]["open"].remove(cr["id"])
+            done.append(cr["id"])
+    return [f"变更请求 {', '.join(done)} 已随上游文档的重新审批落实"] if done else []
+
+
+def applied_upstream(change: Change) -> dict[str, str]:
+    """经变更请求落实的上游文件及其内容哈希。同一文件以最后落实的为准。"""
+    out: dict[str, str] = {}
+    for cr in all_crs(change):
+        if cr["status"] == "applied" and cr.get("resolution"):
+            out.update(cr["resolution"].get("applied_files") or {})
+    return out

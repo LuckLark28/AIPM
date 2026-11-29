@@ -69,13 +69,14 @@ def test_planner_writes_intent_only_while_plan_is_in_progress(ws):
 def test_dev_is_confined_to_task_scope_and_told_the_way_out(ws):
     ws.to_develop()
     allowed(ws, "dev", "src/onboarding/steps/first.ts")
-    allowed(ws, "dev", "changes/CHG-0001/change-requests/CR-001.yaml")
+    # 变更请求文件只由引擎写，agent 用命令
+    assert "aipm cr new" in denied(ws, "dev", "changes/CHG-0001/change-requests/CR-001.yaml")
 
     assert "target: tech-plan" in denied(ws, "dev", "src/billing/invoice.ts")
     assert "target: test" in denied(ws, "dev", "tests/unit/onboarding/redirect.test.ts")
     for upstream in ("contracts/api.openapi.yaml", "changes/CHG-0001/spec.md", "changes/CHG-0001/tech-plan.md"):
         reason = denied(ws, "dev", upstream)
-        assert "只读" in reason and "change-requests" in reason
+        assert "只读" in reason and "aipm cr new" in reason
     assert "aipm task" in denied(ws, "dev", "changes/CHG-0001/status.yaml")
     assert "迁移文件" in denied(ws, "dev", "db/migrations/0001_init.sql")
     for config in ("aipm.yaml", "lanes.yaml", ".claude/settings.json", "CLAUDE.md", ".github/workflows/ci.yml"):
@@ -100,13 +101,13 @@ def test_task_env_narrows_scope_and_must_belong_to_role(ws):
 
 def test_other_changes_and_outside_paths_are_off_limits(ws):
     ws.to_develop()
-    assert "不能修改 CHG-0002" in denied(ws, "dev", "changes/CHG-0002/change-requests/CR-001.yaml")
+    assert "不能修改 CHG-0002" in denied(ws, "dev", "changes/CHG-0002/spec.md")
     assert "AIPM_CHANGE" in denied(ws, "dev", "src/onboarding/a.ts", change=None)
     assert "项目目录之外" in denied(ws, "dev", str(Path.home() / "somewhere" / "a.ts"))
     assert "没有角色" in denied(ws, "intern", "src/onboarding/a.ts")
 
 
-def test_worktree_roles_write_code_in_worktree_and_crs_in_main_checkout(ws, tmp_path_factory):
+def test_worktree_roles_write_only_in_their_worktree(ws, tmp_path_factory):
     ws.to_develop()
     wt = tmp_path_factory.mktemp("wt")
     shutil.copyfile(ws.root / "aipm.yaml", wt / "aipm.yaml")
@@ -114,9 +115,8 @@ def test_worktree_roles_write_code_in_worktree_and_crs_in_main_checkout(ws, tmp_
     allowed(ws, "dev", "src/onboarding/a.ts", work_root=wt)
     # 直接改主检出里的代码不行
     assert "请在你的工作区" in denied(ws, "dev", str(ws.root / "src/onboarding/a.ts"), work_root=wt)
-    # CR 必须写到主检出，写在工作区里引擎看不到
-    allowed(ws, "dev", str(ws.dir / "change-requests" / "CR-001.yaml"), work_root=wt)
-    assert "写到主检出" in denied(ws, "dev", "changes/CHG-0001/change-requests/CR-001.yaml", work_root=wt)
+    for cr_file in (str(ws.dir / "change-requests" / "CR-001.yaml"), "changes/CHG-0001/change-requests/CR-001.yaml"):
+        assert "只由引擎写" in denied(ws, "dev", cr_file, work_root=wt)
     # 工作区里的上游文档同样只读
     assert "只读" in denied(ws, "dev", "contracts/api.openapi.yaml", work_root=wt)
 
@@ -134,7 +134,7 @@ def guard(ws, monkeypatch, payload, role="dev") -> tuple[int, str]:
 def test_guard_cli_blocks_with_exit_code_2_and_reason_on_stderr(ws, monkeypatch):
     ws.to_develop()
     code, out = guard(ws, monkeypatch, {"tool_name": "Edit", "tool_input": {"file_path": str(ws.root / "contracts/schema.sql")}})
-    assert code == 2 and "change-requests" in out
+    assert code == 2 and "aipm cr new" in out
     code, out = guard(ws, monkeypatch, {"tool_name": "Write", "tool_input": {"file_path": str(ws.root / "src/onboarding/a.ts")}})
     assert (code, out) == (0, "")
     code, _ = guard(ws, monkeypatch, {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": str(ws.root / "aipm.yaml")}})

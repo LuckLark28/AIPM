@@ -29,8 +29,15 @@
 | `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
 | `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后合并进变更分支；冲突时撤销 |
 | `aipm task start\|done <T>` | agent | 更新任务状态；角色必须与任务匹配 |
-| `aipm cr new` | agent | 从模板创建 CR，核对级别，挂起被阻塞的任务 |
-| `aipm cr resolve <CR> --accept\|--reject` | 裁决方 | 记录裁决；采纳时重置受影响的任务和测试 |
+| `aipm cr new` | agent | 创建 CR，按涉及的文件核定级别，挂起被阻塞的任务，必要时暂停变更或触发熔断 |
+| `aipm cr list` / `show <CR>` | 任何 | 查看变更请求 |
+| `aipm cr brief <CR>` | 引擎、人 | 为测试争议准备仲裁材料目录（不含实现代码） |
+| `aipm cr arbitrate <CR> --verdict ...` | arbiter、人 | 对测试争议给出结论 |
+| `aipm cr resolve <CR> --accept\|--reject` | reviewer、人 | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的 |
+| `aipm cr apply <CR>` | architect、test、人 | 确认修改完成：核对实际改动没有越级、重跑 architect 闸门、解除阻塞、同步工作区 |
+| `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工 |
+| `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动合并进各角色的工作区 |
+| `aipm regress --to <阶段>` / `resume` / `cancel` | 人 | 熔断或暂停后的处置 |
 | `aipm lane verify` | CI | 用 diff 套通道升级规则和硬限制 |
 | `aipm lane set <lane> --reason` | 人 | 手动改通道（降级的唯一途径） |
 | `aipm guard write` | hook | 判断当前角色能否写某个路径 |
@@ -63,7 +70,7 @@
 | `V2` | develop | 全部测试通过 |
 | `V3` | develop | 没有未关闭的 CR |
 | `V4` | develop | 每个提交的改动都在所属任务的文件范围内 |
-| `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动 |
+| `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动；经 CR 改动的文件内容必须与落实时一致 |
 | `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 |
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
@@ -84,12 +91,12 @@
 |---|---|---|---|
 | planner | plan | 信号、候选、历史变更 | `intent.md`，`trace.yaml` 的 SC 部分 |
 | designer | design | `intent.md` | `spec.md`，`trace.yaml` 的 AC 部分 |
-| architect | architect | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分 |
+| architect | architect；develop 阶段仅在有已采纳的 CR 时 | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分。develop 阶段能改到哪一层取决于已采纳 CR 的级别 |
 | reviewer | architect | 同 architect | 只写审查结论 |
 | dev | develop | 上游文档、契约、代码 | 任务声明范围内的实现代码；CR |
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
 | e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
-| arbiter | develop | spec、契约、被争议的测试、CR | 只写裁决结论 |
+| arbiter | develop | spec、契约、被争议的测试、CR | 不写文件，通过 `aipm cr arbitrate` 给出结论 |
 | triager | maintain | 信号、候选、进行中的变更 | `candidates/` |
 
 具体的路径在 `aipm.yaml` 的 `roles` 里配置，因为每个项目的目录结构不同。
@@ -168,7 +175,7 @@ Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。�
 - **进入 develop 前，上游产物必须已提交**。三个工作区都从 baseline 检出，未提交的 tech-plan 和契约它们看不到。未提交时 `aipm submit` 拒绝推进并列出文件。
 - **工作区位置**：`.aipm/worktrees/<变更>/<角色>`，`.aipm/` 由 `aipm init` 加入 `.gitignore`。分支名是 `wt/<变更>/<角色>`。
 - **状态只在主检出**。工作区里的 `status.yaml` 是 baseline 时的旧副本，停在 architect 阶段。所以在工作区里运行的 `aipm guard` 和 `aipm task` 通过 `AIPM_STATE_ROOT` 读写主检出的状态，权限配置也从主检出读，agent 改不了自己工作区里的那份来给自己放权。
-- **变更请求写到主检出**的 `changes/<变更>/change-requests/`，不写在工作区里。写在工作区里引擎看不到，合并时还会带进无关文件。
+- **变更请求文件只由引擎写**，存在主检出的 `changes/<变更>/change-requests/`。agent 在工作区里运行 `aipm cr new`，引擎通过 `AIPM_STATE_ROOT` 写到主检出。
 - **提交信息必须带任务 ID**。合并前和 `V4` 都按它核对：提交改动的文件必须落在所引用任务的 `scope` 内，且任务必须属于该角色。只改 `status.yaml` 和变更请求的提交不要求任务 ID。
 - **合并是全有或全无的前置检查加逐个合并**：任何一个分支核对不过，一个都不合并；合并中途冲突则撤销当次合并。重复运行是安全的。
 - **`V2` 运行 `aipm.yaml` 里的 `commands.test`**，退出码为 0 即通过。单个测试的状态和失败后的仲裁在 M3。

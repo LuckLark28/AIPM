@@ -1,8 +1,8 @@
-# 变更请求。由 develop 阶段的 agent 通过 `aipm cr new` 创建。
-# 标注“引擎填写”的字段，提出方不要填。
+# 变更请求。这个文件只由引擎写：agent 通过 `aipm cr new` 提出，不能直接创建或编辑。
+# 这里展示的是文件格式，供阅读和排查时参考。
 id: CR-000
 change_id: CHG-0000
-raised_by: dev                   # dev | test | e2e | arbiter
+raised_by: dev                   # dev | test | e2e | arbiter | human
 raised_at: "2026-01-01T00:00:00Z"
 blocking_tasks: [T-01]
 
@@ -25,8 +25,12 @@ evidence:
 # 建议的改法：具体到改哪个文件的哪一处
 proposed_change: 从响应中移除 total，新增可选字段 next_cursor
 
-# ---- 以下由引擎填写 ----
-level: L2                        # dispute | L1 | L2 | L3 | L4，由 target 和实际涉及的文件决定
+# 这个改动需要修改的文件。引擎据此核定级别，提出方不能自报更低的级别
+touches:
+  - contracts/api.openapi.yaml
+
+# ---- 以下由引擎核定 ----
+level: L2                        # dispute | L1 | L2 | L3 | L4，由 touches 里的文件决定
 breaking: true                   # 仅 target 为 contract 时有值
 requires_human: true
 status: open                     # open | under_review | accepted | rejected | applied
@@ -45,4 +49,8 @@ resolution: null
 # invalidated:                   # 被采纳后需要重做的范围
 #   tasks: [T-01]
 #   tests: [TS-03]
+# accepted_commit: "<采纳时的提交>"   # 落实时据此核对上游文档实际改了什么
+# human: true                    # 是否由人裁决
+# applied_files:                 # 落实时改动的上游文件及其 sha256，闸门 V5 据此放行
+#   contracts/api.openapi.yaml: "<sha256>"
 # applied_at: null               # 上游文档改完并重新通过闸门的时间

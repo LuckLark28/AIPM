@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+M3：cr new / list / show / brief / arbitrate / resolve / apply，test result，develop sync，regress / resume / cancel
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
                    resource_root, sha256)
@@ -66,14 +68,18 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
                             f"未提交的内容它们看不到。\n  未提交：{shown}")
         status["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
         trace = change.trace or {}
-        status["tasks"] = {t["id"]: {"status": "pending", "blocked_by": None} for t in trace.get("tasks") or []}
-        status["tests"] = {t["id"]: {"status": "pending", "fix_attempts": 0, "disputes": 0}
+        # 因变更请求退回后重新进入时，保留没有被作废的任务和测试的状态
+        old_tasks, old_tests = status["tasks"], status["tests"]
+        status["tasks"] = {t["id"]: old_tasks.get(t["id"], {"status": "pending", "blocked_by": None})
+                           for t in trace.get("tasks") or []}
+        status["tests"] = {t["id"]: old_tests.get(t["id"], {"status": "pending", "fix_attempts": 0, "disputes": 0})
                            for t in trace.get("tests") or []}
+        notes += crs.on_reenter_develop(change, status)
         notes.append(f"已登记 {len(status['tasks'])} 个任务、{len(status['tests'])} 个测试")
         if status["baseline_commit"] is None:
             notes.append("当前目录不是 git 仓库或没有提交，baseline_commit 为空，无法使用 aipm develop")
         else:
-            notes.append("下一步：aipm develop start")
+            notes.append("下一步：aipm develop start（已有工作区时运行 aipm develop sync）")
     return notes
 
 
@@ -369,6 +375,197 @@ def cmd_task_done(args) -> int:
     return _set_task(args, "done")
 
 
+def cmd_develop_sync(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    develop.require_develop(change)
+    notes = develop.sync(change) or ["各工作区已是最新"]
+    emit(args, {"change_id": change.id, "notes": notes}, f"{change.id}：" + "；".join(notes))
+    return 0
+
+
+def _who(args) -> str:
+    """操作者：agent 会话用角色名，人用 --by 或 git 用户名。"""
+    return os.environ.get("AIPM_ROLE") or _actor(args)
+
+
+def _cr_line(c: dict) -> str:
+    flag = "（需人裁决）" if c["requires_human"] and c["status"] in ("open", "under_review") else ""
+    return f"{c['id']}  {c['level']:<7} {c['status']:<12} {c['target']:<9} {c['claim']}{flag}"
+
+
+def _emit_cr(args, change, c: dict, notes: list[str]) -> None:
+    emit(args, {"change_id": change.id, "cr": c, "notes": notes},
+         "\n".join([f"{change.id}：{_cr_line(c)}", *[f"  {n}" for n in notes]]))
+
+
+def cmd_cr_new(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    evidence = []
+    for item in args.evidence or []:
+        ref, sep, quote = item.partition("::")
+        if not sep or not ref.strip() or not quote.strip():
+            raise AipmError(f"证据的格式是 '出处::原文'，收到的是：{item}")
+        evidence.append({"ref": ref.strip(), "quote": quote.strip()})
+    c, notes = crs.new(change, raised_by=os.environ.get("AIPM_ROLE") or "human", target=args.target,
+                       tasks=args.task or [], claim=args.claim, evidence=evidence, proposed=args.proposed,
+                       touches=args.touches or [], test_id=args.test, compatible=args.compatible)
+    if c["level"] == "dispute" and not c["requires_human"]:
+        notes.append(f"下一步：aipm cr brief {c['id']} 准备仲裁材料")
+    _emit_cr(args, change, c, notes)
+    return 0
+
+
+def cmd_cr_list(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    items = crs.all_crs(change)
+    if not args.all:
+        items = [c for c in items if c["status"] in crs.UNRESOLVED]
+    emit(args, {"change_id": change.id, "change_requests": items},
+         "\n".join(_cr_line(c) for c in items) if items else "没有未关闭的变更请求。")
+    return 0
+
+
+def cmd_cr_show(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    c = crs.load(change, args.cr)
+    lines = [_cr_line(c), f"  提出：{c['raised_by']}，阻塞任务：{', '.join(c['blocking_tasks']) or '无'}",
+             *[f"  证据 {e['ref']}：{e['quote']}" for e in c["evidence"]], f"  建议：{c['proposed_change']}"]
+    if c.get("arbitration"):
+        lines.append(f"  仲裁：{c['arbitration']['verdict']}，{c['arbitration']['reasoning']}")
+    if c.get("resolution"):
+        lines.append(f"  裁决：{c['resolution']['decision']}（{c['resolution']['decided_by']}）{c['resolution']['reason']}")
+    emit(args, {"change_id": change.id, "cr": c}, "\n".join(lines))
+    return 0
+
+
+def cmd_cr_brief(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    path = crs.brief(change, args.cr)
+    env = {"AIPM_ROLE": "arbiter", "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(change.project.root)}
+    emit(args, {"change_id": change.id, "cr": args.cr, "path": str(path), "env": env},
+         f"仲裁材料：{path}\n在这个目录里启动 arbiter，设置：" + " ".join(f"{k}={v}" for k, v in env.items()))
+    return 0
+
+
+def cmd_cr_arbitrate(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    c, notes = crs.arbitrate(change, args.cr, verdict=args.verdict, cited=args.cite or [],
+                             reasoning=args.reasoning, retarget=args.retarget, by=_who(args))
+    _emit_cr(args, change, c, notes)
+    return 0
+
+
+def cmd_cr_resolve(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    c, notes = crs.resolve(change, args.cr, accept=args.accept, reason=args.reason, by=_who(args),
+                           redo_tasks=args.redo_task or [], redo_tests=args.redo_test or [])
+    _emit_cr(args, change, c, notes)
+    return 0
+
+
+def cmd_cr_apply(args) -> int:
+    change = Project(find_project_root()).resolve_change(args.change)
+    c, notes = crs.apply(change, args.cr, by=_who(args))
+    _emit_cr(args, change, c, notes)
+    return 0
+
+
+def cmd_test_result(args) -> int:
+    """记录一次测试结果。连续失败的次数超过上限后，dev 不能再继续改，只能提出争议或转人工。"""
+    change = Project(find_project_root()).resolve_change(args.change)
+    develop.require_develop(change)
+    if args.test not in {t["id"] for t in (change.trace or {}).get("tests") or []}:
+        raise AipmError(f"{change.id} 没有测试 {args.test}。")
+    limit = (change.project.config.get("thresholds") or {}).get("test_fix_attempts", 3)
+    exhausted, note = False, ""
+    with change.locked_status() as status:
+        entry = status["tests"].setdefault(args.test, {"status": "pending", "fix_attempts": 0, "disputes": 0})
+        if entry["status"] == "disputed":
+            raise AipmError(f"{args.test} 正在争议中，等仲裁结论。")
+        if args.result == "pass":
+            entry["status"] = "passing"
+            note = "通过"
+        else:
+            if entry["status"] == "failing":
+                entry["fix_attempts"] += 1  # 第一次失败不算修复尝试
+            entry["status"] = "failing"
+            note = f"失败，已尝试修复 {entry['fix_attempts']}/{limit} 次"
+            if entry["fix_attempts"] >= limit:
+                exhausted = True
+                if entry.get("reset_used"):
+                    status["state"], status["blocked_reason"] = "blocked", f"{args.test} 的修复次数两次用完"
+                    note += "。仲裁已判过代码错，次数再次用完，变更暂停，等人处理（aipm resume / aipm regress / aipm cancel）"
+                else:
+                    note += f"。次数已用完：不要继续修改。认为测试有错就提出争议（aipm cr new --target test --test {args.test} ...），否则交给人处理"
+        result = dict(entry)
+    emit(args, {"change_id": change.id, "test": args.test, "exhausted": exhausted, **result}, f"{change.id}：{args.test} {note}")
+    return 0
+
+
+def _human_change(args) -> tuple[Change, str]:
+    _refuse_agents()
+    return Project(find_project_root()).resolve_change(args.change), _actor(args)
+
+
+def cmd_regress(args) -> int:
+    """人工把变更退回到更早的阶段。熔断后用它退回 architect。"""
+    change, by = _human_change(args)
+    with change.locked_status() as status:
+        if status["state"] in ("done", "cancelled"):
+            raise AipmError(f"{change.id} 已经是 {status['state']}。")
+        if crs.STAGE_ORDER.index(args.to) >= crs.STAGE_ORDER.index(status["stage"]):
+            raise AipmError(f"只能退回到 {status['stage']} 之前的阶段。")
+        if args.to not in change.lane["stages"]:
+            raise AipmError(f"{status['lane']} 通道没有 {args.to} 阶段。")
+        closed = []
+        for c in crs.all_crs(change):
+            if c["status"] in crs.UNRESOLVED:
+                c["status"] = "rejected"
+                c["resolution"] = {"decision": "rejected", "decided_by": by, "decided_at": now(),
+                                   "reason": f"变更退回 {args.to}：{args.reason}"}
+                crs.save(change, c)
+                closed.append(c["id"])
+        for t in status["tasks"].values():
+            t.update(status="pending", blocked_by=None)
+        for t in status["tests"].values():
+            t.update(status="pending", fix_attempts=0)
+        status["change_requests"] = {"open": [], "l2_plus_count": 0}
+        crs.regress(change, status, args.to, by, args.reason)
+    text = f"{change.id}：已退回 {args.to} 阶段，全部任务重置。" + (f"已关闭变更请求：{', '.join(closed)}" if closed else "")
+    emit(args, {"change_id": change.id, "stage": args.to, "closed": closed}, text)
+    return 0
+
+
+def cmd_resume(args) -> int:
+    """人工解除暂停，让变更在当前阶段继续。"""
+    change, by = _human_change(args)
+    with change.locked_status() as status:
+        if status["state"] != "blocked":
+            raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有被暂停。")
+        reason = status["blocked_reason"]
+        if reason in status["change_requests"]["open"]:
+            raise AipmError(f"{change.id} 在等变更请求 {reason} 的裁决，请用 aipm cr resolve。")
+        if reason == "circuit_breaker":
+            status["change_requests"]["l2_plus_count"] = 0
+        for t in status["tests"].values():
+            if t["status"] == "failing":
+                t.update(fix_attempts=0, reset_used=False)
+        status["state"], status["blocked_reason"] = "in_progress", None
+    emit(args, {"change_id": change.id, "state": "in_progress"},
+         f"{change.id}：{by} 解除了暂停（原因：{reason}）。理由：{args.reason}")
+    return 0
+
+
+def cmd_cancel(args) -> int:
+    change, by = _human_change(args)
+    with change.locked_status() as status:
+        if status["state"] in ("done", "cancelled"):
+            raise AipmError(f"{change.id} 已经是 {status['state']}。")
+        status["state"], status["blocked_reason"] = "cancelled", f"{by} 取消：{args.reason}"
+    emit(args, {"change_id": change.id, "state": "cancelled"}, f"{change.id}：已取消。理由：{args.reason}")
+    return 0
+
+
 # ---------- 参数 ----------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -420,6 +617,64 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("develop", help="develop 阶段的编排").add_subparsers(dest="develop_command", required=True)
     d.add_parser("start", parents=[common, target], help="为各角色创建互相隔离的工作区").set_defaults(func=cmd_develop_start)
     d.add_parser("merge", parents=[common, target], help="核对并合并各角色的产出").set_defaults(func=cmd_develop_merge)
+    d.add_parser("sync", parents=[common, target], help="把上游改动同步进各角色的工作区").set_defaults(func=cmd_develop_sync)
+
+    c = sub.add_parser("cr", help="变更请求").add_subparsers(dest="cr_command", required=True)
+    s = c.add_parser("new", parents=[common, target], help="提出变更请求")
+    s.add_argument("--target", required=True, choices=list(crs.TARGET_LEVEL), help="要改哪一层")
+    s.add_argument("--task", action="append", metavar="T-NN", help="被阻塞的任务，可重复")
+    s.add_argument("--test", metavar="TS-NN", help="target 为 test 时：被争议的测试")
+    s.add_argument("--touches", action="append", metavar="PATH", help="需要修改的文件，可重复；引擎据此核定级别")
+    s.add_argument("--claim", required=True, help="上游哪里有问题")
+    s.add_argument("--evidence", action="append", metavar="出处::原文", help="引用的条款，可重复")
+    s.add_argument("--proposed", required=True, help="建议怎么改")
+    s.add_argument("--compatible", action="store_true", help="契约改动向后兼容（只新增可选项）；落实时引擎会核对")
+    s.set_defaults(func=cmd_cr_new)
+    s = c.add_parser("list", parents=[common, target], help="列出变更请求")
+    s.add_argument("--all", action="store_true", help="包含已关闭的")
+    s.set_defaults(func=cmd_cr_list)
+    for name, fn, text in (("show", cmd_cr_show, "查看一个变更请求"), ("brief", cmd_cr_brief, "准备仲裁材料"),
+                           ("apply", cmd_cr_apply, "确认上游修改已完成，解除阻塞")):
+        s = c.add_parser(name, parents=[common, target], help=text)
+        s.add_argument("cr", metavar="CR-NNN")
+        if name == "apply":
+            s.add_argument("--by", help="操作人；默认取 git 用户名")
+        s.set_defaults(func=fn)
+    s = c.add_parser("arbitrate", parents=[common, target], help="对测试争议给出结论（arbiter 或人）")
+    s.add_argument("cr", metavar="CR-NNN")
+    s.add_argument("--verdict", required=True, choices=list(crs.VERDICTS))
+    s.add_argument("--cite", action="append", help="引用的条款，可重复")
+    s.add_argument("--reasoning", required=True)
+    s.add_argument("--retarget", choices=["tech-plan", "contract", "spec"], help="结论为 spec_ambiguous 时：要改哪一层")
+    s.add_argument("--by", help="操作人；默认取 git 用户名")
+    s.set_defaults(func=cmd_cr_arbitrate)
+    s = c.add_parser("resolve", parents=[common, target], help="裁决 L1–L4 的变更请求（reviewer 或人）")
+    s.add_argument("cr", metavar="CR-NNN")
+    g2 = s.add_mutually_exclusive_group(required=True)
+    g2.add_argument("--accept", dest="accept", action="store_true")
+    g2.add_argument("--reject", dest="accept", action="store_false")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--redo-task", action="append", metavar="T-NN", help="采纳后还需要重做的任务，可重复")
+    s.add_argument("--redo-test", action="append", metavar="TS-NN", help="采纳后需要重写的测试，可重复")
+    s.add_argument("--by", help="操作人；默认取 git 用户名")
+    s.set_defaults(func=cmd_cr_resolve)
+
+    s = sub.add_parser("test", help="测试结果").add_subparsers(dest="test_command", required=True).add_parser(
+        "result", parents=[common, target], help="记录一次测试结果")
+    s.add_argument("test", metavar="TS-NN")
+    s.add_argument("result", choices=["pass", "fail"])
+    s.set_defaults(func=cmd_test_result)
+
+    s = sub.add_parser("regress", parents=[common, target], help="把变更退回更早的阶段（仅限人）")
+    s.add_argument("--to", required=True, choices=["plan", "design", "architect"])
+    s.add_argument("--reason", required=True)
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_regress)
+    for name, fn, text in (("resume", cmd_resume, "解除暂停（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）")):
+        s = sub.add_parser(name, parents=[common, target], help=text)
+        s.add_argument("--reason", required=True)
+        s.add_argument("--by")
+        s.set_defaults(func=fn)
 
     t = sub.add_parser("task", help="更新任务状态").add_subparsers(dest="task_command", required=True)
     for name, fn, text in (("start", cmd_task_start, "标记任务开始"), ("done", cmd_task_done, "标记任务完成")):

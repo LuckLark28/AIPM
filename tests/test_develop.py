@@ -220,7 +220,7 @@ def test_guard_reads_live_state_from_main_checkout_inside_a_worktree(started, mo
     assert code == 2 and "只读" in out
     code, out = started.run("guard", "write", "--path", str(started.root / "src/onboarding/impl.txt"))
     assert code == 2 and "请在你的工作区" in out
-    assert started.run("guard", "write", "--path", str(started.dir / "change-requests/CR-001.yaml"))[0] == 0
+    assert started.run("guard", "write", "--path", str(started.dir / "change-requests/CR-001.yaml"))[0] == 2
 
 
 # ---------- 任务状态 ----------

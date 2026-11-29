@@ -145,7 +145,8 @@
           "decision": {
             "enum": [
               "approved",
-              "rejected"
+              "rejected",
+              "superseded"
             ]
           },
           "by": {
@@ -221,6 +222,10 @@
           "disputes": {
             "type": "integer",
             "minimum": 0
+          },
+          "reset_used": {
+            "type": "boolean",
+            "description": "仲裁判代码错后，修复次数是否已重置过一次"
           }
         }
       }

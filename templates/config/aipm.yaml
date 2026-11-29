@@ -52,19 +52,20 @@ roles:
   reviewer:
     write: ["changes/*/tech-plan.md"]   # 仅“审查结论”一节，由 CI 校验
   dev:
-    write: ["@src", "@change_requests"]
+    write: ["@src"]
   test:
-    write: ["@unit_tests", "@change_requests"]
+    write: ["@unit_tests"]
   e2e:
-    write: ["@e2e_tests", "@change_requests"]
+    write: ["@e2e_tests"]
   arbiter:
-    write: ["@change_requests"]
+    write: []                    # 只通过 aipm cr arbitrate 给出结论
   triager:
     write: ["candidates/**"]
 
 # 对所有角色都禁止写入，优先级高于上面的 write
 always_deny:
   - "@engine_state"
+  - "@change_requests"           # 变更请求文件只由引擎写，agent 用 aipm cr 命令
   - "@migrations"
   - "@ai_config"
   - ".github/**"

@@ -1,6 +1,7 @@
 """develop 阶段的编排：为三个角色建互相隔离的 worktree，合并它们的产出，并核对提交。"""
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -74,9 +75,10 @@ def start(change: Change) -> list[dict]:
 
 # ---------- 提交核对（V4、V5 和合并前检查共用） ----------
 
-def _commits(root: Path, base: str, tip: str) -> list[tuple[str, str, list[str]]]:
+def _commits(root: Path, base: str, tip: str, exclude: str | None = None) -> list[tuple[str, str, list[str]]]:
     """base..tip 之间的非合并提交：[(哈希, 提交信息, 改动的文件)]。"""
-    r = _git_ok(root, "log", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..{tip}")
+    extra = ["--not", exclude] if exclude else []
+    r = _git_ok(root, "log", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..{tip}", *extra)
     if r.returncode != 0:
         raise AipmError(f"读取提交历史失败：{r.stderr.strip()}")
     out = []
@@ -89,17 +91,19 @@ def _commits(root: Path, base: str, tip: str) -> list[tuple[str, str, list[str]]
     return out
 
 
-def commit_scope_errors(change: Change, tip: str, only_role: str | None = None) -> list[str]:
+def commit_scope_errors(change: Change, tip: str, only_role: str | None = None, exclude: str | None = None) -> list[str]:
     """每个提交都要带任务 ID，且只改这些任务声明范围内的文件。
 
-    只改引擎状态和变更请求的提交是日常维护，不要求任务 ID。
+    引擎状态、变更请求、上游文档和契约不在这里核对：前两者是日常维护，后两者由 V5 管。
+    exclude 指定一个分支，它已包含的提交不再核对（用于只看某个角色分支自己的提交）。
     """
     config = change.project.config
     base = change.status["baseline_commit"]
     tasks = {t["id"]: t for t in (change.trace or {}).get("tasks") or []}
-    housekeeping = permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
+    housekeeping = (permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
+                    + permissions.named(config, "upstream_docs") + permissions.named(config, "contracts"))
     errs = []
-    for sha, message, files in _commits(change.project.root, base, tip):
+    for sha, message, files in _commits(change.project.root, base, tip, exclude):
         files = [f for f in files if not permissions.matches(f, housekeeping)]
         if not files:
             continue
@@ -123,15 +127,52 @@ def commit_scope_errors(change: Change, tip: str, only_role: str | None = None) 
 
 
 def upstream_change_errors(change: Change, tip: str) -> list[str]:
-    """develop 期间不能改上游文档和契约。（经批准的变更请求带来的改动在 M3 放行。）"""
+    """develop 期间不能改上游文档和契约，除非改动来自已落实的变更请求，且内容与落实时一致。"""
+    from . import cr  # 避免循环导入
+
     config = change.project.config
+    root = change.project.root
     base = change.status["baseline_commit"]
-    r = _git_ok(change.project.root, "diff", "--name-only", "-z", base, tip)
+    # 三点比较：只看 tip 这一侧自分叉以来的改动，落后于 baseline 不算改动
+    r = _git_ok(root, "diff", "--name-only", "-z", f"{base}...{tip}")
     if r.returncode != 0:
         raise AipmError(f"对比 baseline 失败：{r.stderr.strip()}")
     protected = permissions.named(config, "upstream_docs") + permissions.named(config, "contracts")
-    touched = [f for f in r.stdout.split("\0") if f and permissions.matches(f, protected)]
-    return [f"develop 期间被改动的上游文件：{f}" for f in touched]
+    applied = cr.applied_upstream(change)
+    errs = []
+    for f in r.stdout.split("\0"):
+        if not f or not permissions.matches(f, protected):
+            continue
+        if f not in applied:
+            errs.append(f"develop 期间被改动的上游文件：{f}")
+            continue
+        blob = subprocess.run(["git", "-C", str(root), "show", f"{tip}:{f}"], capture_output=True)
+        if blob.returncode != 0 or hashlib.sha256(blob.stdout).hexdigest() != applied[f]:
+            errs.append(f"上游文件 {f} 与变更请求落实时的内容不一致（工作区没有同步，或落实后又被改动）")
+    return errs
+
+
+def sync(change: Change) -> list[str]:
+    """把变更分支的最新内容合并进各角色的工作区，让它们看到经变更请求修改后的上游文档。"""
+    root = change.project.root
+    branch = change.status["branch"]
+    notes = []
+    for role in roles_with_tasks(change):
+        wt = wt_path(change, role)
+        if not wt.exists():
+            continue
+        if _git_ok(root, "merge-base", "--is-ancestor", branch, wt_branch(change.id, role)).returncode == 0:
+            continue  # 已经是最新
+        if _git_ok(wt, "status", "--porcelain").stdout.strip():
+            notes.append(f"{role} 的工作区有未提交的改动，没有同步。提交后运行 aipm develop sync")
+            continue
+        r = _git_ok(wt, "merge", "--no-edit", "-m", f"aipm: 同步 {change.id} 的上游改动", branch)
+        if r.returncode != 0:
+            _git_ok(wt, "merge", "--abort")
+            notes.append(f"{role} 的工作区同步时冲突，已撤销。需要人处理：{wt}")
+        else:
+            notes.append(f"{role} 的工作区已同步上游改动")
+    return notes
 
 
 # ---------- 合并 ----------
@@ -157,7 +198,7 @@ def merge(change: Change) -> list[str]:
         wt = wt_path(change, role)
         if wt.exists() and _git_ok(wt, "status", "--porcelain").stdout.strip():
             problems.append(f"{role} 的工作区有未提交的改动：{wt}")
-        problems += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role)]
+        problems += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
         problems += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
         branches.append((role, branch))
     if problems:

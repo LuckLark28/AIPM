@@ -118,6 +118,9 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     # 1. 对所有角色都禁止的路径
     if matches(rel, named(config, "engine_state")):
         return Decision(False, f"{rel} 只由引擎写。更新任务状态请用 aipm task start / aipm task done。")
+    if matches(rel, named(config, "change_requests")):
+        return Decision(False, "变更请求文件只由引擎写。提出用 aipm cr new，仲裁用 aipm cr arbitrate，"
+                               "裁决用 aipm cr resolve，落实用 aipm cr apply。")
     if matches(rel, named(config, "migrations")):
         return Decision(False, f"{rel} 是迁移文件，由工具根据 contracts/schema.sql 生成，不能手写或修改。")
     if matches(rel, expand(config.get("always_deny"), paths_cfg)):
@@ -137,24 +140,27 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         change = project.change(change_id)
         status = change.status
         expected = ROLE_STAGE.get(role)
+        if role == "architect" and status["stage"] == "develop":
+            # 只有在落实已采纳的变更请求时，architect 才能在 develop 阶段改上游文档
+            from . import cr  # 避免循环导入
+            level = cr.accepted_level(change)
+            kind = cr.classify(change, rel)
+            if area == "state" or not in_worktree:
+                if level == 0:
+                    return Decision(False, f"{change_id} 在 develop 阶段，没有已采纳、待落实的变更请求，上游文档不能修改。")
+                if kind not in ("tech-plan", "contract") or cr.RANK[cr.TARGET_LEVEL[kind]] > level:
+                    return Decision(False, f"已采纳的变更请求最高是 L{level}，不能修改 {rel}。")
+                return Decision(True)
         if expected and status["stage"] != expected:
             return Decision(False, f"{change_id} 当前在 {status['stage']} 阶段，{role} 只在 {expected} 阶段工作。")
         if status["state"] != "in_progress":
             return Decision(False, f"{change_id} 当前状态是 {status['state']}，文档已冻结，不能修改。")
 
-    cr_globs = named(config, "change_requests")
-    cr_dir = state_root / "changes" / (change_id or "") / "change-requests"
-    is_cr = matches(rel, cr_globs)
     allowed = expand(roles[role].get("write"), paths_cfg)
 
-    # 4. 在 worktree 里工作的角色：CR 写到主检出，其余写在自己的工作区
-    if in_worktree:
-        if area == "state":
-            if is_cr and matches(rel, allowed):
-                return Decision(True)
-            return Decision(False, f"{rel} 在主检出里。请在你的工作区 {work_root} 里修改；主检出里你只能新建变更请求。")
-        if is_cr:
-            return Decision(False, f"变更请求要写到主检出：{cr_dir}/，不要写在工作区里，否则引擎看不到。")
+    # 4. 在 worktree 里工作的角色只能写自己的工作区
+    if in_worktree and area == "state":
+        return Decision(False, f"{rel} 在主检出里。请在你的工作区 {work_root} 里修改。")
 
     # 5. 角色的可写范围
     if not matches(rel, allowed):
@@ -162,10 +168,12 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         # 变更请求是 develop 阶段的机制；更早的阶段只是各写各的文档
         if upstream and ROLE_STAGE.get(role) == "develop":
             hint = (f"{rel} 在当前阶段对 {role} 只读。认为它有问题，请提变更请求："
-                    f"在 {cr_dir}/ 下按模板新建 CR 文件，写明主张、证据和建议改法。")
+                    f"aipm cr new --target <tech-plan|contract|spec|intent> --task <被阻塞的任务> "
+                    f"--touches {rel} --claim ... --evidence '出处::原文' --proposed ...")
         elif role == "dev" and matches(rel, named(config, "unit_tests") + named(config, "e2e_tests")):
             hint = (f"dev 不能修改测试（{rel}）。认为测试本身有错，请提 target: test 的变更请求："
-                    f"在 {cr_dir}/ 下新建 CR 文件，引用 spec 或契约的具体条款作为证据。")
+                    f"aipm cr new --target test --test <测试 ID> --task <被阻塞的任务> "
+                    f"--claim ... --evidence '出处::原文' --proposed ...，证据要引用 spec 或契约的具体条款。")
         elif role in ("test", "e2e") and matches(rel, named(config, "src")):
             hint = f"{role} 不能修改实现代码（{rel}）。测试只依据 spec 和契约编写。"
         else:
@@ -173,12 +181,12 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         return Decision(False, hint)
 
     # 6. 开发角色还要落在任务的文件范围内
-    if role in TASK_ROLES and not is_cr:
+    if role in TASK_ROLES:
         scopes = task_scopes(change.trace or {}, role, task_id)
         if scopes is None:
             return Decision(False, f"任务 {task_id} 不存在，或不是 {role} 的任务。")
         if not matches(rel, scopes):
             which = f"任务 {task_id}" if task_id else f"{role} 的全部任务"
             return Decision(False, f"{rel} 不在{which}的文件范围内（{', '.join(scopes) or '无'}）。"
-                                   f"范围不够用，请提 target: tech-plan 的变更请求：在 {cr_dir}/ 下新建 CR 文件。")
+                                   f"范围不够用，请提 target: tech-plan 的变更请求（aipm cr new --target tech-plan ...）。")
     return Decision(True)

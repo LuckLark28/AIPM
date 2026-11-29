@@ -5,110 +5,374 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "id", "change_id", "raised_by", "raised_at", "blocking_tasks", "target",
-    "claim", "evidence", "proposed_change", "level", "requires_human", "status"
+    "id",
+    "change_id",
+    "raised_by",
+    "raised_at",
+    "blocking_tasks",
+    "target",
+    "claim",
+    "evidence",
+    "proposed_change",
+    "level",
+    "requires_human",
+    "status"
   ],
   "properties": {
-    "id": { "type": "string", "pattern": "^CR-[0-9]{3,}$" },
-    "change_id": { "type": "string", "pattern": "^CHG-[0-9]{4,}$" },
-    "raised_by": { "enum": ["dev", "test", "e2e", "arbiter"] },
-    "raised_at": { "$ref": "#/$defs/timestamp" },
+    "id": {
+      "type": "string",
+      "pattern": "^CR-[0-9]{3,}$"
+    },
+    "change_id": {
+      "type": "string",
+      "pattern": "^CHG-[0-9]{4,}$"
+    },
+    "raised_by": {
+      "enum": [
+        "dev",
+        "test",
+        "e2e",
+        "arbiter",
+        "human"
+      ]
+    },
+    "raised_at": {
+      "$ref": "#/$defs/timestamp"
+    },
     "blocking_tasks": {
       "type": "array",
-      "items": { "type": "string", "pattern": "^T-[0-9]{2,}$" }
+      "items": {
+        "type": "string",
+        "pattern": "^T-[0-9]{2,}$"
+      }
     },
-    "target": { "enum": ["test", "tech-plan", "contract", "spec", "intent"] },
-    "disputed_test": { "type": ["string", "null"], "pattern": "^TS-[0-9]{2,}$" },
-    "claim": { "type": "string", "minLength": 1 },
+    "target": {
+      "enum": [
+        "test",
+        "tech-plan",
+        "contract",
+        "spec",
+        "intent"
+      ]
+    },
+    "disputed_test": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^TS-[0-9]{2,}$"
+    },
+    "claim": {
+      "type": "string",
+      "minLength": 1
+    },
     "evidence": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["ref", "quote"],
+        "required": [
+          "ref",
+          "quote"
+        ],
         "properties": {
-          "ref": { "type": "string", "minLength": 1 },
-          "quote": { "type": "string", "minLength": 1 }
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
-    "proposed_change": { "type": "string", "minLength": 1 },
-    "level": { "enum": ["dispute", "L1", "L2", "L3", "L4"] },
-    "breaking": { "type": ["boolean", "null"] },
-    "requires_human": { "type": "boolean" },
-    "status": { "enum": ["open", "under_review", "accepted", "rejected", "applied"] },
+    "proposed_change": {
+      "type": "string",
+      "minLength": 1
+    },
+    "level": {
+      "enum": [
+        "dispute",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ]
+    },
+    "breaking": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "requires_human": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "open",
+        "under_review",
+        "accepted",
+        "rejected",
+        "applied"
+      ]
+    },
     "arbitration": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["verdict", "cited_clauses", "reasoning"],
+          "required": [
+            "verdict",
+            "cited_clauses",
+            "reasoning"
+          ],
           "properties": {
-            "verdict": { "enum": ["code_wrong", "test_wrong", "spec_ambiguous", "undecided"] },
-            "cited_clauses": { "type": "array", "items": { "type": "string" } },
-            "reasoning": { "type": "string" }
+            "verdict": {
+              "enum": [
+                "code_wrong",
+                "test_wrong",
+                "spec_ambiguous",
+                "undecided"
+              ]
+            },
+            "cited_clauses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reasoning": {
+              "type": "string"
+            }
           }
         }
       ]
     },
     "resolution": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["decision", "decided_by", "decided_at", "reason"],
+          "required": [
+            "decision",
+            "decided_by",
+            "decided_at",
+            "reason"
+          ],
           "properties": {
-            "decision": { "enum": ["accepted", "rejected"] },
-            "decided_by": { "type": "string", "minLength": 1 },
-            "decided_at": { "$ref": "#/$defs/timestamp" },
-            "reason": { "type": "string" },
+            "decision": {
+              "enum": [
+                "accepted",
+                "rejected"
+              ]
+            },
+            "decided_by": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decided_at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "reason": {
+              "type": "string"
+            },
             "invalidated": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "tasks": { "type": "array", "items": { "type": "string", "pattern": "^T-[0-9]{2,}$" } },
-                "tests": { "type": "array", "items": { "type": "string", "pattern": "^TS-[0-9]{2,}$" } }
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^T-[0-9]{2,}$"
+                  }
+                },
+                "tests": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^TS-[0-9]{2,}$"
+                  }
+                }
               }
             },
-            "applied_at": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/timestamp" }] }
+            "applied_at": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/timestamp"
+                }
+              ]
+            },
+            "accepted_commit": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "采纳时变更分支的提交，落实时据此核对上游改动"
+            },
+            "human": {
+              "type": "boolean",
+              "description": "是否由人裁决"
+            },
+            "applied_files": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "落实时改动的上游文件及其 sha256，V5 据此放行"
+            }
           }
         }
       ]
+    },
+    "touches": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "这个改动需要修改的文件，引擎据此核定级别"
+    },
+    "previous_task_status": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "被这个变更请求阻塞的任务在阻塞前的状态，解除时恢复"
     }
   },
   "allOf": [
     {
-      "if": { "properties": { "target": { "const": "test" } } },
-      "then": {
-        "required": ["disputed_test"],
+      "if": {
         "properties": {
-          "disputed_test": { "type": "string" },
-          "level": { "const": "dispute" }
+          "target": {
+            "const": "test"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "disputed_test"
+        ],
+        "properties": {
+          "disputed_test": {
+            "type": "string"
+          },
+          "level": {
+            "const": "dispute"
+          }
         }
       }
     },
     {
-      "if": { "properties": { "target": { "const": "tech-plan" } } },
-      "then": { "properties": { "level": { "const": "L1" } } }
+      "if": {
+        "properties": {
+          "target": {
+            "const": "tech-plan"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "level": {
+            "const": "L1"
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "target": { "const": "contract" } } },
-      "then": { "properties": { "level": { "const": "L2" }, "breaking": { "type": "boolean" } }, "required": ["breaking"] }
+      "if": {
+        "properties": {
+          "target": {
+            "const": "contract"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "level": {
+            "const": "L2"
+          },
+          "breaking": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "breaking"
+        ]
+      }
     },
     {
-      "if": { "properties": { "target": { "const": "spec" } } },
-      "then": { "properties": { "level": { "const": "L3" }, "requires_human": { "const": true } } }
+      "if": {
+        "properties": {
+          "target": {
+            "const": "spec"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "level": {
+            "const": "L3"
+          },
+          "requires_human": {
+            "const": true
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "target": { "const": "intent" } } },
-      "then": { "properties": { "level": { "const": "L4" }, "requires_human": { "const": true } } }
+      "if": {
+        "properties": {
+          "target": {
+            "const": "intent"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "level": {
+            "const": "L4"
+          },
+          "requires_human": {
+            "const": true
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "status": { "enum": ["accepted", "rejected", "applied"] } } },
-      "then": { "properties": { "resolution": { "type": "object" } }, "required": ["resolution"] }
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "accepted",
+              "rejected",
+              "applied"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "resolution": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "resolution"
+        ]
+      }
     }
   ],
   "$defs": {
