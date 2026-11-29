@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+调度器：dispatch
 发布方案：deploy run / rollback run / hotfix scope；人工评估：outcome show / outcome set
 M6：signal ingest / list / dismiss，candidate new / list / show / brief / merge / approve / reject，monitor run
 M5：deploy 阶段的闸门和发布确认，deploy ready，contract diff，eval run
@@ -19,7 +20,9 @@ from pathlib import Path
 
 import hashlib
 
-from . import contracts, evals, maintain, release
+from concurrent.futures import ThreadPoolExecutor
+
+from . import agents, contracts, evals, maintain, release
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
@@ -135,6 +138,9 @@ def cmd_init(args) -> int:
         if not (root / d).exists():
             (root / d).mkdir()
             created.append(d + "/")
+    if not (root / "prompts").exists():
+        shutil.copytree(resource_root() / "templates" / "prompts", root / "prompts")
+        created.append("prompts/")
     ignore = root / ".gitignore"
     lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
     if ".aipm/" not in lines:
@@ -283,7 +289,12 @@ def cmd_check(args) -> int:
 
 
 def cmd_submit(args) -> int:
-    change = Project(find_project_root()).resolve_change(args.change)
+    code, data, text = _submit(Project(find_project_root()).resolve_change(args.change))
+    emit(args, data, text)
+    return code
+
+
+def _submit(change: Change) -> tuple[int, dict, str]:
     status = change.status
     if status["state"] != "in_progress":
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，只有 in_progress 才能提交。")
@@ -293,9 +304,8 @@ def cmd_submit(args) -> int:
     _require_m1_stage(stage)
     results = gates.run(change, stage)
     if not gates.passed(results):
-        emit(args, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
-             f"{change.id} · {stage} 阶段闸门未通过，未提交。\n{render_results(results)}")
-        return 1
+        return (1, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
+                f"{change.id} · {stage} 阶段闸门未通过，未提交。\n{render_results(results)}")
     fixed = stage in change.lane.get("human_gates", [])
     reasons = [] if fixed else lanes.triggered(change, stage)
     if fixed or reasons:
@@ -306,9 +316,8 @@ def cmd_submit(args) -> int:
     else:
         notes = [f"{stage} 阶段闸门通过，本阶段无需人工审批", *_advance(change, status)]
     change.save_status(status)
-    emit(args, {"change_id": change.id, "passed": True, "stage": status["stage"], "state": status["state"], "notes": notes},
-         f"{change.id}：" + "；".join(notes))
-    return 0
+    return (0, {"change_id": change.id, "passed": True, "stage": status["stage"], "state": status["state"], "notes": notes},
+            f"{change.id}：" + "；".join(notes))
 
 
 def _record(change: Change, status: dict, stage: str, decision: str, by: str, comment: str) -> None:
@@ -858,7 +867,7 @@ def _triage_actor(args) -> str:
 def cmd_candidate_brief(args) -> int:
     """给 triager 的整理材料：未处理的信号、待处理的候选、被否决过的候选、进行中的变更。"""
     project = Project(find_project_root())
-    new_signals = [s for s in maintain.signals(project) if s["status"] == "new"]
+    new_signals = [s for s in maintain.signals(project) if s["status"] == "new" and s["type"] != "reminder"]  # 提醒是给人看的
     pending = maintain.pending(project)
     rejected = [c for c in maintain.candidates(project) if c["status"] == "rejected"]
     active = [project.change(c).status for c in project.change_ids()]
@@ -981,6 +990,86 @@ def cmd_monitor_run(args) -> int:
     return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
 
 
+# ---------- 调度器 ----------
+
+def _engine_action(project: Project, job: agents.Job) -> dict:
+    """调度器自己执行的确定性动作。不需要 agent。"""
+    change = project.change(job.change_id)
+    try:
+        if job.action == "start":
+            infos = develop.start(change)
+            return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
+        notes = develop.merge(change)
+        code, _, text = _submit(change)
+        return {"key": job.key, "ok": code == 0, "note": "；".join(notes) + "。" + text}
+    except AipmError as e:
+        return {"key": job.key, "ok": False, "note": str(e)}
+
+
+def _job_line(j: agents.Job) -> str:
+    who = j.role or "引擎"
+    where = f"（{j.cwd}）" if j.kind == "agent" else ""
+    return f"{j.change_id or '项目'}  {who:<9} {j.reason}{where}"
+
+
+def cmd_dispatch(args) -> int:
+    """看一眼仓库状态，启动现在该工作的角色，等它们结束。供定时任务或 CI 反复调用。"""
+    if os.environ.get("AIPM_ROLE"):
+        raise AipmError("调度器不能在 agent 会话里运行。")
+    project = Project(find_project_root())
+    conf = agents.settings(project)
+    if args.retry:
+        state = agents.load_state(project)
+        if state.pop(args.retry, None) is None:
+            raise AipmError(f"没有记录 {args.retry}。")
+        agents.save_state(project, state)
+
+    rounds, lines = [], []
+    for number in range(1, (args.rounds or 1) + 1):
+        jobs, waiting = agents.plan(project, args.change, args.role)
+        state = agents.load_state(project)
+        limit = conf.get("max_no_progress", 2)
+        stalled = [j for j in jobs if state.get(j.key, {}).get("no_progress", 0) >= limit]
+        jobs = [j for j in jobs if j not in stalled]
+        waiting += [agents.Waiting(j.change_id, f"{j.role or '引擎'} 已连续 {limit} 次没有进展，不再自动重试（aipm dispatch --retry {j.key}）") for j in stalled]
+        entry = {"round": number, "jobs": [j.as_dict() for j in jobs],
+                 "waiting": [{"change_id": w.change_id, "reason": w.reason} for w in waiting], "results": []}
+        rounds.append(entry)
+        lines.append(f"第 {number} 轮：" + (f"{len(jobs)} 件事" if jobs else "没有可以自动推进的事"))
+        lines += [f"  {_job_line(j)}" for j in jobs]
+        if number == 1 or not jobs:
+            lines += [f"  等待：{w.change_id or '项目'}  {w.reason}" for w in waiting]
+        if args.dry_run or not jobs:
+            break
+
+        # 引擎动作先做（它们会改变接下来该启动谁），agent 会话并行
+        for job in (j for j in jobs if j.kind == "engine"):
+            result = _engine_action(project, job)
+            entry["results"].append(result)
+            lines.append(f"  引擎：{'完成' if result['ok'] else '未完成'}。{result['note']}")
+            count, hit = agents.record(project, job, {"ok": result["ok"], "progressed": result["ok"], "exit": 0 if result["ok"] else 1,
+                                                    "timed_out": False, "log": "", "started_at": now()})
+            if hit:
+                lines.append(f"  已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
+        sessions = [j for j in jobs if j.kind == "agent"]
+        if sessions and not conf.get("command"):
+            raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
+        with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
+            results = list(pool.map(lambda j: agents.launch(project, j), sessions))
+        for job, result in zip(sessions, results):
+            entry["results"].append(result)
+            if result.get("skipped"):
+                lines.append(f"  {job.role}：跳过，{result['skipped']}")
+                continue
+            outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
+            lines.append(f"  {job.role}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}。日志 {result['log']}")
+            count, hit = agents.record(project, job, result)
+            if hit:
+                lines.append(f"  {job.role} 连续 {count} 次没有进展：已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
+    emit(args, {"rounds": rounds}, "\n".join(lines))
+    return 0
+
+
 def cmd_lane_verify(args) -> int:
     """用实际改动核对通道。只升不降：命中升级规则时，--apply 会把通道提升到要求的级别。"""
     change = Project(find_project_root()).resolve_change(args.change)
@@ -1054,6 +1143,7 @@ def cmd_resume(args) -> int:
             if t["status"] == "failing":
                 t.update(fix_attempts=0, reset_used=False)
         status["state"], status["blocked_reason"] = "in_progress", None
+    agents.forget(change.project, change.id)  # agent 无进展的计数清零，调度器会重新尝试
     emit(args, {"change_id": change.id, "state": "in_progress"},
          f"{change.id}：{by} 解除了暂停（原因：{reason}）。理由：{args.reason}")
     return 0
@@ -1274,6 +1364,13 @@ def build_parser() -> argparse.ArgumentParser:
         "run", parents=[common, target], help="按追溯链里的监控项取数并判定（供定时任务调用）")
     s.add_argument("--at", metavar="时间", help="以这个时间为准（格式 2026-01-31T00:00:00Z），默认为现在")
     s.set_defaults(func=cmd_monitor_run)
+
+    s = sub.add_parser("dispatch", parents=[common, target], help="启动现在该工作的角色（供定时任务调用）")
+    s.add_argument("--dry-run", action="store_true", help="只显示会启动谁，不启动")
+    s.add_argument("--role", help="只处理这个角色的事")
+    s.add_argument("--rounds", type=int, metavar="N", help="最多连续推进几轮；默认 1 轮")
+    s.add_argument("--retry", metavar="KEY", help="清除一件事的无进展记录，让调度器重新尝试")
+    s.set_defaults(func=cmd_dispatch)
 
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")

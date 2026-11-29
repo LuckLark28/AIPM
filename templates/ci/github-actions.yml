@@ -82,6 +82,21 @@ jobs:
           AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
         run: aipm eval run
 
+  dispatch:
+    # 让流程自己往前走：定时启动现在该工作的角色。也可以放在自己的机器上用定时任务跑
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install aipm
+        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
+      - name: Dispatch
+        env:
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}   # 只用于运行 agent，不是生产密钥
+        run: aipm dispatch --rounds 3
+
   deploy:
     # 只在主干上运行；只发布已被人确认的提交；生产密钥只在这里
     if: github.event_name == 'push'

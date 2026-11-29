@@ -44,6 +44,7 @@ paths:
     - ".claude/**"
     - "aipm.yaml"
     - "lanes.yaml"
+    - "prompts/**"                # 各角色的提示词
   # 触及即升级到 critical 通道的路径，按项目实际情况填
   sensitive:
     - "src/auth/**"
@@ -83,6 +84,18 @@ always_deny:
   - "@ai_config"
   - ".github/**"
 
+# 调度器（aipm dispatch）用来启动 agent 会话的设置
+agents:
+  # 启动一个无头的 agent 会话。引擎会设置工作目录和这些环境变量：
+  #   AIPM_ROLE、AIPM_CHANGE、AIPM_STATE_ROOT  角色、变更、主检出路径（hook 靠它们判断权限）
+  #   AIPM_PROMPT_FILE、AIPM_PROMPT            这次会话的提示词（文件路径和内容）
+  # 例如用 Claude Code 的无头模式：claude -p "$(cat "$AIPM_PROMPT_FILE")"
+  # 具体参数（权限模式、允许的工具、轮数上限）请按你使用的版本确认后填写
+  command: ""
+  max_minutes: 30                # 单次会话的时限，超过即终止
+  max_parallel: 3                # 同时运行的会话数
+  max_no_progress: 2             # 同一件事连续几次没有进展后暂停，交给人
+
 # 以下数值都是起步值，按实际数据调整
 thresholds:
   test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
@@ -118,4 +131,5 @@ monitoring:
   auto_rollback: true
   # 回滚失败时引擎会自动建一个紧急 hotfix，然后运行这个命令（例如通知值班的人、启动 agent）。
   # 变更 ID 在环境变量 AIPM_URGENT_CHANGE 里，信号 ID 在 AIPM_URGENT_SIGNAL 里
+  # 想让 AI 立即接手，可以填：aipm dispatch --change "$AIPM_URGENT_CHANGE" --rounds 5
   on_urgent: ""

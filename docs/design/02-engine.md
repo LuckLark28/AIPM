@@ -25,7 +25,7 @@
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
 | `aipm approve` / `aipm reject --reason` | 人 | 记录审批和文件哈希，推进或退回 |
-| `aipm run` | 引擎、人 | 按当前阶段启动对应的 agent（尚未实现，目前由人按 `develop start` 给出的环境变量启动） |
+| `aipm dispatch [--dry-run] [--rounds N]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。见第 11 节 |
 | `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
 | `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后合并进变更分支；冲突时撤销 |
 | `aipm task start\|done <T>` | agent | 更新任务状态；角色必须与任务匹配 |
@@ -301,6 +301,66 @@ aipm candidates triage（定时）
 - 合并请求被批准后，CI 调 `aipm approve`，写入审批记录和文件哈希。
 - L3、L4 的 CR 同样处理。
 
+## 11. 调度器
+
+`aipm dispatch` 让流程自己往前走：它看一眼仓库状态，决定现在该启动谁，启动，等结束。由定时任务或 CI 每隔几分钟调用一次。
+
+### 11.1 该启动谁
+
+这一步只读状态，按固定的对应关系得出，不用模型。
+
+| 状态 | 做什么 |
+|---|---|
+| plan 进行中，变更来自候选池 | 启动 planner 起草 intent |
+| plan 进行中，变更由人直接提出 | 不启动。这一步需要和提需求的人对话 |
+| design 进行中 | 启动 designer |
+| architect 进行中，审查状态为“未开始” | 启动 architect |
+| architect 进行中，审查状态为“待审查” | 启动 reviewer |
+| architect 进行中，审查状态为“已完成”但仍未出阶段 | 启动 architect，按审查意见和未通过的闸门修改 |
+| develop 进行中，工作区还没建 | 引擎自己建工作区 |
+| develop 进行中，角色有未完成且未被阻塞的任务 | 在该角色的工作区里启动它。dev、test、e2e 并行 |
+| 有待裁决的 L1、兼容的 L2 变更请求 | 启动 reviewer |
+| 有已采纳、待落实的变更请求 | 启动 architect |
+| 有待仲裁的测试争议 | 引擎准备仲裁材料目录，在那个目录里启动 arbiter |
+| develop 的全部任务完成，没有未关闭的变更请求 | 引擎自己合并并提交出阶段 |
+| 紧急 hotfix 还没有范围 | 启动 architect 划定范围 |
+| deploy 进行中 | 启动 releaser |
+| 有未处理的信号（事故和提醒除外） | 启动 triager |
+
+不启动任何人的情况：等人审批、等人评估、已暂停、需要人裁决的变更请求、未处理的事故、线上观察中。这些会列在输出的“等待”里。
+
+plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑一遍该阶段的闸门，把没通过的项写进任务说明。
+
+### 11.2 怎么启动
+
+- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`（hook 靠它们判断权限），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
+- 提示词由两部分拼成：角色的提示词，加上这一次的任务说明（哪个变更、要做什么、相关信息）。
+- 角色的提示词在项目的 `prompts/` 目录里，`aipm init` 会复制一份默认的。它们属于 AI 配置：agent 不能修改，改动会触发 AI 配置回归。
+- 每次会话的输出存到 `.aipm/agents/logs/`。
+
+### 11.3 约束
+
+| 约束 | 做法 |
+|---|---|
+| 不重复启动 | 每件事有一个稳定的标识，启动前加锁。已有会话在处理同一件事时跳过 |
+| 时限 | 单次会话超过 `agents.max_minutes` 即终止 |
+| 并发 | 同时运行的会话数不超过 `agents.max_parallel` |
+| 无进展检测 | 会话前后对相关的仓库内容取指纹。指纹没变，或会话失败、超时，都记为一次无进展 |
+| 停下来交给人 | 同一件事连续 `agents.max_no_progress` 次无进展：变更转为暂停，生成一条提醒信号，不再自动重试 |
+| 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>` |
+| 不能嵌套 | agent 会话里不能运行调度器 |
+
+`--rounds N` 让一次调用连续推进几轮，例如“三个角色完成任务 → 引擎合并并提交”。没有可以自动推进的事时提前结束。
+
+回滚失败时想让 AI 立即接手紧急修复，把 `monitoring.on_urgent` 配成 `aipm dispatch --change "$AIPM_URGENT_CHANGE" --rounds 5`。
+
+### 11.4 尚未在真实环境验证的部分
+
+调度器的测试用 shell 脚本冒充 agent，验证的是引擎这一侧：该启动谁、环境变量和工作目录、并行、锁、时限、无进展检测。以下两点需要接上真实的 Claude Code 后实测：
+
+- 无头模式的启动参数（权限模式、允许的工具、轮数上限）。
+- hook 在真实会话里收到的输入格式，以及拦截是否如预期生效。
+
 ## 10. 实现顺序
 
 | 里程碑 | 内容 | 做完后能干什么 |
@@ -311,6 +371,7 @@ aipm candidates triage（定时）
 | M4 | `lanes.yaml`、`aipm lane verify`、四条通道 | 小改动和故障不必走全流程 |
 | M5 | CI 模板、契约兼容性和一致性检查、AI 配置回归、发布确认 | deploy 阶段完整（CI 模板未在真实环境运行过） |
 | M6 | 监控、信号、候选池、hotfix 复盘 | 循环闭合（triager agent 仍由人启动） |
+| 调度器 | `aipm dispatch`、各角色的提示词 | 流程自己往前走，人只在审批和裁决时介入（启动参数和 hook 待真实环境验证） |
 | M7 | 工作台 | 审批体验 |
 
 M1 到 M3 只用 feature 一条通道跑通，M4 再引入其余三条。
