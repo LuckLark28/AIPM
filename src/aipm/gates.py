@@ -91,8 +91,8 @@ def g1_approved_unchanged(c: Context) -> Result:
         latest[a["artifact"]] = a
     errs = []
     for artifact, a in latest.items():
-        if a["decision"] != "approved":
-            continue
+        if a["decision"] != "approved" or a.get("commit"):
+            continue  # 发布确认记录的是提交，不是文档
         path = c.change.path(artifact)
         if not path.is_file():
             errs.append(f"{artifact} 已被批准，但文件不存在了")
@@ -377,13 +377,13 @@ def a4_review_clean(c: Context) -> Result:
 def a5_migration_plan(c: Context) -> Result:
     title = "有破坏性契约变更或走 critical 通道时，有迁移和回滚方案"
     secs = md.sections(c.body(c.plan))
-    breaking = [r[0] for r in md.table_rows(md.find_section(secs, "契约改动") or "") if len(r) >= 3 and r[2].startswith("否")]
+    breaking = lanes.breaking_summary(c.change)
     critical = c.status.get("lane") == "critical"
     if not breaking and not critical:
         return Result("A5", title, "pass", ["未声明破坏性变更，通道不是 critical，无需迁移方案"])
     f = md.fields(md.find_section(secs, "数据迁移与回滚") or "")
     missing = [k for k in ("迁移步骤", "回滚步骤") if md.is_blank_value(f.get(k))]
-    why = "通道为 critical" if critical else f"声明了破坏性变更（{'、'.join(breaking)}）"
+    why = "通道为 critical" if critical else f"有不向后兼容的改动（{'；'.join(breaking[:3])}）"
     return _result("A5", title, [f"{why}，但“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
 
 
@@ -455,6 +455,56 @@ def v6_dependencies_as_declared(c: Context) -> Result:
     return _git_gate(c, "V6", "依赖清单的改动与方案声明一致", _undeclared_dependency_changes)
 
 
+# ---------- deploy ----------
+
+def r1_regression(c: Context) -> Result:
+    ok, note = develop.run_tests(c.change)
+    return Result("R1", "回归测试通过", "pass" if ok else "fail", [note])
+
+
+def r2_conformance(c: Context) -> Result:
+    from . import contracts  # 避免循环导入
+
+    problems, notes = contracts.conformance(c.change)
+    return Result("R2", "实现与契约一致", "fail" if problems else "pass", problems or notes)
+
+
+def r3_ai_config_eval(c: Context) -> Result:
+    from . import evals  # 避免循环导入
+
+    title = "AI 配置有变化时，回归达标"
+    project = c.change.project
+    changed = lanes.changed_since_base(c.change)
+    if changed is None:
+        return _result("R3", title, ["不在 git 仓库里或找不到主干分支，无法判断 AI 配置是否有变化"])
+    touched = [f for f in changed if permissions.matches(f, permissions.named(project.config, "ai_config"))]
+    if not touched:
+        return Result("R3", title, "pass", ["AI 配置没有变化"])
+    settings = project.config.get("evals") or {}
+    if not evals.load_tasks(project):
+        if settings.get("allow_empty"):
+            return Result("R3", title, "pass", ["AI 配置有变化，但还没有回归任务（配置里允许）"])
+        return _result("R3", title, [f"AI 配置有变化（{'、'.join(touched[:3])}），但 evals/ 下没有回归任务"])
+    latest = evals.latest(project)
+    if latest is None or latest["config_hash"] != evals.config_hash(project):
+        return _result("R3", title, [f"AI 配置有变化（{'、'.join(touched[:3])}），需要对当前配置运行 aipm eval run"])
+    if not latest["passed"]:
+        why = latest["regressions"] or [f"通过率 {latest['pass_rate']} 低于 {latest['min_pass_rate']}"]
+        return _result("R3", title, ["最近一次回归未达标：" + "；".join(why)])
+    return Result("R3", title, "pass", [f"回归达标，通过率 {latest['pass_rate']}"])
+
+
+def r4_release_plan(c: Context) -> Result:
+    title = "高风险变更有回滚和灰度方案"
+    required = (c.change.lane.get("limits") or {}).get("require") or []
+    f = md.fields(md.find_section(md.sections(c.body(c.plan)), "数据迁移与回滚") or "")
+    wanted = {"rollback_plan": "回滚步骤", "staged_rollout": "灰度步骤"}
+    missing = [label for key, label in wanted.items() if key in required and md.is_blank_value(f.get(label))]
+    if not any(k in required for k in wanted):
+        return Result("R4", title, "pass", ["当前通道不要求"])
+    return _result("R4", title, [f"tech-plan“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
+
+
 STAGE_CHECKS = {
     "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
     "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
@@ -462,6 +512,7 @@ STAGE_CHECKS = {
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
                 v6_dependencies_as_declared, v2_tests_pass],
+    "deploy": [r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 
 

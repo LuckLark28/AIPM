@@ -2,6 +2,7 @@
 
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
+M5：deploy 阶段的闸门和发布确认，deploy ready，contract diff，eval run
 M4：lane verify / lane set，new 支持 hotfix 和 minor 通道
 M3：cr new / list / show / brief / arbitrate / resolve / apply，test result，develop sync，regress / resume / cancel
 """
@@ -14,12 +15,15 @@ import shutil
 import sys
 from pathlib import Path
 
+import hashlib
+
+from . import contracts, evals
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
                    resource_root, sha256)
 
-IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop")
+IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
 
 
@@ -86,11 +90,12 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
 def _advance(change: Change, status: dict) -> list[str]:
     stages = change.lane["stages"]
     i = stages.index(status["stage"])
+    released = ["发布已确认。CI 的发布作业用 aipm deploy ready 核对后执行"] if status["stage"] == "deploy" else []
     if i == len(stages) - 1:
         status["state"] = "done"
-        return ["已是最后一个阶段，变更完成"]
+        return [*released, "已是最后一个阶段，变更完成"]
     status["stage"], status["state"] = stages[i + 1], "in_progress"
-    return [f"进入 {stages[i + 1]} 阶段", *_enter_stage(change, status, stages[i + 1])]
+    return [*released, f"进入 {stages[i + 1]} 阶段", *_enter_stage(change, status, stages[i + 1])]
 
 
 def _require_m1_stage(stage: str) -> None:
@@ -294,6 +299,18 @@ def _record(change: Change, status: dict, stage: str, decision: str, by: str, co
         if path.is_file():
             status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
                                         "decision": decision, "by": by, "at": now(), "comment": comment})
+    if stage == "deploy":
+        # 发布确认针对的是一个提交：CI 只发布被批准的那个提交
+        head = git(change.project.root, "rev-parse", "HEAD")
+        if head is None:
+            raise AipmError("发布确认需要 git 仓库：批准的是一个具体的提交。")
+        if decision == "approved":
+            dirty = develop.dirty_files(change)
+            if dirty:
+                raise AipmError("确认发布之前，工作区的改动必须已提交：" + "、".join(dirty[:8]))
+        status["approvals"].append({"stage": stage, "artifact": "release", "commit": head,
+                                    "sha256": hashlib.sha256(head.encode()).hexdigest(),
+                                    "decision": decision, "by": by, "at": now(), "comment": comment})
 
 
 def _awaiting(args) -> tuple[Change, dict]:
@@ -356,6 +373,10 @@ def cmd_guard_write(args) -> int:
         return 2
     if decision.allowed:
         return 0
+    log = os.environ.get("AIPM_GUARD_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"{role} {target}: {decision.reason}\n")
     print(decision.reason, file=sys.stderr)
     return 2
 
@@ -575,6 +596,91 @@ def _change_lane(change: Change, status: dict, new: str, by: str, reason: str) -
     return notes
 
 
+def cmd_deploy_ready(args) -> int:
+    """供 CI 的发布作业调用：这个提交是否已被人确认发布。只有引擎状态和变更请求的后续提交不影响结论。"""
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    root = project.root
+    target = git(root, "rev-parse", args.commit or "HEAD")
+    if target is None:
+        raise AipmError(f"找不到提交 {args.commit or 'HEAD'}。")
+    release = None
+    for a in change.status["approvals"]:
+        if a["artifact"] == "release":
+            release = a
+    ok, why = False, "还没有发布确认"
+    if release and release["decision"] != "approved":
+        why = f"最近一次发布确认是 {release['decision']}"
+    elif release:
+        approved = release["commit"]
+        if git(root, "merge-base", "--is-ancestor", approved, target) is None:
+            why = f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里"
+        else:
+            diff = git(root, "diff", "--name-only", approved, target) or ""
+            config = project.config
+            bookkeeping = permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
+            extra = [f for f in diff.splitlines() if f and not permissions.matches(f, bookkeeping)]
+            if extra:
+                why = f"{approved[:8]} 被确认之后又有改动：{'、'.join(extra[:5])}。需要重新走 deploy 闸门和确认"
+            else:
+                ok, why = True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}"
+    emit(args, {"change_id": change.id, "ready": ok, "commit": target, "reason": why},
+         f"{change.id}：{'可以发布' if ok else '不能发布'}。{why}")
+    return 0 if ok else 1
+
+
+def cmd_contract_diff(args) -> int:
+    """契约相对某个提交的不兼容改动，以及实现与契约是否一致。"""
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    rev = args.base or lanes.fork_point(change)
+    if rev is None:
+        raise AipmError("找不到对比的起点。用 --base 指定一个提交，或确认主干分支存在。")
+    breaking = contracts.breaking_since(change, rev)
+    lines = [f"{change.id}：契约相对 {rev[:8]} 的改动"]
+    lines += [f"  不向后兼容 {rel}：{item}" for rel, items in breaking.items() for item in items] or ["  没有不向后兼容的改动"]
+    problems, notes = ([], [])
+    if args.conformance:
+        problems, notes = contracts.conformance(change)
+        lines += [f"  不一致：{p}" for p in problems] + [f"  {n}" for n in notes]
+    emit(args, {"change_id": change.id, "base": rev, "breaking": breaking, "conformance_problems": problems, "notes": notes},
+         "\n".join(lines))
+    return 1 if problems else 0
+
+
+def cmd_eval_run(args) -> int:
+    project = Project(find_project_root())
+    tasks = evals.load_tasks(project, smoke=args.smoke, only=args.task)
+    if args.smoke and not tasks:
+        raise AipmError("aipm.yaml 的 evals.smoke 里没有列出任何任务。")
+    result = evals.run(project, tasks, args.runs, smoke=args.smoke)
+    lines = [f"AI 配置回归：{len(result['tasks'])} 个任务，每个 {result['runs_per_task']} 次"]
+    for task_id, r in result["tasks"].items():
+        base = f"，基线 {r['baseline']}" if r["baseline"] is not None else ""
+        lines.append(f"  {task_id}  {r['pass_count']}/{result['runs_per_task']}{base}")
+        seen = []
+        for run in r["runs"]:
+            seen += [f for f in run["failures"] if f not in seen]
+        lines += [f"      {f}" for f in seen]
+    lines.append(f"通过率 {result['pass_rate']}（要求 {result['min_pass_rate']}）")
+    lines += [f"退步：{x}" for x in result["regressions"]]
+    lines.append("结论：" + ("达标" if result["passed"] else "未达标"))
+    emit(args, result, "\n".join(lines))
+    return 0 if result["passed"] else 1
+
+
+def cmd_eval_status(args) -> int:
+    """当前的 AI 配置是否已有达标的回归结果。供 CI 判断要不要重跑。"""
+    project = Project(find_project_root())
+    current, latest = evals.config_hash(project), evals.latest(project)
+    fresh = bool(latest) and latest["config_hash"] == current
+    ok = fresh and latest["passed"]
+    why = "还没有运行过" if latest is None else ("结果对应的是旧的配置" if not fresh else ("达标" if ok else "未达标"))
+    emit(args, {"config_hash": current, "fresh": fresh, "passed": ok, "tasks": len(evals.load_tasks(project))},
+         f"AI 配置回归：{why}（任务 {len(evals.load_tasks(project))} 个）")
+    return 0 if ok else 1
+
+
 def cmd_lane_verify(args) -> int:
     """用实际改动核对通道。只升不降：命中升级规则时，--apply 会把通道提升到要求的级别。"""
     change = Project(find_project_root()).resolve_change(args.change)
@@ -764,6 +870,25 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("test", metavar="TS-NN")
     s.add_argument("result", choices=["pass", "fail"])
     s.set_defaults(func=cmd_test_result)
+
+    s = sub.add_parser("deploy", help="发布").add_subparsers(dest="deploy_command", required=True).add_parser(
+        "ready", parents=[common, target], help="这个提交是否已被人确认发布（供 CI 的发布作业调用）")
+    s.add_argument("--commit", help="默认为 HEAD")
+    s.set_defaults(func=cmd_deploy_ready)
+
+    s = sub.add_parser("contract", help="契约").add_subparsers(dest="contract_command", required=True).add_parser(
+        "diff", parents=[common, target], help="契约的不兼容改动；加 --conformance 同时核对实现")
+    s.add_argument("--base", help="对比的起点提交；默认为相对主干的分叉点")
+    s.add_argument("--conformance", action="store_true", help="同时核对实现与契约是否一致")
+    s.set_defaults(func=cmd_contract_diff)
+
+    ev = sub.add_parser("eval", help="AI 配置回归").add_subparsers(dest="eval_command", required=True)
+    s = ev.add_parser("run", parents=[common], help="运行回归任务")
+    s.add_argument("--smoke", action="store_true", help="只运行 aipm.yaml 的 evals.smoke 里列出的任务")
+    s.add_argument("--task", action="append", metavar="EVAL-NNNN", help="只运行指定任务，可重复")
+    s.add_argument("--runs", type=int, help="每个任务运行几次；默认取配置")
+    s.set_defaults(func=cmd_eval_run)
+    ev.add_parser("status", parents=[common], help="当前配置是否已有达标的回归结果").set_defaults(func=cmd_eval_status)
 
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")

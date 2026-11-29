@@ -24,6 +24,22 @@ def declared_breaking(change: Change) -> list[str]:
     return [r[0] for r in rows if len(r) >= 3 and r[2].startswith("否")]
 
 
+def actual_breaking(change: Change) -> dict[str, list[str]]:
+    """契约相对主干分叉点的不兼容改动，按文件分组。判定不了时为空。"""
+    from . import contracts  # 避免循环导入
+
+    fork = fork_point(change)
+    return _once("breaking", lambda: contracts.breaking_since(change, fork)) if fork else {}
+
+
+def breaking_summary(change: Change) -> list[str]:
+    """声明的和实际检测到的不兼容改动，合在一起。"""
+    out = [f"方案声明 {f} 不向后兼容" for f in declared_breaking(change)]
+    for rel, items in actual_breaking(change).items():
+        out.append(f"{rel}：{items[0]}" + (f" 等 {len(items)} 处" if len(items) > 1 else ""))
+    return out
+
+
 def declared_dependencies(change: Change) -> str | None:
     """tech-plan 里声明的新增外部依赖。没填返回 None，声明没有返回空字符串。"""
     value = md.fields(md.find_section(plan_sections(change), "契约改动") or "").get(DEPENDENCY_FIELD)
@@ -77,8 +93,8 @@ def _evaluate(change: Change, key: str, value) -> str | None:
         hit = [f for f in changed if permissions.matches(f, globs)]
         return "改动了 " + "、".join(hit[:5]) + (f" 等 {len(hit)} 个文件" if len(hit) > 5 else "") if hit else None
     if key == "declared_breaking":
-        hit = declared_breaking(change)
-        return f"tech-plan 声明了不向后兼容的改动：{'、'.join(hit)}" if value and hit else None
+        hit = breaking_summary(change)
+        return "；".join(hit) if value and hit else None
     if key == "declared_new_dependency":
         deps = declared_dependencies(change)
         if not value:
@@ -176,20 +192,6 @@ def size_violations(change: Change) -> list[str]:
     return out
 
 
-def _schema_deletions(change: Change) -> list[str]:
-    """数据模型契约里有被删除或修改的行，按破坏性变更处理。"""
-    root = change.project.root
-    fork = fork_point(change)
-    if fork is None:
-        return []
-    out = []
-    for row in (git(root, "diff", "--numstat", fork, "--", "contracts/schema.sql") or "").splitlines():
-        added, removed, path = row.split("\t", 2)
-        if removed not in ("0", "-"):
-            out.append(path)
-    return out
-
-
 def _evaluate_escalation(change: Change, key: str, value) -> str | None:
     if key == "lane":
         return f"当前通道是 {value}" if change.status["lane"] == value else None
@@ -200,9 +202,9 @@ def _evaluate_escalation(change: Change, key: str, value) -> str | None:
         hit = new_acceptance_criteria(change) if "acceptance_criteria" in (value or []) else []
         return f"新增了验收标准 {'、'.join(hit)}" if hit else None
     if key == "contract_breaking":
-        hit = _schema_deletions(change) if "schema" in (value or []) else []
-        hit += [f for f in declared_breaking(change) if "schema" in f]
-        return f"数据模型有不向后兼容的改动：{'、'.join(sorted(set(hit)))}" if hit else None
+        hit = [f for f in declared_breaking(change) if "schema" in f]
+        hit += actual_breaking(change).get("contracts/schema.sql", []) if "schema" in (value or []) else []
+        return f"数据模型有不向后兼容的改动：{'、'.join(hit[:3])}" if hit else None
     if key == "spec_security_answers_yes":
         text = change.read("spec.md") or ""
         section = md.find_section(md.sections(md.split_front_matter(text)[1]), "安全与合规") or ""

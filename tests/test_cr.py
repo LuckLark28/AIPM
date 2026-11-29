@@ -191,7 +191,7 @@ def test_compatible_contract_change_is_verified_at_apply(started, monkeypatch):
     as_agent(started, monkeypatch, "reviewer", "cr", "resolve", "CR-002", "--accept", "--reason", "只新增")
     commit_file(started.root, "contracts/ui-manifest.yaml", "改名", manifest.replace("onboarding-ready", "onboarding-done"))
     code, out = as_agent(started, monkeypatch, "architect", "cr", "apply", "CR-002")
-    assert code == 2 and "可能不向后兼容" in out
+    assert code == 2 and "不向后兼容" in out and "onboarding-ready 被移除或改名" in out
     c = cr(started, "CR-002")
     assert (c["status"], c["breaking"], c["requires_human"]) == ("accepted", True, True)
     assert as_agent(started, monkeypatch, "architect", "cr", "apply", "CR-002")[0] == 2

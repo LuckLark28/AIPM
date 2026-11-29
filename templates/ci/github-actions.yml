@@ -1,0 +1,101 @@
+# AIPM 的 CI 模板（GitHub Actions）。放到 .github/workflows/aipm.yml 并按项目调整。
+# 这是模板，没有在真实的 CI 环境里运行过；安装 aipm 和项目依赖的步骤需要自己补。
+#
+# 要点：
+# - .github/ 对所有 agent 只读（aipm.yaml 的 always_deny），这个文件只能由人修改。
+# - 生产密钥只配置在名为 production 的环境里，只有 deploy 作业能拿到。
+# - production 环境要在仓库设置里开启“需要审批人”和“仅限受保护分支”。
+name: aipm
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 18 * * *"   # 每晚跑一次完整的 AI 配置回归
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    # 当前阶段的机器闸门，包含通道校验（G2）
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # 通道校验要和主干比较
+      - name: Install aipm
+        run: echo "在这里安装 aipm 和项目依赖"
+      - name: Stage gates
+        run: aipm check
+      - name: Lane
+        run: aipm lane verify
+
+  contract:
+    # 契约的不兼容改动会显示在日志里；实现与契约不一致时失败
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install aipm
+        run: echo "在这里安装 aipm 和项目依赖"
+      - name: Contract
+        run: aipm contract diff --conformance
+
+  ai-eval-smoke:
+    # AI 配置有变化时先跑小子集，快速发现明显的退步
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install aipm
+        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
+      - name: Smoke eval when AI config changed
+        env:
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}   # 只用于运行 agent，不是生产密钥
+        run: |
+          if git diff --name-only origin/main...HEAD | grep -Eq '^(CLAUDE\.md|\.claude/|aipm\.yaml|lanes\.yaml)'; then
+            aipm eval run --smoke
+          else
+            echo "AI 配置没有变化"
+          fi
+
+  ai-eval-full:
+    # 每晚，以及合并到主干之后，跑完整的任务集。模型版本变化也靠它发现
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install aipm
+        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
+      - name: Full eval
+        env:
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+        run: aipm eval run
+
+  deploy:
+    # 只在主干上运行；只发布已被人确认的提交；生产密钥只在这里
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install aipm
+        run: echo "在这里安装 aipm"
+      - name: Release must be approved by a human
+        run: aipm deploy ready --change "$(git log -1 --format=%s | grep -o 'CHG-[0-9]*' | head -1)"
+      - name: Deploy
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+        run: echo "在这里执行发布脚本；发布失败时执行回滚脚本"

@@ -404,12 +404,14 @@ def apply(change: Change, cr_id: str, *, by: str) -> tuple[dict, list[str]]:
             contracts = [f for f in changed if classify(change, f) == "contract"]
             # 没有经过人裁决、又由 agent 落实的契约改动，要核对是否真的只是新增
             if contracts and role and not res.get("human"):
-                stat = _git_out(root, "diff", "--numstat", res["accepted_commit"], "HEAD", "--", *contracts).stdout
-                removed = [line.split("\t")[2] for line in stat.splitlines() if line.split("\t")[1] not in ("0", "-")]
-                if removed:
+                from . import contracts as contract_checks
+
+                found = contract_checks.breaking_since(change, res["accepted_commit"])
+                if found:
+                    detail = "；".join(f"{rel}：{items[0]}" for rel, items in found.items())
                     cr.update(breaking=True, requires_human=True)
                     save(change, cr)
-                    raise AipmError(f"契约里有被删除或修改的行（{'、'.join(removed)}），可能不向后兼容。"
+                    raise AipmError(f"契约的改动不向后兼容（{detail}）。"
                                     f"已标记为需要人确认：请由人运行 aipm cr apply {cr_id}。")
             failures = [r for r in gates.run_stage(change, "architect") if r.status == "fail"]
             if failures:

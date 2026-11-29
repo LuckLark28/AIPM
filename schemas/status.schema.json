@@ -158,6 +158,10 @@
           },
           "comment": {
             "type": "string"
+          },
+          "commit": {
+            "type": "string",
+            "description": "发布确认时被批准的提交。有这个字段的记录针对的是提交，不是文档"
           }
         }
       }

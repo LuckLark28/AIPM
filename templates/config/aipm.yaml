@@ -12,6 +12,14 @@ worktrees_dir: .aipm/worktrees
 commands:
   test: ""                       # 例如 "npm test" 或 "pytest -q"
   test_timeout_seconds: 1800
+  # 把实现的接口定义以 OpenAPI（YAML 或 JSON）打印到标准输出，用来和 contracts/api.openapi.yaml 核对（闸门 R2）
+  export_openapi: ""
+  # 核对实际的库结构是否符合 contracts/schema.sql，退出码为 0 即一致（闸门 R2）
+  check_schema: ""
+
+# 实现与契约的一致性检查。契约存在却没法核对时闸门会失败；确实不核对的，在这里写明
+conformance:
+  skip: []                       # 可选 api、schema、ui
 
 # 项目的目录约定。下面的角色权限和通道规则都引用这里的名字。
 paths:
@@ -78,6 +86,12 @@ thresholds:
   hotfix_postmortem_hours: 48    # hotfix 复盘的处理时限
 
 evals:
+  # 启动 agent 的命令，在临时工作区里运行。任务描述在环境变量 AIPM_EVAL_PROMPT 和文件 $AIPM_EVAL_PROMPT_FILE 里
+  agent_command: ""
+  # 运行指定测试的命令，{tests} 会被替换成任务里列出的测试路径
+  test_command: ""
+  # 回归任务集建立之前设为 true：AI 配置有变化但没有任务时不拦截。建好之后改回 false
+  allow_empty: true
   runs_per_task: 3
   min_pass_rate: 0.9             # 整体通过率下限
   max_task_regression: 1         # 单个任务相对基线最多少通过几次

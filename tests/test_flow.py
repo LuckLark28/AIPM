@@ -73,8 +73,8 @@ def test_develop_gate_fails_without_git_and_finished_tasks(ws):
     assert ws.status()["stage"] == "develop"
 
 
-def test_stages_after_develop_are_not_implemented(ws):
-    code, out = ws.run("check", "--stage", "deploy")
+def test_maintain_stage_is_not_implemented_yet(ws):
+    code, out = ws.run("check", "--stage", "maintain")
     assert code == 2 and "尚未实现" in out
 
 

@@ -261,8 +261,6 @@ def test_full_develop_flow_to_deploy(started, monkeypatch):
     code, out = started.run("submit")
     assert code == 0, out
     assert (started.status()["stage"], started.status()["state"]) == ("deploy", "in_progress")
-    # 重复合并是安全的
-    assert "尚未实现" in started.run("check")[1]
 
 
 def test_merge_is_idempotent(started, monkeypatch):
