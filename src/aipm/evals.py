@@ -73,7 +73,7 @@ def _run_tests(project: Project, sandbox: Path, tests: list[str]) -> tuple[bool,
     if not template:
         return False, "aipm.yaml 没有配置 evals.test_command，无法运行指定的测试"
     command = template.replace("{tests}", " ".join(tests))
-    r = subprocess.run(command, shell=True, cwd=sandbox, capture_output=True, text=True, timeout=1800)
+    r = subprocess.run(command, shell=True, cwd=sandbox, capture_output=True, text=True, errors="replace", timeout=1800)
     return r.returncode == 0, command
 
 
@@ -131,7 +131,7 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
             env["AIPM_CHANGE"] = setup["change"]
         minutes = (task.get("limits") or {}).get("max_minutes", 15)
         try:
-            subprocess.run(command, shell=True, cwd=sandbox, env=env, capture_output=True, text=True, timeout=minutes * 60)
+            subprocess.run(command, shell=True, cwd=sandbox, env=env, capture_output=True, text=True, errors="replace", timeout=minutes * 60)
         except subprocess.TimeoutExpired:
             return [f"agent 运行超过 {minutes} 分钟"]
         failures = [_check(project, task, c, sandbox, base, guard_log) for c in task.get("checks") or []]

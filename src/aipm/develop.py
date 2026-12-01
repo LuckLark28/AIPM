@@ -241,7 +241,7 @@ def run_tests(change: Change) -> tuple[bool, str]:
         return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
     timeout = commands.get("test_timeout_seconds", 1800)
     try:
-        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"测试命令超过 {timeout} 秒未结束：{command}"
     if r.returncode == 0:

@@ -224,7 +224,7 @@ def query(project: Project, monitor: dict) -> tuple[float | None, str]:
         return None, f"aipm.yaml 的 monitoring.sources 里没有配置 {monitor['source']} 的 command"
     command = source["command"].replace("{query}", monitor["query"])
     try:
-        r = subprocess.run(command, shell=True, cwd=project.root, capture_output=True, text=True,
+        r = subprocess.run(command, shell=True, cwd=project.root, capture_output=True, text=True, errors="replace",
                            timeout=source.get("timeout_seconds", 60))
     except subprocess.TimeoutExpired:
         return None, f"取数超时：{command}"

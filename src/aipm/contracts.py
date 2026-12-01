@@ -265,7 +265,7 @@ def breaking_since(change: Change, rev: str) -> dict[str, list[str]]:
 # ---------- 实现与契约的一致性 ----------
 
 def _run(change: Change, command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, timeout=600)
+    return subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=600)
 
 
 def conformance(change: Change) -> tuple[list[str], list[str]]:

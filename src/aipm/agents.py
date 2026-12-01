@@ -269,7 +269,7 @@ def launch(project: Project, job: Job) -> dict:
         started, clock = now(), time.time()
         status = project.change(job.change_id).status if job.change_id else {}
         try:
-            r = subprocess.run(command, shell=True, cwd=job.cwd, env=env, capture_output=True, text=True, timeout=minutes * 60)
+            r = subprocess.run(command, shell=True, cwd=job.cwd, env=env, capture_output=True, text=True, errors="replace", timeout=minutes * 60)
             code, output = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
             code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止。"

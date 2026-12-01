@@ -74,7 +74,7 @@ def plan_errors(change: Change) -> list[str]:
         errs.append("回滚方案没有写步骤说明")
     rehearsal = (plan["rollback"].get("rehearsal_command") or "").strip()
     if not errs and rehearsal:
-        r = subprocess.run(rehearsal, shell=True, cwd=root, capture_output=True, text=True, timeout=1800)
+        r = subprocess.run(rehearsal, shell=True, cwd=root, capture_output=True, text=True, errors="replace", timeout=1800)
         if r.returncode != 0:
             tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
             errs.append(f"回滚演练失败（退出码 {r.returncode}）：{rehearsal}\n{tail}")
@@ -113,7 +113,7 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
 
 def _execute(change: Change, command: str, timeout: int = 3600) -> tuple[bool, str]:
     try:
-        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"超过 {timeout} 秒未结束：{command}"
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-10:])
