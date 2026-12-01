@@ -13,7 +13,7 @@ deploy:
 verify:
   command: ""                    # 例如 "scripts/release/health.sh"，退出码为 0 即正常
 
-# 回滚。每次发布都必须有
+# 回滚。每次发布都必须有。只撤销这次发布带来的改动，之后合入的其他改动要保留
 rollback:
   command: ""                    # 例如 "scripts/release/rollback.sh"
   steps:
