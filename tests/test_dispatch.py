@@ -225,6 +225,127 @@ def test_engine_merge_failure_is_reported_not_hidden(started, monkeypatch):
     assert started.status()["stage"] == "develop"
 
 
+# ---------- 退回返工 ----------
+
+def done(ws, monkeypatch, role: str, task: str) -> None:
+    ws.as_role(monkeypatch, role)
+    assert ws.run("task", "done", task)[0] == 0
+    ws.as_role(monkeypatch, None)
+
+
+def merge_round(ws) -> dict:
+    """各角色都做完之后的那一轮：引擎合并并提交出阶段。"""
+    [result] = dispatch(ws)[0]["results"]
+    return result
+
+
+def fail_the_tests(ws, monkeypatch) -> dict:
+    """dev 少写了一个文件：合并没问题，测试不过。"""
+    commit_file(ws.wt("dev"), "src/onboarding/half.txt", "T-01 实现了一半")
+    commit_file(ws.wt("test"), "tests/unit/onboarding/case.txt", "T-02 跳转逻辑单测")
+    done(ws, monkeypatch, "dev", "T-01")
+    done(ws, monkeypatch, "test", "T-02")
+    return merge_round(ws)
+
+
+def test_out_of_scope_commit_is_sent_back_to_its_author(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    commit_file(started.wt("dev"), "src/billing/x.txt", "T-01 越界了")
+    result = merge_round(started)
+    assert result["ok"] is False and result["handed_off"] is True and "已退回 dev 返工（第 1 次" in result["note"]
+    s = started.status()
+    assert (s["state"], s["tasks"]["T-01"]["status"], s["tasks"]["T-02"]["status"]) == ("in_progress", "pending", "done")
+    assert (s["rework"]["dev"]["attempts"], s["rework"]["dev"]["kind"]) == (1, "merge") and "test" not in s["rework"]
+
+    # 只重新启动出问题的角色，原因和改法写进它的任务说明
+    [job] = dispatch(started, "--dry-run")[0]["jobs"]
+    assert job["role"] == "dev" and any("改了任务范围之外的文件：src/billing/x.txt" in d for d in job["details"])
+    assert any("git rebase --onto" in d for d in job["details"])
+    assert "dev 被退回返工 1 次" in started.run("status")[1]
+
+    git(started.wt("dev"), "reset", "-q", "--hard", "HEAD~1")  # dev 把越界的提交拿掉
+    done(started, monkeypatch, "dev", "T-01")
+    assert merge_round(started)["ok"] is True
+    s = started.status()
+    assert s["stage"] == "deploy" and "rework" not in s
+
+
+def test_failing_tests_send_the_work_back_to_dev_with_the_output(started, monkeypatch):
+    result = fail_the_tests(started, monkeypatch)
+    assert result["handed_off"] is True and "V2" in result["note"]
+    s = started.status()
+    assert (s["stage"], s["tasks"]["T-01"]["status"], s["tasks"]["T-02"]["status"]) == ("develop", "pending", "done")
+    assert s["rework"]["dev"]["kind"] == "tests" and "测试命令失败" in s["rework"]["dev"]["reasons"][0]
+    # dev 的工作区里现在有测试，可以自己跑；test 的工作区里仍然没有实现
+    assert (started.wt("dev") / "tests/unit/onboarding/case.txt").is_file()
+    assert not (started.wt("test") / "src/onboarding/half.txt").exists()
+    [job] = dispatch(started, "--dry-run")[0]["jobs"]
+    assert job["role"] == "dev" and any("测试命令失败" in d for d in job["details"]) and any("只改实现" in d for d in job["details"])
+
+    commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 补上另一半")
+    done(started, monkeypatch, "dev", "T-01")
+    assert merge_round(started)["ok"] is True and started.status()["stage"] == "deploy"
+
+
+def test_rework_is_bounded_then_handed_to_a_human(started, monkeypatch):
+    set_config(started, "max_rework_rounds: 3", "max_rework_rounds: 1")
+    assert fail_the_tests(started, monkeypatch)["handed_off"] is True
+    done(started, monkeypatch, "dev", "T-01")  # dev 说改好了，其实没有
+
+    result = merge_round(started)
+    assert result["ok"] is False and not result["handed_off"] and "已被退回返工 1 次，测试仍不通过" in result["note"]
+    s = started.status()
+    assert s["state"] == "blocked" and "返工 1 次" in s["blocked_reason"] and s["tasks"]["T-01"]["status"] == "done"
+    assert "aipm resume" in waiting(started)  # 提醒信号给人看
+
+    # 人看过之后恢复：次数从头算
+    assert started.run("resume", "--reason", "再试一次", "--by", "alice")[0] == 0
+    assert started.status()["rework"]["dev"]["attempts"] == 0
+    assert merge_round(started)["handed_off"] is True
+
+
+def dispute(ws, monkeypatch) -> None:
+    """dev 认为测试有错，对它提出争议。"""
+    ws.as_role(monkeypatch, "dev")
+    assert ws.run("cr", "new", "--target", "test", "--test", "TS-01", "--task", "T-01", "--claim", "断言不符合规格",
+                  "--evidence", EVIDENCE, "--proposed", "改断言")[0] == 0
+    ws.as_role(monkeypatch, None)
+
+
+def arbitrate(ws, monkeypatch, verdict: str) -> None:
+    ws.as_role(monkeypatch, "arbiter")
+    assert ws.run("cr", "arbitrate", "CR-001", "--verdict", verdict, "--reasoning", "对照 AC-1")[0] == 0
+    ws.as_role(monkeypatch, None)
+
+
+def test_upheld_dispute_ends_the_rework_without_restarting_dev(started, monkeypatch):
+    fail_the_tests(started, monkeypatch)
+    dispute(started, monkeypatch)
+    arbitrate(started, monkeypatch, "test_wrong")
+    s = started.status()
+    assert (s["tasks"]["T-01"]["status"], s["tasks"]["T-02"]["status"]) == ("blocked", "pending") and "rework" not in s
+    assert [j["role"] for j in dispatch(started, "--dry-run")[0]["jobs"]] == ["test"]  # 只有写测试的角色要动
+
+    started.as_role(monkeypatch, "test")
+    assert started.run("cr", "apply", "CR-001")[0] == 0 and started.run("task", "done", "T-02")[0] == 0
+    started.as_role(monkeypatch, None)
+    s = started.status()
+    assert (s["tasks"]["T-01"]["status"], s["tasks"]["T-02"]["status"]) == ("done", "done")  # dev 不用再启动一次
+    assert planned(started) == [(CHG, None, "全部任务完成：合并各角色的产出并提交出阶段")]
+
+
+def test_rejected_dispute_goes_back_to_dev_with_the_verdict(started, monkeypatch):
+    fail_the_tests(started, monkeypatch)
+    dispute(started, monkeypatch)
+    arbitrate(started, monkeypatch, "code_wrong")
+    s = started.status()
+    assert s["tasks"]["T-01"]["status"] == "pending"
+    assert (s["rework"]["dev"]["attempts"], s["rework"]["dev"]["reset_used"]) == (0, True)  # 次数重置一次
+    [job] = dispatch(started, "--dry-run")[0]["jobs"]
+    assert job["role"] == "dev" and any("CR-001（TS-01）被仲裁驳回" in d and "对照 AC-1" in d for d in job["details"])
+    assert any("测试命令失败" in d for d in job["details"])  # 原来的失败输出还在
+
+
 def test_stalled_agent_pauses_the_change_and_alerts_a_human(started):
     use_agents(started, {"dev": "true", "test": "true"})  # 两个角色都什么也不做
     first = dispatch(started)[0]["results"]

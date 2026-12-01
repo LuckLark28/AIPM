@@ -83,6 +83,7 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
             raise AipmError("进入 develop 前，上游文档和契约必须已提交：三个开发工作区都从这个提交检出，"
                             f"未提交的内容它们看不到。\n  未提交：{shown}")
         status["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
+        status.pop("rework", None)
         trace = change.trace or {}
         # 因变更请求退回后重新进入时，保留没有被作废的任务和测试的状态
         old_tasks, old_tests = status["tasks"], status["tests"]
@@ -100,6 +101,7 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
 
 
 def _advance(change: Change, status: dict) -> list[str]:
+    status.pop("rework", None)  # 返工只是 develop 阶段内的事
     stages = change.lane["stages"]
     i = stages.index(status["stage"])
     released = ["发布已确认。CI 的发布作业用 aipm deploy ready 核对后执行"] if status["stage"] == "deploy" else []
@@ -268,6 +270,9 @@ def cmd_status(args) -> int:
             line += f"\n          需要审批的原因：{r}"
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
+        for role, entry in (s.get("rework") or {}).items():
+            first = (entry["reasons"] or [""])[0].splitlines()[0] if entry["reasons"] else ""
+            line += f"\n          {role} 被退回返工 {entry['attempts']} 次：{first[:120]}"
         if s["tasks"]:
             done = sum(1 for t in s["tasks"].values() if t["status"] == "done")
             line += f"\n          任务 {done}/{len(s['tasks'])} 完成：" + "，".join(
@@ -615,6 +620,7 @@ def _reset_and_regress(change: Change, status: dict, to_stage: str, by: str, rea
     for t in status["tests"].values():
         t.update(status="pending", fix_attempts=0)
     status["change_requests"] = {"open": [], "l2_plus_count": 0}
+    status.pop("rework", None)
     crs.regress(change, status, to_stage, by, reason)
     return closed
 
@@ -1002,11 +1008,58 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
         if job.action == "start":
             infos = develop.start(change)
             return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
-        notes = develop.merge(change)
-        code, _, text = _submit(change)
-        return {"key": job.key, "ok": code == 0, "note": "；".join(notes) + "。" + text}
+        return {"key": job.key, **_merge_and_submit(change)}
     except AipmError as e:
         return {"key": job.key, "ok": False, "note": str(e)}
+
+
+def _send_back(change: Change, role: str, kind: str, reasons: list[str]) -> tuple[bool, str]:
+    """把一个角色的任务重新打开，原因记在 status.yaml 里，下次启动它时带给它。返回（是否退回了，说明）。
+
+    次数有上限：到了上限不再退回，变更暂停，交给人。"""
+    project = change.project
+    limit = (project.config.get("thresholds") or {}).get("max_rework_rounds", 3)
+    owned = [t["id"] for t in (change.trace or {}).get("tasks") or [] if t.get("role") == role]
+    with change.locked_status() as status:
+        entry = status.setdefault("rework", {}).setdefault(role, {"attempts": 0, "kind": kind, "reasons": []})
+        exhausted = entry["attempts"] >= limit
+        if not exhausted:
+            entry["attempts"] += 1
+            entry["kind"], entry["reasons"] = kind, [r.strip()[:3000] for r in reasons]
+            for task in owned:
+                if status["tasks"].get(task, {}).get("status") == "done":
+                    status["tasks"][task]["status"] = "pending"
+            attempts = entry["attempts"]
+    if exhausted:
+        what = "提交仍不合规" if kind == "merge" else "测试仍不通过"
+        why = f"{role} 已被退回返工 {limit} 次，{what}"
+        signal = agents.pause(project, change.id, why, "看 aipm status 里的原因和会话日志，处理后用 aipm resume 继续（次数从头算），或 aipm regress / aipm cancel")
+        return False, f"{why}：变更暂停，交给人处理（信号 {signal}）"
+    return True, f"已退回 {role} 返工（第 {attempts} 次，最多 {limit} 次）"
+
+
+def _merge_and_submit(change: Change) -> dict:
+    """各角色都做完之后：核对、合并、过闸门。
+
+    哪个角色的产出有问题，就把它的任务重新打开，带上原因退回去：
+    合并前核对不过的退回给那个角色；合并后只有测试不过的，退回给 dev（它认为测试有错可以提出争议）。
+    其他情况（合并冲突、别的闸门不过）引擎处理不了，如实报告。"""
+    _, problems = develop.precheck(change)
+    if problems:
+        sent = [_send_back(change, role, "merge", found) for role, found in problems.items()]
+        listed = "\n  ".join(p for found in problems.values() for p in found)
+        return {"ok": False, "handed_off": all(ok for ok, _ in sent),
+                "note": "合并前检查未通过，未做任何合并：\n  " + listed + "\n" + "；".join(note for _, note in sent)}
+    notes = develop.merge(change)
+    code, data, text = _submit(change)
+    if code == 0:
+        return {"ok": True, "note": "；".join(notes) + "。" + text}
+    failed = [c for c in data["checks"] if c["status"] == "fail"]
+    if [c["id"] for c in failed] == ["V2"] and "dev" in develop.roles_with_tasks(change):
+        synced = develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
+        ok, note = _send_back(change, "dev", "tests", failed[0]["messages"])
+        return {"ok": False, "handed_off": ok, "note": "；".join(notes + synced) + "。" + text + "\n" + note}
+    return {"ok": False, "note": "；".join(notes) + "。" + text}
 
 
 def _job_line(j: agents.Job) -> str:
@@ -1111,8 +1164,9 @@ def cmd_dispatch(args) -> int:
         for job in (j for j in jobs if j.kind == "engine"):
             result = _engine_action(project, job)
             entry["results"].append(result)
-            lines.append(f"  引擎：{'完成' if result['ok'] else '未完成'}。{result['note']}")
-            count, hit = agents.record(project, job, {"ok": result["ok"], "progressed": result["ok"], "exit": 0 if result["ok"] else 1,
+            moved = result["ok"] or result.get("handed_off", False)  # 退回返工也算有进展：事情交到了角色手里
+            lines.append(f"  引擎：{'完成' if result['ok'] else '已退回返工' if moved else '未完成'}。{result['note']}")
+            count, hit = agents.record(project, job, {"ok": moved, "progressed": moved, "exit": 0 if result["ok"] else 1,
                                                     "timed_out": False, "log": "", "started_at": now()})
             if hit:
                 lines.append(f"  已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
@@ -1224,6 +1278,8 @@ def cmd_resume(args) -> int:
         for t in status["tests"].values():
             if t["status"] == "failing":
                 t.update(fix_attempts=0, reset_used=False)
+        for entry in (status.get("rework") or {}).values():
+            entry.update(attempts=0, reset_used=False)  # 原因留着：任务可能还开着，角色仍然需要它
         status["state"], status["blocked_reason"] = "in_progress", None
     agents.forget(change.project, change.id)  # agent 无进展的计数清零，调度器会重新尝试
     emit(args, {"change_id": change.id, "state": "in_progress"},

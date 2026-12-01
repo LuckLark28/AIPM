@@ -81,6 +81,32 @@ def _rejections(status: dict, stage: str) -> list[str]:
             for by, comment in said]
 
 
+REWORK_ADVICE = {
+    "merge": "怎么改：不合规的提交必须从分支的历史里拿掉，用 git rebase --onto <提交>~1 <提交>（提交号见上面的原因）；"
+             "补一个撤销的提交不行，核对是逐个提交做的。未提交的改动要么提交，要么清理掉。改完重新运行 aipm task done",
+    "tests": "怎么改：你的工作区已经同步了合并后的内容，里面有测试，可以直接运行。只改实现，不改测试。"
+             "认为某个测试本身不符合规格，就对它提 target: test 的变更请求，不要为了让它通过而偏离规格。"
+             "失败的是以前的变更留下的测试、而它确实该跟着这次的需求改：这是方案的范围问题，提 target: tech-plan 的变更请求。"
+             "改完提交，重新运行 aipm task done",
+}
+
+
+def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[str]) -> list[str]:
+    """这个角色被退回返工时，要带给它的话：为什么没通过、怎么改，以及它提的争议被驳回的结论。"""
+    lines = []
+    entry = (change.status.get("rework") or {}).get(role)
+    if entry and entry["reasons"]:
+        left = max(0, (project.config.get("thresholds") or {}).get("max_rework_rounds", 3) - entry["attempts"])
+        lines.append(f"你的任务被退回返工。还可以再被退回 {left} 次，用完后变更暂停、交给人。上一次没有通过的原因：")
+        lines += entry["reasons"]
+        lines.append(REWORK_ADVICE[entry["kind"]])
+    for c in crs.all_crs(change):
+        verdict = (c.get("arbitration") or {}).get("verdict")
+        if c["raised_by"] == role and c["status"] == "rejected" and verdict == "code_wrong" and set(c["blocking_tasks"]) & set(open_tasks):
+            lines.append(f"你提出的争议 {c['id']}（{c['disputed_test']}）被仲裁驳回：测试符合规格，是实现错了。{c['arbitration']['reasoning']}")
+    return lines
+
+
 def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiting]]:
     status = change.status
     cid, stage, state, root = change.id, status["stage"], status["state"], project.root
@@ -148,6 +174,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         open_tasks = [t for t, s in status["tasks"].items() if by_id.get(t, {}).get("role") == role and s["status"] in ("pending", "in_progress")]
         if open_tasks:
             details = [f"{t}：允许修改 {', '.join(by_id[t]['scope'])}" for t in sorted(open_tasks)]
+            details += _rework_lines(project, change, role, open_tasks)
             jobs.append(agent(role, f"完成任务 {', '.join(sorted(open_tasks))}", "tasks", cwd=develop.wt_path(change, role), details=details))
     all_done = all(s["status"] == "done" for s in status["tasks"].values())
     if all_done and not requests:
@@ -601,6 +628,16 @@ def escalate_review(project: Project, change_id: str, rounds: int, blockers: lis
                           summary=f"{change_id}：{why}：{listed}。看 tech-plan.md 的“审查结论”，裁决后用 aipm resume 继续（轮数从头计），"
                                   f"或 aipm regress 退回上游修改 spec")
     return sig["id"]
+
+
+def pause(project: Project, change_id: str, why: str, advice: str) -> str:
+    """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。"""
+    log_event(project, "pause", change=change_id, why=why)
+    with project.change(change_id).locked_status() as status:
+        if status["state"] == "in_progress":
+            status["state"], status["blocked_reason"] = "blocked", why
+    return maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
+                           summary=f"{change_id}：{why}。{advice}")["id"]
 
 
 def stall(project: Project, job: Job, count: int) -> str:

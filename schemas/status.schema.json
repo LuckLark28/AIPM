@@ -384,6 +384,51 @@
           }
         }
       }
+    },
+    "rework": {
+      "type": "object",
+      "description": "develop 阶段被引擎退回返工的角色：合并前核对不过，或合并后测试不过。离开 develop 时清除",
+      "propertyNames": {
+        "enum": [
+          "dev",
+          "test",
+          "e2e"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "attempts",
+          "kind",
+          "reasons"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "已经退回了几次"
+          },
+          "kind": {
+            "enum": [
+              "merge",
+              "tests"
+            ],
+            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "最近一次没有通过的原因，原样带给这个角色"
+          },
+          "reset_used": {
+            "type": "boolean",
+            "description": "仲裁判代码错后，返工次数是否已重置过一次"
+          }
+        }
+      }
     }
   },
   "allOf": [

@@ -164,12 +164,17 @@ def upstream_change_errors(change: Change, tip: str) -> list[str]:
     return errs
 
 
-def sync(change: Change) -> list[str]:
-    """把变更分支的最新内容合并进各角色的工作区，让它们看到经变更请求修改后的上游文档。"""
+def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
+    """把变更分支的最新内容合并进各角色的工作区，让它们看到经变更请求修改后的上游文档。
+
+    roles 指定只同步哪些角色。测试不过退回 dev 时只同步 dev：它要看到测试才能修，
+    而 test、e2e 的工作区里不能出现实现代码。"""
     root = change.project.root
     branch = change.status["branch"]
     notes = []
     for role in roles_with_tasks(change):
+        if roles is not None and role not in roles:
+            continue
         wt = wt_path(change, role)
         if not wt.exists():
             continue
@@ -189,8 +194,8 @@ def sync(change: Change) -> list[str]:
 
 # ---------- 合并 ----------
 
-def merge(change: Change) -> list[str]:
-    """把各角色的分支合并进变更分支。合并前逐个分支核对提交。"""
+def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
+    """合并前逐个分支核对。返回（要合并的角色和分支，每个角色的问题）。问题按角色分开，便于退回给对应的角色。"""
     status = require_develop(change)
     root = change.project.root
     current = git(root, "branch", "--show-current")
@@ -201,22 +206,30 @@ def merge(change: Change) -> list[str]:
         raise AipmError(f"还有未完成的任务：{', '.join(pending)}。")
 
     branches = []
-    problems: list[str] = []
+    problems: dict[str, list[str]] = {}
     for role in roles_with_tasks(change):
         branch = wt_branch(change.id, role)
+        found = problems.setdefault(role, [])
         if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
-            problems.append(f"{role} 的分支 {branch} 不存在。先运行 aipm develop start")
+            found.append(f"{role} 的分支 {branch} 不存在。先运行 aipm develop start")
             continue
         wt = wt_path(change, role)
         dirty = _git_ok(wt, "status", "--porcelain").stdout.splitlines() if wt.exists() else []
         if dirty:  # 列出是哪些文件：常见的是没被 .gitignore 忽略的缓存目录
             listed = "、".join(line[3:] for line in dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
-            problems.append(f"{role} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
-        problems += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
-        problems += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
+            found.append(f"{role} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
+        found += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
+        found += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
         branches.append((role, branch))
+    return branches, {role: found for role, found in problems.items() if found}
+
+
+def merge(change: Change) -> list[str]:
+    """把各角色的分支合并进变更分支。合并前逐个分支核对提交。"""
+    branches, problems = precheck(change)
+    root = change.project.root
     if problems:
-        raise AipmError("合并前检查未通过，未做任何合并：\n  " + "\n  ".join(problems))
+        raise AipmError("合并前检查未通过，未做任何合并：\n  " + "\n  ".join(p for found in problems.values() for p in found))
 
     notes = []
     for role, branch in branches:

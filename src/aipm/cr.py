@@ -234,6 +234,10 @@ def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], rea
         test_id = cr["disputed_test"]
         test = status["tests"].setdefault(test_id, {"status": "disputed", "fix_attempts": 0, "disputes": 1})
         cr["arbitration"] = {"verdict": verdict, "cited_clauses": cited, "reasoning": reasoning}
+        # 提出方如果是因为测试不过被引擎退回返工的，结论会影响它的返工
+        role_of = {t["id"]: t["role"] for t in (change.trace or {}).get("tasks") or []}
+        rework = status.get("rework") or {}
+        sent_back = {role_of.get(t) for t in cr["blocking_tasks"] if rework.get(role_of.get(t), {}).get("kind") == "tests"}
 
         if verdict == "code_wrong":
             cr["status"], cr["resolution"] = "rejected", _resolution("rejected", by, "仲裁结论：代码错")
@@ -243,6 +247,9 @@ def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], rea
                 notes.append(f"测试没有问题。{test_id} 的修复次数已重置一次，退回 dev 修改实现")
             else:
                 notes.append(f"测试没有问题。{test_id} 的修复次数不再重置")
+            for role in sent_back:  # 返工次数同样只重置一次
+                if not rework[role].get("reset_used"):
+                    rework[role].update(attempts=0, reset_used=True)
             _release(status, cr)
         elif verdict == "test_wrong":
             owner = next(t["task"] for t in change.trace["tests"] if t["id"] == test_id)
@@ -252,6 +259,14 @@ def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], rea
             test.update(status="pending", fix_attempts=0)
             if status["tasks"].get(owner, {}).get("status") != "blocked":
                 status["tasks"].setdefault(owner, {"blocked_by": None})["status"] = "pending"
+            # 测试错了：提出方不用再改，它被退回的任务在落实后恢复为完成，返工记录作废
+            for t in cr["blocking_tasks"]:
+                if role_of.get(t) in sent_back:
+                    cr.setdefault("previous_task_status", {})[t] = "done"
+            for role in sent_back:
+                rework.pop(role)
+            if "rework" in status and not rework:
+                del status["rework"]
             notes.append(f"测试有问题。{owner} 重新打开，由写这个测试的角色修改；改完后运行 aipm cr apply {cr_id}")
         elif verdict == "spec_ambiguous":
             if retarget not in ("tech-plan", "contract", "spec"):

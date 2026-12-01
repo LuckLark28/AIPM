@@ -141,6 +141,7 @@ agents:
 # 以下数值都是起步值，按实际数据调整
 thresholds:
   test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
+  max_rework_rounds: 3           # 合并前核对不过或合并后测试不过时，同一个角色最多被退回返工几次；用完后变更暂停，交给人
   max_review_rounds: 3           # 技术方案审查这么多轮后仍有未解决的阻断意见，就暂停并交给人裁决
   max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
   l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断

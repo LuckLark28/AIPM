@@ -275,7 +275,8 @@ class Scenario:
             who = job["role"] or "引擎"
             if job["kind"] == "engine":
                 self.engine_notes.append(failures(result["note"]))
-                self.note(f"{who}：{job['reason']} → {'完成' if result['ok'] else '未完成'}。{failures(result['note'])[:300]}")
+                outcome = "完成" if result["ok"] else ("已退回返工" if result.get("handed_off") else "未完成")
+                self.note(f"{who}：{job['reason']} → {outcome}。{failures(result['note'])[:300]}")
             elif result.get("skipped"):
                 self.note(f"{who}：跳过，{result['skipped']}")
             else:
@@ -416,6 +417,7 @@ class Scenario:
                 self.repair(cid, f, st)
             else:
                 f.caught = f.healed = True
+                f.evidence = " ".join((self.engine_notes[0] if self.engine_notes else "").split())[:220]
                 self.note(f"[结局] {f.title}：引擎自己恢复了")
         elif st["state"] == "blocked":
             said = self.engine_said(cid, st)
@@ -697,10 +699,12 @@ def fake_agent() -> int:
             raise SystemExit(r.returncode)
         return r
 
-    def commit(message: str, *paths: str) -> None:
+    def commit(message: str, *paths: str) -> bool:
         run("git", "add", "--", *paths)
-        if run("git", "diff", "--cached", "--quiet", check=False).returncode != 0:
-            run("git", "commit", "-q", "-m", message)
+        if run("git", "diff", "--cached", "--quiet", check=False).returncode == 0:
+            return False
+        run("git", "commit", "-q", "-m", message)
+        return True
 
     if role == "triager":
         spec = next(c for c in data.CHANGES if c.get("source") == "signal")
@@ -726,7 +730,14 @@ def fake_agent() -> int:
         trace.update(sections)
         (folder / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
-    if role == "planner":
+    prompt = os.environ.get("AIPM_PROMPT", "")
+    if role == "arbiter":
+        # 材料目录里只有规格和被争议的测试。测试和预先写好的那份不一样，就是测试错了
+        [disputed] = list((cwd / "disputed-test").iterdir())
+        expected = next((body for path, body in fx["tests"].items() if Path(path).name == disputed.name), None)
+        verdict = "code_wrong" if disputed.read_text(encoding="utf-8") == expected else "test_wrong"
+        run("aipm", "cr", "arbitrate", cwd.name, "--verdict", verdict, "--cite", "spec.md#AC-1", "--reasoning", "逐条对照了 spec 的验收标准")
+    elif role == "planner":
         write_body("intent.md", data.intent_body(title=spec["title"], **spec["intent"]))
         update_trace(success_criteria=data.success_criteria(spec["intent"]["criterion"]))
         commit(f"{cid} intent", rel)
@@ -743,7 +754,7 @@ def fake_agent() -> int:
             write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
             update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
             commit(f"{cid} tech-plan", rel)
-        elif "审查状态：已完成" in text and "G1 " not in os.environ.get("AIPM_PROMPT", ""):
+        elif "审查状态：已完成" in text and "G1 " not in prompt:
             # 审查过了却没出阶段，又没有它能改的问题：请 reviewer 再走一遍。已批准的文档被改（G1）它处理不了，什么都不做
             plan.write_text(text.replace("审查状态：已完成", "审查状态：待审查"), encoding="utf-8")
             commit(f"{cid} tech-plan：没有需要修改的内容，请复审", rel)
@@ -755,11 +766,26 @@ def fake_agent() -> int:
     elif role in ("dev", "test"):
         task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")
         files = {"src/textkit/__init__.py": fx["impl"]} if role == "dev" else fx["tests"]
+        if "范围之外" in prompt:  # 被退回：照任务说明里的做法，把不合规的提交从历史里拿掉
+            for sha in dict.fromkeys(re.findall(r"提交 ([0-9a-f]{8})", prompt)):
+                run("git", "rebase", "-q", "--onto", f"{sha}~1", sha, check=False)
         run("aipm", "task", "start", task, check=False)
         for path, content in files.items():
             (cwd / path).parent.mkdir(parents=True, exist_ok=True)
             (cwd / path).write_text(content, encoding="utf-8")
-        commit(f"{task} {label}", *files)
+        changed = commit(f"{task} {label}", *files)
+        if role == "dev" and not changed and "测试命令失败" in prompt:
+            # 实现和方案一致，测试却不过：对失败输出里提到的那个测试提出争议，任务挂起等仲裁
+            ts = next((t for t in parts["tests"] if t["path"] in prompt), None)
+            if ts and run("aipm", "cr", "new", "--target", "test", "--test", ts["id"], "--task", task,
+                          "--claim", "实现与方案一致，这个测试的断言不符合规格", "--evidence", f"spec.md::{fx['criteria'][0][3]}",
+                          "--proposed", "按规格改正断言", check=False).returncode == 0:
+                return 0
+        if role == "test":  # 仲裁认定测试有错、已经改好的，确认落实
+            listed = json.loads(run("aipm", "cr", "list", "--json").stdout)["change_requests"]
+            for c in listed:
+                if c["level"] == "dispute" and c["status"] == "accepted":
+                    run("aipm", "cr", "apply", c["id"], check=False)
         run("aipm", "task", "done", task, check=False)
     elif role == "releaser":
         plan = {"change_id": cid, "summary": f"发布《{spec['title']}》",
