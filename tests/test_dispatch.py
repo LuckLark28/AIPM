@@ -273,6 +273,29 @@ def test_engine_merge_failure_is_reported_not_hidden(started, monkeypatch):
     assert started.status()["stage"] == "develop"
 
 
+def test_failure_nobody_can_fix_goes_to_a_human_at_once_with_the_reason(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    assert started.run("develop", "merge")[0] == 0
+    commit_file(started.root, "src/billing/invoice.txt", "顺手改一下")  # 直接提交在变更分支上：不属于任何角色
+    code, out = started.run("dispatch", "--rounds", "5")
+    assert code == 0 and "引擎：已暂停，交给人" in out and out.count("第 ") == 2  # 第二轮已经没有事可做，不重试
+    s = started.status()
+    assert s["state"] == "blocked" and s["blocked_reason"].startswith("develop 阶段的闸门没有通过，而且不是哪个角色能修的：V4")
+    assert "没有任务 ID" in s["blocked_reason"] and "rework" not in s
+    reminder = yaml.safe_load((started.root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    assert reminder["type"] == "reminder" and "aipm resume" in reminder["summary"]
+
+
+def test_merge_conflict_goes_to_a_human_at_once(started, monkeypatch):
+    started.finish_all_work(monkeypatch)
+    commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 改实现", "dev 的版本\n")
+    commit_file(started.root, "src/onboarding/impl.txt", "T-01 主检出里的改动", "主检出的版本\n")
+    result = merge_round(started)
+    assert result["ok"] is False and result["paused"] is True
+    s = started.status()
+    assert s["state"] == "blocked" and "合并 dev 时冲突" in s["blocked_reason"] and "src/onboarding/impl.txt" in s["blocked_reason"]
+
+
 # ---------- 退回返工 ----------
 
 def done(ws, monkeypatch, role: str, task: str) -> None:

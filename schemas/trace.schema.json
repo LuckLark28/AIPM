@@ -143,6 +143,14 @@
             "type": "string",
             "minLength": 1
           },
+          "replaces": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^CHG-[0-9]{4,}:TS-[0-9]{2,}$"
+            },
+            "description": "这个测试取代了以前的变更登记的哪些测试，写成 CHG-0001:TS-02。被取代的旧测试之后不再要求存在"
+          },
           "baseline": {
             "enum": [
               "fail",

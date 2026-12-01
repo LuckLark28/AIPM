@@ -106,7 +106,7 @@ def test_minor_lane_uses_lite_intent_and_one_combined_approval(minor):
     fill_minor(minor)
     assert not (minor.dir / "spec.md").exists()  # 没有 design 阶段
     checks = minor.check()
-    assert all(c["status"] == "pass" for k, c in checks.items() if k != "V7"), checks  # 这个夹具放弃了 V7
+    assert all(c["status"] == "pass" for k, c in checks.items() if k not in ("V7", "V8")), checks  # 这个夹具放弃了 V7
 
     minor.commit_all("方案")
     assert minor.run("submit")[0] == 0
@@ -288,7 +288,7 @@ def test_hotfix_goes_straight_to_develop_with_a_generated_plan(hotfix, monkeypat
     hotfix.as_role(monkeypatch, None)
     assert hotfix.run("develop", "merge")[0] == 0
     checks = hotfix.check()
-    assert all(c["status"] == "pass" for k, c in checks.items() if k != "V7"), checks  # 这个夹具放弃了 V7
+    assert all(c["status"] == "pass" for k, c in checks.items() if k not in ("V7", "V8")), checks  # 这个夹具放弃了 V7
     assert hotfix.run("submit")[0] == 0 and hotfix.status()["stage"] == "deploy"
 
 

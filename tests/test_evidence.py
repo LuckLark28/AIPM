@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from aipm import evidence
 from aipm.repo import Project
@@ -160,3 +161,67 @@ def test_new_behaviour_needs_a_test_that_fails_before_the_change(ws):
 ])
 def test_case_names_carry_the_test_id(name, matches):
     assert bool(evidence.case_pattern("TS-01").search(name)) is matches
+
+
+# ---------- V8：以前的变更交付的测试 ----------
+
+OLD_FILE = "tests/unit/onboarding/old.test.ts"  # 以前的变更 CHG-0000 登记的测试所在的文件，在这次变更的任务范围里
+OLD = "test_ts01_old_behaviour -\n"
+
+
+def earlier_change(ws, state: str = "done") -> None:
+    """一个已经交付的变更：登记过 TS-01，离开 develop 时核对通过。"""
+    d = ws.root / "changes" / "CHG-0000"
+    d.mkdir()
+    (d / "status.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0000", "stage": "deploy", "state": state,
+                                                   "tests": {"TS-01": {"status": "passing"}}}), encoding="utf-8")
+    (d / "trace.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0000", "tests": [
+        {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": OLD_FILE}]}), encoding="utf-8")
+
+
+def v8(ws) -> tuple[str, str]:
+    status, messages = evidence.check_delivered(Project(ws.root).change(CHG))
+    return status, "\n".join(messages)
+
+
+def test_hollowed_earlier_test_is_sent_back_to_the_role_that_owns_the_file(checked, monkeypatch):
+    earlier_change(checked)
+    commit_file(checked.wt("test"), OLD_FILE, "T-02 顺手整理旧测试", "test_placeholder -\n")  # 旧测试被掏空
+    finish(checked, monkeypatch, REAL)
+    result = merge_round(checked)
+    assert result["ok"] is False and result["handed_off"] is True and "已退回 test 返工" in result["note"]
+    assert "V8" in result["note"] and "CHG-0000 的 TS-01 的用例不见了" in result["note"]
+    s = checked.status()
+    assert (s["state"], s["rework"]["test"]["kind"], s["tasks"]["T-01"]["status"]) == ("in_progress", "evidence", "done")
+    [job] = dispatch(checked, "--dry-run")[0]["jobs"]
+    assert job["role"] == "test" and any(d.startswith(OLD_FILE) and "旧测试不能丢" in d for d in job["details"])
+
+    commit_file(checked.wt("test"), OLD_FILE, "T-02 把旧测试放回去", OLD)
+    done(checked, monkeypatch, "test", "T-02")
+    assert merge_round(checked)["ok"] is True
+    assert "已逐个核对" in v8(checked)[1]
+
+
+def test_earlier_tests_may_change_or_be_replaced_but_not_vanish(checked, monkeypatch):
+    earlier_change(checked)
+    finish(checked, monkeypatch, REAL)
+    assert checked.run("develop", "merge")[0] == 0
+    status, said = v8(checked)
+    assert status == "fail" and said.startswith(OLD_FILE) and "文件不存在了" in said  # 整个文件没了
+
+    # 这次变更没动过的旧测试文件不用重跑：丢不了
+    (checked.root / OLD_FILE).write_text("test_placeholder -\n", encoding="utf-8")
+    assert v8(checked)[0] == "pass" and "动过其中 0 个" in v8(checked)[1]
+
+    # 新测试声明取代了旧测试：之后不再要求旧的存在
+    (checked.root / OLD_FILE).unlink()
+    tests = [{**TRACE_REST["tests"][0], "replaces": ["CHG-0000:TS-01"]}]
+    checked.write_trace(**{**TRACE_REST, "tests": tests})
+    assert v8(checked)[0] == "pass" and checked.check()["G0"]["status"] == "pass"
+
+
+def test_cancelled_changes_and_unverified_tests_are_not_protected(checked, monkeypatch):
+    earlier_change(checked, state="cancelled")
+    finish(checked, monkeypatch, REAL)
+    assert checked.run("develop", "merge")[0] == 0
+    assert v8(checked) == ("pass", "以前的变更没有登记过测试")

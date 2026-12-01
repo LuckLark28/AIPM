@@ -1134,7 +1134,10 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
             return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
         return {"key": job.key, **_merge_and_submit(change)}
     except AipmError as e:
-        return {"key": job.key, "ok": False, "note": str(e)}
+        if job.action != "merge_submit" or project.change(job.change_id).status["state"] != "in_progress":
+            return {"key": job.key, "ok": False, "note": str(e)}
+        # 合并不了（冲突、检出的分支不对）不是重试能解决的，也没有哪个角色能修
+        return {"key": job.key, **_hand_to_human(change, "引擎合并各角色的产出时出错，重试解决不了", {"合并": [str(e)]}, {}, str(e))}
 
 
 def _send_back(change: Change, role: str, kind: str, reasons: list[str]) -> tuple[bool, str]:
@@ -1180,17 +1183,53 @@ def _merge_and_submit(change: Change) -> dict:
     if code == 0:
         return {"ok": True, "note": "；".join(notes) + "。" + text}
     failed = {c["id"]: c["messages"] for c in data["checks"] if c["status"] == "fail"}
+    titles = {c["id"]: c["title"] for c in data["checks"]}
+    # 每种失败都要有归属：V2 归 dev，V7 归写那个测试的角色，V8 归任务范围包含那个旧测试文件的角色。
+    # 其余的没有哪个角色能修，重试也不会变：带着原文直接交给人，不空转到“没有进展”
+    v7 = _test_owners(change, failed.get("V7") or [])
+    v8, orphans = _path_owners(change, failed.get("V8") or [])
+    nobody = {k: v for k, v in failed.items() if k not in ("V2", "V7", "V8")}
+    if "V2" in failed and "dev" not in develop.roles_with_tasks(change):
+        nobody["V2"] = failed["V2"]
+    lost = [m for m in failed.get("V7") or [] if not any(m in found for found in v7.values())]
+    if lost:
+        nobody["V7"] = lost
+    if orphans:
+        nobody["V8"] = orphans
+    if nobody:
+        return _hand_to_human(change, "develop 阶段的闸门没有通过，而且不是哪个角色能修的", nobody, titles, "；".join(notes) + "。" + text)
     sent = []
-    if set(failed) <= {"V2", "V7"}:
-        if "V2" in failed and "dev" in develop.roles_with_tasks(change):
-            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
-            sent.append(_send_back(change, "dev", "tests", failed["V2"]))
-        for role, found in _test_owners(change, failed.get("V7") or []).items():
-            sent.append(_send_back(change, role, "evidence", found))
-    if sent:
-        return {"ok": False, "handed_off": all(ok for ok, _ in sent),
-                "note": "；".join(notes) + "。" + text + "\n" + "；".join(note for _, note in sent)}
-    return {"ok": False, "note": "；".join(notes) + "。" + text}
+    if "V2" in failed:
+        notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
+        sent.append(_send_back(change, "dev", "tests", failed["V2"]))
+    for role in sorted(set(v7) | set(v8)):
+        sent.append(_send_back(change, role, "evidence", v7.get(role, []) + v8.get(role, [])))
+    return {"ok": False, "handed_off": all(ok for ok, _ in sent),
+            "note": "；".join(notes) + "。" + text + "\n" + "；".join(note for _, note in sent)}
+
+
+def _hand_to_human(change: Change, what: str, failed: dict[str, list[str]], titles: dict[str, str], note: str) -> dict:
+    """没有归属的失败：暂停变更，暂停原因里写明是哪一项、原话是什么。"""
+    listed = "；".join(f"{k} {titles.get(k, '')}（{'；'.join(' '.join(m.split()) for m in v)[:300]}）" for k, v in failed.items())
+    why = f"{what}：{listed}"[:900]
+    signal = agents.pause(change.project, change.id, why,
+                          "看 aipm check 的完整结果。处理后用 aipm resume 继续，或 aipm regress 退回上游、aipm cancel 取消")
+    return {"ok": False, "handed_off": True, "paused": True, "note": f"{note}\n已暂停，交给人处理（信号 {signal}）：{why}"}
+
+
+def _path_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """V8 的每条说明以测试文件的路径开头：任务范围包含这个文件的角色负责。没有这样的角色时归不到任何人。"""
+    out: dict[str, list[str]] = {}
+    orphans = []
+    for message in messages:
+        path = message.split("：", 1)[0]
+        roles = sorted({t["role"] for t in (change.trace or {}).get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})
+        writers = [r for r in roles if r in ("test", "e2e")] or roles
+        if not writers:
+            orphans.append(message)
+        for role in writers:
+            out.setdefault(role, []).append(message)
+    return out, orphans
 
 
 def _test_owners(change: Change, messages: list[str]) -> dict[str, list[str]]:
@@ -1316,7 +1355,8 @@ def cmd_dispatch(args) -> int:
             result = _engine_action(project, job)
             entry["results"].append(result)
             moved = result["ok"] or result.get("handed_off", False)  # 退回返工也算有进展：事情交到了角色手里
-            lines.append(f"  引擎：{'完成' if result['ok'] else '已退回返工' if moved else '未完成'}。{result['note']}")
+            outcome = "完成" if result["ok"] else "已暂停，交给人" if result.get("paused") else "已退回返工" if moved else "未完成"
+            lines.append(f"  引擎：{outcome}。{result['note']}")
             count, hit = agents.record(project, job, {"ok": moved, "progressed": moved, "exit": 0 if result["ok"] else 1,
                                                     "timed_out": False, "log": "", "started_at": now()})
             if hit:

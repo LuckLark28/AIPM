@@ -489,6 +489,13 @@ def v7_test_evidence(c: Context) -> Result:
     return Result("V7", "登记的测试都有通过的用例，且验证到了这次改动", status, messages)
 
 
+def v8_delivered_tests(c: Context) -> Result:
+    from . import evidence  # 避免循环导入
+
+    status, messages = evidence.check_delivered(c.change)
+    return Result("V8", "以前的变更交付的测试都还在", status, messages)
+
+
 # ---------- deploy ----------
 
 def r1_regression(c: Context) -> Result:
@@ -551,7 +558,7 @@ STAGE_CHECKS = {
     "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan,
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
-                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence],
+                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests],
     "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 

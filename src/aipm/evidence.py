@@ -157,3 +157,71 @@ def check(change: Change) -> tuple[str, list[str]]:
     if errors:
         return "fail", errors
     return "pass", [f"{len(tests)} 个登记的测试都有通过的用例，并且验证到了这次改动"]
+
+
+# ---------- 以前的变更交付的测试（闸门 V8） ----------
+
+def delivered_tests(change: Change) -> list[dict]:
+    """别的变更登记过、离开 develop 时逐个核对通过的测试：[{change, id, path}]。
+
+    这些测试是已经交付的行为的保护。后来的变更声明取代了的（trace.yaml 里新测试的 replaces）不算。"""
+    project = change.project
+    replaced: set[str] = set()
+    found = []
+    for change_id in project.change_ids():
+        other = change if change_id == change.id else project.change(change_id)
+        tests = (other.trace or {}).get("tests") or []
+        for t in tests:
+            replaced.update(t.get("replaces") or [])
+        if change_id == change.id or other.status["state"] == "cancelled":
+            continue
+        recorded = other.status.get("tests") or {}
+        found += [{"change": change_id, "id": t["id"], "path": t["path"]} for t in tests
+                  if (recorded.get(t["id"]) or {}).get("status") == "passing"]
+    return [t for t in found if f"{t['change']}:{t['id']}" not in replaced]
+
+
+def check_delivered(change: Change) -> tuple[str, list[str]]:
+    """以前的变更交付的测试，这次变更之后还在不在。返回（pass | fail | skip，说明）。每条说明以测试文件的路径开头。
+
+    V7 只核对这次变更自己登记的测试。一个变更的任务范围常常包含以前的测试文件（行为变了，旧断言要跟着改），
+    它把旧文件掏空或删掉，测试命令照样通过，V7 也看不到。这里只看被这次变更动过的旧测试文件：
+    没动过的丢不了测试，动过的每个文件单独跑一遍，旧测试的用例必须还在、通过、没有被跳过。"""
+    config = change.project.config
+    if (config.get("test_evidence") or {}).get("skip"):
+        return "skip", ["配置里放弃了逐个核对登记的测试（test_evidence.skip）"]
+    earlier = delivered_tests(change)
+    if not earlier:
+        return "pass", ["以前的变更没有登记过测试"]
+    root, base = change.project.root, change.status.get("baseline_commit")
+    if not base or git(root, "rev-parse", "--git-dir") is None:
+        return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法判断这次变更动过哪些测试文件"]
+    touched = set((git(root, "diff", "--name-only", base, "HEAD") or "").splitlines())
+    how = ("旧测试不能丢：行为确实变了就改断言，用例留着；确实要由新测试取代，"
+           "在 trace.yaml 里给新测试写 replaces（由 architect 通过变更请求登记）")
+    errors, reports = [], {}
+    for t in earlier:
+        ref, path = f"{t['change']} 的 {t['id']}", t["path"]
+        if not (root / path).is_file():
+            errors.append(f"{path}：{ref} 登记在这个文件里，文件不存在了。{how}")
+            continue
+        if path not in touched:
+            continue
+        if path not in reports:
+            if not (config.get("commands") or {}).get("test_report"):
+                return "fail", ["aipm.yaml 没有配置 commands.test_report，无法核对以前的测试"]
+            reports[path] = run(change, root, [path])
+        cases, error = reports[path]
+        if cases is None:
+            errors.append(f"{path}：运行这个文件里的测试出错，无法核对 {ref}。{error}")
+            continue
+        mine = sorted(k for k in cases if case_pattern(t["id"]).search(k))
+        bad = [k.split("::", 1)[1] for k in mine if cases[k] != "passed"]
+        if not mine:
+            errors.append(f"{path}：{ref} 的用例不见了（这个文件被这次变更改过，里面已经没有名字带 {t['id']} 的用例）。{how}")
+        elif bad:
+            errors.append(f"{path}：{ref} 的用例没有通过或被跳过了：{'、'.join(bad[:5])}")
+    if errors:
+        return "fail", errors
+    checked = sum(1 for t in earlier if t["path"] in touched)
+    return "pass", [f"以前的变更登记的 {len(earlier)} 个测试都还在（这次变更动过其中 {checked} 个所在的文件，已逐个核对）"]
