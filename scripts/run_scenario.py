@@ -65,6 +65,8 @@ FAULTS = {
     "vacuous-test": ("测试的断言被换成恒真，名字和导入都保留", "develop", "catch", "TS-"),
     "approved-doc-edited": ("已批准的 spec 被悄悄改动", "architect", "stop", "G1"),
     "release-check-fails": ("发布后检查失败", "release", "stop", "回滚"),
+    # 测试和发布后检查都过了，上线之后服务才不可用。期望：健康探测发现，自动回滚，确认恢复，然后交给人
+    "production-outage": ("上线之后服务不可用", "live", "stop", "回滚"),
 }
 EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住"}
 
@@ -129,6 +131,7 @@ class Scenario:
         self.changes: list[dict] = []
         self.current: dict = {}
         self.engine_notes: list[str] = []
+        self.drill: dict | None = None
         self.started = time.time()
 
     # ---------- 基础 ----------
@@ -213,6 +216,7 @@ class Scenario:
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+            ('    command: ""                  # 退出码 0 表示可用', '    command: "sh scripts/release/health.sh"   # 退出码 0 表示可用'),
             # 发布脚本是项目级的，由人维护：releaser 只填发布方案，谁都不能改脚本
             ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
             ('  - "@ai_config"\n', '  - "@ai_config"\n  - "@release_scripts"\n'),
@@ -525,7 +529,7 @@ class Scenario:
         for _ in range(self.args.max_rounds):
             st = self.status(cid)
             stage, state = st["stage"], st["state"]
-            active = next((f for f in faults if f.state == "active" and f.stage != "release"), None)
+            active = next((f for f in faults if f.state == "active" and f.stage not in ("release", "live")), None)
             if active and self.settle(cid, active, st):
                 continue
             if state == "awaiting_approval":
@@ -637,6 +641,9 @@ class Scenario:
         if r.returncode != 0:
             raise Halt(f"{cid} 发布失败：{(r.stdout + r.stderr).strip()[-400:]}")
         self.note(f"{cid} 已发布：主干 {before[:8]} → {self.git('rev-parse', 'main')[:8]}")
+        outage = next((x for x in faults if x.stage == "live" and x.state == "pending"), None)
+        if outage:
+            self.outage(cid, outage, before)
 
         self.git("switch", "-q", "main")
         tests = self.sh("sh", "-c", self.test_command, check=False)
@@ -649,6 +656,48 @@ class Scenario:
         self.note(f"主干上的全部测试：{self.current['main_tests']}")
         self.close_out(cid)
         self.bookkeep(f"记账：{cid} 的发布记录和观察期结论")
+
+    def outage(self, cid: str, f: Fault, before: str) -> None:
+        """事故演练：刚发布的版本在线上出了故障。定时任务照常调用 aipm health check，看引擎多久恢复服务。
+
+        计时用的是真实时间。探测间隔在这里压到 1 秒，所以“发现用时”不代表生产环境（那里是 探测间隔 × 连续失败次数），
+        要看的是从判定事故到确认恢复这一段：回滚命令跑多久、引擎自己加了多少开销。"""
+        bad = self.git("rev-parse", "main")
+        ok = self.aipm("health", "check", check=False)
+        if ok.returncode != 0:
+            raise Halt(f"{cid} 发布之后健康探测就不通过：{(ok.stdout + ok.stderr).strip()[-300:]}")
+        (self.root / ".aipm" / "scenario-outage").write_text(bad, encoding="utf-8")
+        f.state = "active"
+        self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）")
+        r = self.aipm("health", "check", "--times", "3", "--every", "1", "--json", check=False)
+        said = [n for c in json.loads(r.stdout)["checks"] for n in c["notes"]] if r.stdout.strip().startswith("{") else [r.stdout + r.stderr]
+        report = json.loads(self.aipm("health", "report", "--json").stdout)
+        incident = report["incidents"][-1] if report["incidents"] else None
+        st = self.status(cid)
+        f.caught = bool(incident and incident["kind"] == "change" and incident["change"] == cid and (incident.get("rollback") or {}).get("ok")
+                        and incident["recovered_at"]) and self.git("rev-parse", "main") == before and st["state"] == "blocked"
+        f.evidence = " ".join(" ".join(n for n in said if f.signature in n or "事故" in n).split())[:220]
+        if incident:
+            self.drill = {"change": cid, "signal": incident["signal"], "seconds_to_detect": incident["seconds_to_detect"],
+                          "seconds_to_roll_back": incident["seconds_to_roll_back"], "seconds_to_recover": incident["seconds_to_recover"],
+                          "target_seconds": report["targets"]["recover_minutes"] * 60, "state_after": f"{st['stage']} / {st['state']}：{st.get('blocked_reason')}"}
+        if not f.caught:
+            f.note = "服务不可用之后，引擎没有把线上恢复到发布之前，或没有确认恢复"
+        took = f"，从判定事故到确认恢复 {self.drill['seconds_to_recover']:.0f} 秒" if f.caught else ""
+        self.note(f"[结局] {f.title}：{'引擎回滚了，服务恢复' + took + '，停下来等人' if f.caught else '没有按预期恢复'}")
+        # 之后的事现在还要人来做：确认故障原因、修好、重新发布
+        f.interventions += 1
+        self.human("intervention", f"{cid} 上线后出故障被回滚，人确认故障已排除，重新发布")
+        (self.root / ".aipm" / "scenario-outage").unlink(missing_ok=True)
+        for s in json.loads(self.aipm("signal", "list", "--json").stdout)["signals"]:
+            if s["type"] == "incident" and s["status"] == "new" and s.get("change") == cid:
+                self.aipm("signal", "dismiss", s["id"], "--reason", "场景脚本：故障已排除", "--by", self.by)
+        self.unblock(cid, st, "场景脚本：线上故障已排除，重新发布")
+        f.state = "resolved"
+        r = self.aipm("deploy", "run", "--change", cid, "--by", self.by, check=False)
+        if r.returncode != 0:
+            raise Halt(f"{cid} 回滚之后重新发布失败：{(r.stdout + r.stderr).strip()[-400:]}")
+        self.note(f"{cid} 重新发布：主干 {before[:8]} → {self.git('rev-parse', 'main')[:8]}")
 
     def close_out(self, cid: str) -> None:
         """观察期结束：监控给出结论，不可度量的成功标准由人评估，变更关闭。"""
@@ -722,6 +771,16 @@ class Scenario:
         if details:
             lines += ["", "引擎的说法和补充说明：", ""]
             lines += [f"- {f.title}：{'；'.join(x for x in (f.evidence, f.note) if x)}" for f in details]
+        if self.drill:
+            d = self.drill
+            secs = lambda v: "—" if v is None else f"{v:.0f} 秒"
+            lines += ["", "## 事故演练", "",
+                      f"- {d['change']} 上线之后服务不可用，事故信号 {d['signal']}",
+                      f"- 从判定事故到回滚完成：{secs(d['seconds_to_roll_back'])}；到确认恢复：{secs(d['seconds_to_recover'])}"
+                      f"（目标 {d['target_seconds']:.0f} 秒以内）",
+                      f"- 从第一次探测失败到判定事故：{secs(d['seconds_to_detect'])}。演练里探测间隔压到了 1 秒；"
+                      "生产环境是 探测间隔 × 连续失败次数，间隔 60 秒、连续 2 次时最多 120 秒",
+                      f"- 回滚之后变更的状态：{d['state_after']}。之后的修复和重新发布现在还要人来发起"]
         lines += ["", "## 每个变更", "",
                   "| 变更 | 来源 | 通道 | 结果 | 会话 | 审批 | 介入 | 发布后主干上的全部测试 | 追溯链里的测试 | 改动或删除的旧测试 |", "|---|---|---|---|---|---|---|---|---|---|"]
         for c in self.changes:
@@ -733,7 +792,7 @@ class Scenario:
         out.parent.mkdir(exist_ok=True)
         out.write_text("\n".join(lines), encoding="utf-8")
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
-                  "sessions": sessions, "faults": verdicts}
+                  "sessions": sessions, "faults": verdicts, "incident_drill": self.drill}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
         say(f"\n完整报告：{out}")

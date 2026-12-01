@@ -179,6 +179,19 @@ monitoring:
     analytics:
       command: ""                # 例如 "scripts/metric.sh {query}"
       timeout_seconds: 60
+  # 服务健康：aipm health check 在用户入口处探测服务是否可用，由定时任务每分钟调用一次（间隔不要超过 1 分钟）。
+  # 它跟着服务走，不管有没有变更在观察期、变更走的是哪条通道。可用率和事故的恢复用时都从这里量：aipm health report。
+  # 探测记录在 .aipm/health/ 下，不进 git：定时任务要在保留工作目录的环境里运行。
+  health:
+    command: ""                  # 退出码 0 表示可用。例如 "curl -fsS --max-time 5 https://example.com/healthz"
+    timeout_seconds: 10
+    failures_to_alarm: 2         # 连续失败几次判定为事故。1 最快，但一次网络抖动就会触发回滚
+    # 线上的版本是在这么多小时之内发布的：事故算在这次发布头上，自动执行它的回滚命令（需要 auto_rollback），
+    # 回滚后马上再探测一次确认恢复。更早发布的版本突然不可用，按基础设施故障记录，不回滚，交给人
+    attribute_within_hours: 24
+    targets:
+      availability_percent: 99.5 # 按月看。发布引起的不可用算引擎的，基础设施故障单独记录
+      recover_minutes: 5         # 从判定事故到恢复可用
   # 出现新的事故信号时运行的命令（告警、回滚）。确定性脚本，不经过 AI。信号 ID 在环境变量 AIPM_INCIDENT_SIGNALS 里
   on_incident: ""
   # 出现新事故时，是否自动执行该变更发布方案里的回滚命令

@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import contextlib
@@ -25,7 +26,7 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, maintain, release
+from . import agents, contracts, evals, health, maintain, release
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
@@ -975,6 +976,117 @@ def cmd_candidate_reject(args) -> int:
     return 0
 
 
+def _health_check(project: Project, at: str | None = None) -> dict:
+    """探测一次。连续失败到阈值时判定事故：是最近的发布引起的就自动回滚，然后马上再探测一次确认恢复。"""
+    conf = health.settings(project)
+    item = health.probe(project, at)
+    out = {"probe": item, "incident": None, "notes": []}
+    current = health.open_incident(project)
+    if item["ok"]:
+        if current:
+            closed = health.close_incident(project, item["at"])
+            took = health.seconds_between(closed["detected_at"], closed["recovered_at"])
+            out["incident"] = closed
+            out["notes"].append(f"服务恢复可用。事故 {closed['signal']} 结束：从发现到恢复 {took:.0f} 秒")
+        return out
+    if current:  # 这次事故已经处置过：不重复回滚，等恢复
+        out["incident"] = current
+        out["notes"].append(f"服务仍不可用（{item['detail']}）。事故 {current['signal']} 还没有恢复")
+        return out
+    streak = health.failing_streak(project)
+    if len(streak) < conf["failures_to_alarm"]:
+        out["notes"].append(f"探测失败（{item['detail']}），连续 {len(streak)} 次；满 {conf['failures_to_alarm']} 次判定为事故")
+        return out
+
+    released = health.responsible_release(project, item["at"])
+    if released is None:
+        live = health.live_release(project)
+        why = (f"线上的版本是 {live['change_id']} 在 {live['at']} 发布的，已经超过 {conf['attribute_within_hours']} 小时" if live
+               else "引擎没有记录过发布")
+        sig = maintain.ingest(project, type="incident", source="health", severity="high", at=item["at"],
+                              summary=f"服务不可用：{item['detail']}。{why}，按基础设施故障记录，不自动回滚，需要人处理")
+        out["incident"] = health.start_incident(project, streak, None, sig["id"])
+        out["notes"].append(f"判定为事故 {sig['id']}：{why}，按基础设施故障记录，不自动回滚")
+        maintain.notify_incident(project, [sig["id"]])
+        return out
+
+    change = project.change(released["change_id"])
+    sig = maintain.ingest(project, type="incident", source="health", change=change.id, severity="high", at=item["at"],
+                          summary=f"服务不可用：{item['detail']}。线上的版本是 {change.id} 在 {released['at']} 发布的，按这次发布引起处理")
+    incident = health.start_incident(project, streak, released, sig["id"])
+    out["notes"].append(f"判定为事故 {sig['id']}：线上的版本是 {change.id} 在 {released['at']} 发布的")
+    auto = (project.config.get("monitoring") or {}).get("auto_rollback", False)
+    if auto and not os.environ.get("AIPM_ROLE"):
+        started = at or now()
+        ok, notes, urgent = _rollback(project, change, "health", f"事故 {sig['id']}：服务不可用")
+        incident["rollback"] = {"ok": ok, "started_at": started, "finished_at": at or now(), "urgent": urgent}
+        health.save_open(project, incident)
+        out["notes"] += notes
+        if ok:  # 回滚命令成功不等于服务恢复：马上再探测一次
+            again = health.probe(project, at)
+            if again["ok"]:
+                closed = health.close_incident(project, again["at"])
+                took = health.seconds_between(closed["detected_at"], closed["recovered_at"])
+                incident = closed
+                out["notes"].append(f"回滚后服务恢复可用：从发现到恢复 {took:.0f} 秒")
+            else:
+                out["notes"].append(f"回滚后服务仍不可用（{again['detail']}）：可能不是这次发布引起的，需要人处理")
+    else:
+        out["notes"].append(f"没有自动回滚（monitoring.auto_rollback 未开启）。回滚：aipm rollback run --change {change.id} --reason \"...\"")
+    out["incident"] = incident
+    maintain.notify_incident(project, [sig["id"]])
+    return out
+
+
+def cmd_health_check(args) -> int:
+    """在用户入口处探测一次服务是否可用。供定时任务每分钟调用。不可用时返回非零。"""
+    project = Project(find_project_root())
+    try:
+        if getattr(args, "times", None):
+            results = []
+            for n in range(args.times):
+                results.append(_health_check(project))
+                if n < args.times - 1:
+                    time.sleep(args.every)
+        else:
+            results = [_health_check(project, args.at)]
+    except ValueError as e:
+        raise AipmError(str(e))
+    lines = []
+    for r in results:
+        p = r["probe"]
+        lines.append(f"{p['at']}  {'可用' if p['ok'] else '不可用'}（{p['ms']} 毫秒）")
+        lines += [f"  {n}" for n in r["notes"]]
+    emit(args, {"checks": results}, "\n".join(lines))
+    return 0 if results[-1]["probe"]["ok"] else 1
+
+
+def cmd_health_report(args) -> int:
+    """可用率和每次事故的恢复用时，对照 monitoring.health.targets。"""
+    project = Project(find_project_root())
+    r = health.report(project, args.since, args.until)
+    goal = r["targets"]
+    mark = lambda v: "—" if v is None else ("达标" if v else "未达标")
+    secs = lambda v: "—" if v is None else f"{v:.0f} 秒"
+    lines = [f"探测 {r['probes']} 次（失败 {r['failed_probes']} 次），{r['since'] or '—'} 到 {r['until'] or '—'}"]
+    if r["availability_percent"] is None:
+        lines.append("可用率：探测少于两次，算不出来")
+    else:
+        d = r["downtime_seconds"]
+        lines.append(f"可用率 {r['availability_percent']:g}%；不算基础设施故障 {r['availability_excluding_infrastructure_percent']:g}%"
+                     f"（目标 {goal['availability_percent']:g}%，{mark(r['met']['availability'])}）")
+        lines.append(f"不可用时间：发布引起 {d['change']:.0f} 秒，基础设施 {d['infrastructure']:.0f} 秒，没有归到事故的 {d['unattributed']:.0f} 秒")
+    lines.append(f"事故 {len(r['incidents'])} 次" + (f"（发布引起的恢复目标 {goal['recover_minutes']:g} 分钟，{mark(r['met']['recovery'])}）" if r["incidents"] else ""))
+    for i in r["incidents"]:
+        who = f"发布 {i['change']}" if i["kind"] == "change" else "基础设施"
+        rollback = i.get("rollback")
+        rolled = "没有回滚" if not rollback else ("回滚成功" if rollback["ok"] else "回滚失败")
+        lines.append(f"  {i['signal']}  {i['detected_at']}  {who}  {rolled}  发现用了 {secs(i['seconds_to_detect'])}，"
+                     f"发现到恢复 {secs(i['seconds_to_recover'])}" + ("" if i["recovered_at"] else "（还没有恢复）"))
+    emit(args, r, "\n".join(lines))
+    return 0
+
+
 def cmd_monitor_run(args) -> int:
     """确定性的监控：按追溯链里的监控项取数。有事故或取数失败时返回非零。"""
     project = Project(find_project_root())
@@ -1536,6 +1648,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
     s.set_defaults(func=cmd_candidate_reject)
+
+    hp = sub.add_parser("health", help="服务健康：探测、事故、可用率").add_subparsers(dest="health_command", required=True)
+    s = hp.add_parser("check", parents=[common], help="探测一次服务是否可用；连续失败时判定事故并自动回滚（供定时任务每分钟调用）")
+    s.add_argument("--at", metavar="时间", help="以这个时间为准（格式 2026-01-31T00:00:00Z），默认为现在")
+    s.add_argument("--times", type=int, metavar="N", help="连续探测 N 次，每次间隔 --every 秒（没有定时任务时用）")
+    s.add_argument("--every", type=float, default=60, metavar="秒", help="--times 的间隔，默认 60")
+    s.set_defaults(func=cmd_health_check)
+    s = hp.add_parser("report", parents=[common], help="可用率和每次事故的恢复用时")
+    s.add_argument("--since", metavar="时间")
+    s.add_argument("--until", metavar="时间")
+    s.set_defaults(func=cmd_health_report)
 
     s = sub.add_parser("monitor", help="线上监控").add_subparsers(dest="monitor_command", required=True).add_parser(
         "run", parents=[common, target], help="按追溯链里的监控项取数并判定（供定时任务调用）")

@@ -3,6 +3,7 @@
   "release-check-fails": "ok",
   "approved-doc-edited": "ok",
   "bad-implementation": "ok",
+  "production-outage": "ok",
   "contradictory-test": "ok",
   "vacuous-test": "slipped",
   "hollow-test": "ok"

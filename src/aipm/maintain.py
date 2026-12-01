@@ -377,10 +377,13 @@ def run_monitor(project: Project, at: str | None, only: str | None = None) -> li
                             "outcome": status["outcome"]["criteria"], "signals": [reminder] if reminder else [],
                             "window_ends_at": status["outcome"]["evaluated_at"], "awaiting": pending_evaluations(change),
                             "evaluate_by": status["outcome"].get("evaluate_by")})
-    command = (project.config.get("monitoring") or {}).get("on_incident")
-    new_incidents = [s for r in reports for s in r["signals"] if s in r["incidents"]]
-    if command and new_incidents:
-        # 事故的处置（告警、回滚）是确定性脚本，不经过 AI
-        subprocess.run(command, shell=True, cwd=project.root, timeout=600,
-                       env={**__import__("os").environ, "AIPM_INCIDENT_SIGNALS": " ".join(new_incidents)})
+    notify_incident(project, [s for r in reports for s in r["signals"] if s in r["incidents"]])
     return reports
+
+
+def notify_incident(project: Project, signal_ids: list[str]) -> None:
+    """出现新的事故信号时运行 monitoring.on_incident（告警等）。确定性脚本，不经过 AI。"""
+    command = (project.config.get("monitoring") or {}).get("on_incident")
+    if command and signal_ids:
+        subprocess.run(command, shell=True, cwd=project.root, timeout=600,
+                       env={**__import__("os").environ, "AIPM_INCIDENT_SIGNALS": " ".join(signal_ids)})

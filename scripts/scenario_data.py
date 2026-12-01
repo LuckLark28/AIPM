@@ -250,6 +250,21 @@ echo "主干 ${deployed} -> ${previous}"
 }
 
 
+# 在“用户入口”检查线上是否可用。对这个示例项目，线上就是主干：导出主干，真的调用一次库。
+HEALTH_SCRIPT = '''#!/bin/sh
+set -eu
+if [ -f .aipm/scenario-outage ] && [ "$(git rev-parse refs/heads/main)" = "$(cat .aipm/scenario-outage)" ]; then
+  # 故障注入点：只供场景脚本模拟“测试都过了、上线后才暴露的故障”。只有线上还是那个提交时才不可用，回滚之后就好了
+  echo "线上不可用（场景脚本注入：提交 $(cut -c1-8 .aipm/scenario-outage) 上线后出故障）" >&2
+  exit 1
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/textkit-health.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+git archive refs/heads/main src | tar -x -C "$tmp"
+PYTHONPATH="$tmp/src" "${PYTHON:-python3}" -c "import textkit; assert textkit.word_count('a b') == 2"
+'''
+
+
 def claude_md(python: str) -> str:
     return textwrap.dedent(f"""\
         # textkit
@@ -270,6 +285,7 @@ def project_files(python: str) -> dict[str, str]:
         ".gitignore": "__pycache__/\n.pytest_cache/\n",
     }
     files.update({f"scripts/release/{name}": body for name, body in RELEASE_SCRIPTS.items()})
+    files["scripts/release/health.sh"] = HEALTH_SCRIPT
     return files
 
 
@@ -357,7 +373,7 @@ CHANGES = [
             impl=module(WORD_COUNT, SLUGIFY_1), tests={"tests/unit/test_slugify.py": TEST_SLUGIFY}),
     },
     {
-        "key": "max-length", "title": "slugify 支持长度上限", "faults": ["approved-doc-edited", "bad-implementation"],
+        "key": "max-length", "title": "slugify 支持长度上限", "faults": ["approved-doc-edited", "bad-implementation", "production-outage"],
         "intent": dict(
             who="用 slugify 生成文章地址的开发者遇到很长的标题时，地址也很长。他们各自用切片截断，常常把一个单词切成两半，或者留下结尾的连字符。",
             value="`slugify` 自己提供长度上限，截断的结果仍然是完整的单词。",
