@@ -141,6 +141,16 @@ def approved_docs_edited(change: Change) -> list[str]:
     return list(found.values())
 
 
+def lane_upgrade(change: Change) -> tuple[str, str] | None:
+    """这个变更命中了升级规则、该换到更重的通道时，返回（要去的通道，原因）。"""
+    from . import lanes  # 避免循环导入
+
+    v = lanes.verify(change)
+    if not v["determinable"] or not v["escalations"]:
+        return None
+    return v["required"], "；".join(e["reason"] for e in v["escalations"])
+
+
 def hand_over_edited_docs(project: Project, change_id: str, found: list[str]) -> str:
     """已批准的文档被改动：暂停变更，把原话交给人。返回信号 ID。"""
     return pause(project, change_id, "G1 没有通过：" + "；".join(found),
@@ -166,6 +176,11 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
 
     def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:
         return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, details or [])
+
+    upgrade = lane_upgrade(change)
+    if upgrade:  # 升级是确定性的，只升不降：引擎自己做，不留给某个角色碰巧想起来
+        return [Job(f"{cid}:engine:lane", "engine", None, cid, root, f"通道要从 {status['lane']} 升到 {upgrade[0]}：{upgrade[1]}",
+                    action="upgrade_lane")], []
 
     todo = lambda: _rejections(status, stage) + _gate_failures(change, stage)  # 审批阶段的任务说明
     if stage == "plan":
@@ -637,7 +652,7 @@ def stats(project: Project, change_id: str | None = None) -> dict:
     by_change, attention = [], []
     for cid, group in sorted(grouped(lambda r: r.get("change") or "项目").items()):
         reviews = [r for r in group if r.get("role") == "reviewer" and r.get("review") is not None and r.get("stage") == "architect"]
-        row = {"change": cid, "lanes": sorted({r["lane"] for r in group if r.get("lane")}),
+        row = {"change": cid, "lanes": list(dict.fromkeys(r["lane"] for r in group if r.get("lane"))),
                "models": sorted({r.get("model") or r.get("model_configured") or "未知" for r in group}), **total(group),
                "review_rounds": len(reviews), "blockers_after_each_review": [r.get("blockers_open", 0) for r in reviews]}
         if cid in project.change_ids():

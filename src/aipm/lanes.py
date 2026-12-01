@@ -157,6 +157,20 @@ def is_lite_intent(change: Change) -> bool:
     return change.lane.get("intent_template") == "intent-lite.md"
 
 
+def unconfirmed_lite_conditions(change: Change) -> list[str]:
+    """简版 intent 的“确认不触及”一节里没有勾上的项。
+
+    这一节是起草的人对“这个变更够得上走简版通道”的逐条确认。有一项没勾，就是它自己说了不满足：
+    不用等到技术方案里真的出现了越界的改动才发现。"""
+    if not is_lite_intent(change):
+        return []
+    text = change.read("intent.md") or ""
+    sections = md.sections(md.split_front_matter(text)[1])
+    if not md.has_content(md.find_section(sections, "问题")):
+        return []  # 还是模板，没人写过：每一项都没勾不代表不满足
+    return md.open_questions(md.find_section(sections, "确认不触及"))
+
+
 def new_acceptance_criteria(change: Change) -> list[str]:
     """既不引用已有验收标准、也不是“行为不变”约束的验收标准，即新增的产品行为。"""
     return [a["id"] for a in (change.trace or {}).get("acceptance_criteria") or []
@@ -221,6 +235,9 @@ def _evaluate_escalation(change: Change, key: str, value) -> str | None:
         hit = [f for f in declared_breaking(change) if "schema" in f]
         hit += actual_breaking(change).get("contracts/schema.sql", []) if "schema" in (value or []) else []
         return f"数据模型有不向后兼容的改动：{'、'.join(hit[:3])}" if hit else None
+    if key == "lite_intent_unconfirmed":
+        hit = unconfirmed_lite_conditions(change)
+        return f"简版需求的“确认不触及”里有没有确认的项：{'；'.join(hit)}" if value and hit else None
     if key == "spec_security_answers_yes":
         text = change.read("spec.md") or ""
         section = md.find_section(md.sections(md.split_front_matter(text)[1]), "安全与合规") or ""

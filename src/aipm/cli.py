@@ -1132,6 +1132,13 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
         if job.action == "start":
             infos = develop.start(change)
             return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
+        if job.action == "upgrade_lane":
+            found = agents.lane_upgrade(change)
+            if found is None:
+                return {"key": job.key, "ok": True, "note": "通道已经符合规则，不用升级"}
+            with change.locked_status() as status:
+                notes = _change_lane(change, status, found[0], "engine", found[1])
+            return {"key": job.key, "ok": True, "note": "；".join(notes) + f"。原因：{found[1]}"}
         return {"key": job.key, **_merge_and_submit(change)}
     except AipmError as e:
         if job.action != "merge_submit" or project.change(job.change_id).status["state"] != "in_progress":

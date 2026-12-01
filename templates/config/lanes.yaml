@@ -73,6 +73,12 @@ escalation_rules:
     min_lane: feature
     reason: 新增了验收标准，属于产品行为变化
 
+  - id: lite-intent-unconfirmed
+    when:
+      lite_intent_unconfirmed: true
+    min_lane: feature
+    reason: 起草需求时就确认不了简版通道的条件
+
   - id: sensitive-paths-touched
     when:
       paths_changed: ["@sensitive"]

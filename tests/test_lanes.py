@@ -150,6 +150,47 @@ def test_new_acceptance_criterion_escalates_minor_to_feature(minor):
     assert minor.check()["G2"]["status"] == "pass"
 
 
+def jobs(ws) -> list[tuple]:
+    return [(j["role"], j["reason"]) for j in json.loads(ws.run("dispatch", "--dry-run", "--json")[1])["rounds"][0]["jobs"]]
+
+
+def test_engine_upgrades_the_lane_itself_instead_of_leaving_it_to_a_role(minor):
+    fill_minor(minor)
+    minor.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "新增一个跳过按钮"}], **MINOR_REST)
+    minor.commit_all("方案里多了新的产品行为")
+    [(role, reason)] = jobs(minor)  # 不启动 architect 或 reviewer 去发现这件事
+    assert role is None and reason.startswith("通道要从 minor 升到 feature：新增了验收标准")
+
+    code, out = minor.run("dispatch")
+    assert code == 0 and "通道 minor → feature" in out and "退回 plan 阶段" in out
+    s = minor.status()
+    assert (s["lane"], s["stage"], s["state"]) == ("feature", "plan", "in_progress")
+    assert (s["lane_history"][-1]["by"], "新增了验收标准" in s["lane_history"][-1]["reason"]) == ("engine", True)
+    assert not any(role is None for role, _ in jobs(minor))  # 升完就不再升
+
+
+def test_lite_intent_that_cannot_confirm_its_lane_is_upgraded_before_any_design_work(minor):
+    checklist = "\n## 4. 确认不触及\n\n- [x] 不修改 `contracts/`\n- [ ] 不新增验收标准 —— 不成立：要改一条已有的验收标准\n- [x] 不涉及认证、支付相关路径\n"
+    assert jobs(minor) == []  # 刚建好的变更，intent 还是模板：三项都没勾不代表不满足
+
+    minor.write_body("intent.md", LITE_BODY + checklist)
+    minor.write_trace(success_criteria=LITE_SC)
+    code, out = minor.run("submit")
+    assert code == 1 and "需要升级到 feature 通道" in out and "确认不触及" in out  # 带着这个声明出不了 plan
+    [(role, reason)] = jobs(minor)
+    assert role is None and "简版需求的“确认不触及”里有没有确认的项：不新增验收标准" in reason
+    assert minor.run("dispatch")[0] == 0
+    s = minor.status()
+    assert (s["lane"], s["stage"]) == ("feature", "plan")  # 还没花一个技术方案的会话
+
+
+def test_confirmed_lite_intent_stays_minor(minor):
+    checklist = "\n## 4. 确认不触及\n\n- [x] 不修改 `contracts/`\n- [x] 不新增验收标准\n- [x] 不涉及认证、支付相关路径\n"
+    minor.write_body("intent.md", LITE_BODY + checklist)
+    minor.write_trace(success_criteria=LITE_SC)
+    assert minor.run("submit")[0] == 0 and minor.status()["lane"] == "minor" and minor.status()["stage"] == "architect"
+
+
 def test_contract_change_escalates_minor_to_feature(minor):
     fill_minor(minor)
     (minor.root / "contracts" / "ui-manifest.yaml").write_text("pages: []\n", encoding="utf-8")
