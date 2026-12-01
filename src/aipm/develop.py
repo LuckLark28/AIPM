@@ -208,8 +208,10 @@ def merge(change: Change) -> list[str]:
             problems.append(f"{role} 的分支 {branch} 不存在。先运行 aipm develop start")
             continue
         wt = wt_path(change, role)
-        if wt.exists() and _git_ok(wt, "status", "--porcelain").stdout.strip():
-            problems.append(f"{role} 的工作区有未提交的改动：{wt}")
+        dirty = _git_ok(wt, "status", "--porcelain").stdout.splitlines() if wt.exists() else []
+        if dirty:  # 列出是哪些文件：常见的是没被 .gitignore 忽略的缓存目录
+            listed = "、".join(line[3:] for line in dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
+            problems.append(f"{role} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
         problems += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
         problems += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
         branches.append((role, branch))

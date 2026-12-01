@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from aipm import agents
+from aipm.repo import Project
 from conftest import PLAN_BODY, SPEC_BODY, TRACE_AC, TRACE_REST
 from test_cr import EVIDENCE, new_cr  # noqa: F401
 from test_deploy import deploying, set_config  # noqa: F401
@@ -307,3 +309,287 @@ def test_every_role_prompt_has_the_section_the_common_rules_point_to():
     for path in sorted((resource_root() / "templates" / "prompts").glob("*.md")):
         text = path.read_text(encoding="utf-8")
         assert "## 被卡住时" in text and "## 通用规则" in text, path.name
+
+
+# ---------- 会话写不了主检出时：待办箱 ----------
+
+def sandboxed(body: str) -> str:
+    """模拟会话的沙箱：会话期间主检出里的引擎状态不可写。"""
+    locks = '"$AIPM_STATE_ROOT/.aipm/locks"'
+    return f"mkdir -p {locks} && chmod -R a-w {locks}\n{body}\nchmod -R u+w {locks}"
+
+
+def test_commands_from_a_sandboxed_session_are_queued_and_run_by_the_engine(started):
+    """真实运行里发现的问题：工作区里的会话写不了主检出，任务做完了状态却更新不了。"""
+    use_agents(started, {"dev": sandboxed(worker("T-01", "src/onboarding/impl.txt")),
+                         "test": sandboxed(worker("T-02", "tests/unit/onboarding/case.txt"))})
+    # 两个角色分开跑：模拟用的是改目录权限，并行时会互相干扰
+    code, out = started.run("dispatch", "--role", "dev")
+    assert code == 0 and "代 dev 执行：aipm task done T-01 → 完成" in out, out
+    log = sorted((started.root / ".aipm" / "agents" / "logs").glob(f"{CHG}_dev_tasks-*.log"))[0].read_text(encoding="utf-8")
+    assert "已记录：aipm task done T-01" in log and "不需要重试" in log
+    assert started.status()["tasks"]["T-01"]["status"] == "done"
+    assert not (started.wt("dev") / ".aipm" / "outbox.jsonl").exists()
+
+    code, out = started.run("dispatch", "--role", "test")
+    assert "代 test 执行：aipm task done T-02 → 完成" in out, out
+    # 任务状态都已更新：引擎直接合并并出阶段，不再启动 dev 和 test
+    started.run("dispatch")
+    s = started.status()
+    assert (s["stage"], s["state"]) == ("deploy", "in_progress")
+    assert sorted(c[0] for c in calls(started)) == ["dev", "test"]
+
+
+def test_queued_command_counts_as_progress_and_failures_reach_the_agent(started):
+    # 会话只留下了一条排队的命令，而且到执行时才发现它是错的
+    entry = json.dumps({"argv": ["task", "done", "T-99"], "role": "dev", "change": CHG, "task": None, "at": "2026-01-01T00:00:00Z"})
+    use_agents(started, {"dev": f"mkdir -p .aipm && echo '{entry}' >> .aipm/outbox.jsonl", "test": "true"})
+    rounds = dispatch(started, "--role", "dev")
+    assert rounds[0]["results"][0]["progressed"] is True
+    queued = rounds[0]["queued"]
+    assert queued[0]["argv"] == ["task", "done", "T-99"] and queued[0]["ok"] is False and "没有任务 T-99" in queued[0]["output"]
+    # 下一次启动这个角色时，把失败告诉它
+    details = dispatch(started, "--dry-run", "--role", "dev")[0]["jobs"][0]["details"]
+    assert any("aipm task done T-99 没有成功" in d and "没有任务 T-99" in d for d in details)
+
+
+def test_errors_found_before_any_write_are_reported_to_the_session_directly(started):
+    use_agents(started, {"dev": sandboxed(f"{AIPM} task done T-99"), "test": "true"})
+    rounds = dispatch(started, "--role", "dev")
+    assert rounds[0]["queued"] == []  # 没有排队：命令当场就报了错
+    log = Path(rounds[0]["results"][0]["log"]).read_text(encoding="utf-8")
+    assert "没有任务 T-99" in log
+
+
+def test_state_writes_fail_loudly_outside_a_worktree(ws, monkeypatch):
+    ingest(ws, "引导太长")
+    import subprocess
+    locks = ws.root / ".aipm" / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["chmod", "-R", "a-w", str(locks)], check=True)
+    try:
+        monkeypatch.setenv("AIPM_STATE_ROOT", str(ws.root))
+        monkeypatch.setenv("AIPM_ROLE", "triager")
+        code, out = ws.run("candidate", "new", "--title", "t", "--signal", "SIG-0001", "--problem", "p", "--proposal", "q")
+        assert code == 2 and "无法写入引擎状态" in out  # 主检出里没有待办箱可用，如实报错
+    finally:
+        subprocess.run(["chmod", "-R", "u+w", str(locks)], check=True)
+
+
+# ---------- 费用 ----------
+
+def json_agent(cost: float, body: str = "echo x >> note.txt") -> str:
+    """像 --output-format json 那样在最后输出一行结果。"""
+    result = {"result": "做完了", "total_cost_usd": cost, "num_turns": 7, "is_error": False,
+              "usage": {"input_tokens": 10, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 90000, "output_tokens": 3000},
+              "modelUsage": {"claude-sonnet-5-5": {}}}
+    return f"{body}\necho '{json.dumps(result, ensure_ascii=False)}'"
+
+
+def test_cost_and_tokens_are_recorded_per_session(started):
+    use_agents(started, {"dev": json_agent(0.42), "test": json_agent(0.30)})
+    data = json.loads(started.run("dispatch", "--json")[1])
+    results = {r["role"]: r for r in data["rounds"][0]["results"]}
+    assert results["dev"]["cost_usd"] == 0.42 and results["dev"]["turns"] == 7 and results["dev"]["model"] == "claude-sonnet-5-5"
+    assert results["dev"]["tokens"] == {"input": 10, "cache_write": 20000, "cache_read": 90000, "output": 3000}
+    assert data["cost_usd"] == {CHG: 0.72}
+    log = Path(results["dev"]["log"]).read_text(encoding="utf-8")
+    assert log.startswith("做完了") and "费用 0.42 美元" in log  # 日志里是可读的结果，不是整段 JSON
+
+
+def test_change_pauses_when_agent_cost_exceeds_the_limit(started):
+    use_agents(started, {"dev": json_agent(3.0), "test": json_agent(2.5)}, max_cost_usd_per_change=5)
+    started.run("dispatch")
+    assert started.status()["state"] == "in_progress"
+    code, out = started.run("dispatch")
+    assert "费用已到 5.50 美元，超过上限 5 美元：已暂停" in out
+    s = started.status()
+    assert s["state"] == "blocked" and "超过上限" in s["blocked_reason"]
+    assert len(calls(started)) == 2  # 超限之后没有再启动会话
+    # 人同意继续：费用清零重新计
+    assert started.run("resume", "--reason", "值得继续", "--by", "alice")[0] == 0
+    assert len(planned(started)) == 2
+
+
+def test_each_role_gets_its_configured_model_and_effort(started):
+    record = 'echo "$AIPM_ROLE model=$AIPM_MODEL effort=$AIPM_EFFORT" >> "$AIPM_STATE_ROOT/.aipm/fake/models.log"'
+    use_agents(started, {"dev": record, "test": record})
+    text = (started.root / "aipm.yaml").read_text(encoding="utf-8")
+    (started.root / "aipm.yaml").write_text(text.replace("    default: fable\n", "    default: fable\n    test: sonnet\n"), encoding="utf-8")
+    dispatch(started)
+    seen = sorted((started.root / ".aipm" / "fake" / "models.log").read_text(encoding="utf-8").splitlines())
+    assert seen == ["dev model=opus effort=medium", "test model=sonnet effort=medium"]  # dev 按通道，test 单独指定
+
+
+def test_architect_revision_continues_its_previous_session(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    record = 'echo "$AIPM_ROLE $AIPM_SESSION_ARGS" >> "$AIPM_STATE_ROOT/.aipm/fake/sessions.log"\ncp "$AIPM_PROMPT_FILE" "$AIPM_STATE_ROOT/.aipm/fake/$AIPM_ROLE.prompt"\n'
+    use_agents(ws, {"architect": record + 'echo x >> "$AIPM_STATE_ROOT/changes/' + CHG + '/notes.md"', "reviewer": record})
+    log = lambda: (ws.root / ".aipm" / "fake" / "sessions.log").read_text(encoding="utf-8").splitlines()
+
+    dispatch(ws)
+    first = log()[-1].split()
+    assert first[:2] == ["architect", "--session-id"]
+    assert "你的产出是" in (ws.root / ".aipm" / "fake" / "architect.prompt").read_text(encoding="utf-8")
+
+    ws.write_trace(**TRACE_REST)
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    dispatch(ws)  # 有阻断意见：architect 再次启动，接着上一次的会话
+    assert log()[-1].split() == ["architect", "--resume", first[2]]
+    prompt = (ws.root / ".aipm" / "fake" / "architect.prompt").read_text(encoding="utf-8")
+    assert "接着你上一次的会话继续" in prompt and "未解决的阻断意见" in prompt and "你的产出是" not in prompt
+
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：待审查"))
+    dispatch(ws)  # 审查的人每次都是新会话，不保存
+    assert log()[-1] == "reviewer --no-session-persistence"
+
+
+def test_failed_session_is_not_continued(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    use_agents(ws, {"architect": 'echo "$AIPM_SESSION_ARGS" >> "$AIPM_STATE_ROOT/.aipm/fake/sessions.log"\nexit 1'})
+    dispatch(ws)
+    dispatch(ws)
+    lines = (ws.root / ".aipm" / "fake" / "sessions.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and all(l.startswith("--session-id ") for l in lines) and lines[0] != lines[1]
+
+
+def test_review_that_never_converges_goes_to_a_human(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_trace(**TRACE_REST)
+    plan = ws.root / "changes" / CHG / "tech-plan.md"
+    blocked = PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |")
+    ws.write_body("tech-plan.md", blocked.replace("审查状态：已完成", "审查状态：待审查"))
+    # architect 每次都说改好了，reviewer 每次都说没有：双方都在改文件，无进展检测发现不了
+    flip = lambda old, new: f"""python3 - <<'PY'\nfrom pathlib import Path\np = Path(r"{plan}")\np.write_text(p.read_text(encoding="utf-8").replace("审查状态：{old}", "审查状态：{new}") + "\\n<!-- x -->", encoding="utf-8")\nPY"""
+    use_agents(ws, {"architect": flip("已完成", "待审查"), "reviewer": flip("待审查", "已完成")})
+
+    dispatch(ws, "--rounds", "12")
+    roles = [c[0] for c in calls(ws)]
+    assert roles == ["reviewer", "architect", "reviewer", "architect", "reviewer"]  # 审了三轮就停，没有第四次修改
+    s = ws.status()
+    assert s["state"] == "blocked" and "审查了 3 轮" in s["blocked_reason"]
+    assert "可以补充埋点说明" in ws.run("signal", "list")[1]
+
+    assert ws.run("resume", "--reason", "按 reviewer 的意见改", "--by", "alice")[0] == 0  # 人裁决后轮数从头计
+    assert planned(ws) == [(CHG, "architect", "根据审查意见和闸门结果修改技术方案")]
+
+
+def stream_agent(five_hour: float, seven_day: float, resets: int = 4102444800, body: str = "echo x >> note.txt") -> str:
+    """像 --output-format stream-json 那样逐行输出事件：中间有额度事件，最后是结果。"""
+    limit = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "utilization": five_hour, "unifiedWindows": {
+        "five_hour": {"utilization": five_hour, "resetsAt": resets}, "seven_day": {"utilization": seven_day, "resetsAt": resets}}}}
+    result = {"type": "result", "result": "做完了", "total_cost_usd": 0.5, "num_turns": 3, "is_error": False,
+              "usage": {"input_tokens": 1, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 3, "output_tokens": 4}, "modelUsage": {"claude-fable-5-2": {}}}
+    events = [{"type": "system", "subtype": "init"}, limit, {"type": "assistant", "message": {}}, result]
+    return body + "\n" + "\n".join(f"echo '{json.dumps(e, ensure_ascii=False)}'" for e in events)
+
+
+def test_quota_use_is_recorded_per_session_and_per_change(started):
+    use_agents(started, {"dev": stream_agent(0.30, 0.10), "test": stream_agent(0.30, 0.10)}, max_parallel=1)
+    data = json.loads(started.run("dispatch", "--json")[1])
+    results = data["rounds"][0]["results"]
+    assert results[0]["cost_usd"] == 0.5 and results[0]["quota"]["five_hour"] == {"percent": 30.0, "resets_at": 4102444800}
+    assert data["quota"]["seven_day"]["percent"] == 10.0
+    assert data["quota_used"] == {CHG: {}}  # 第一次看到额度，没有可比的上一个值
+
+    for role, body in {"dev": stream_agent(0.325, 0.11), "test": stream_agent(0.34, 0.11)}.items():
+        (started.root / ".aipm" / "fake" / f"{role}.sh").write_text(RECORD + body + "\n", encoding="utf-8")
+    code, out = started.run("dispatch")
+    assert code == 0 and "5 小时额度 32.5%（这次 +2.5）" in out and "7 天额度 11%（这次 +1）" in out
+    data = json.loads(started.run("dispatch", "--json", "--dry-run")[1])
+    assert data["quota_used"] == {CHG: {"five_hour": 4.0, "seven_day": 1.0}}  # 两个会话合计，不重复算
+
+
+def test_sessions_wait_when_quota_is_nearly_used_up(started):
+    use_agents(started, {"dev": stream_agent(0.85, 0.20), "test": stream_agent(0.85, 0.20)})
+    dispatch(started)
+    before = len(calls(started))
+    code, out = started.run("dispatch")
+    assert code == 0 and "暂不启动会话：5 小时额度已用 85%，达到 80% 的暂缓线" in out
+    assert len(calls(started)) == before and started.status()["state"] == "in_progress"  # 没启动会话，变更也没被暂停
+
+    # 重置时间过了：照常启动
+    state = started.root / ".aipm" / "agents" / "state.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["_quota"]["five_hour"]["resets_at"] = 1
+    state.write_text(json.dumps(data), encoding="utf-8")
+    dispatch(started)
+    assert len(calls(started)) > before
+
+
+def test_single_result_output_without_quota_still_works(started):
+    use_agents(started, {"dev": json_agent(0.42), "test": json_agent(0.30)})
+    data = json.loads(started.run("dispatch", "--json")[1])
+    assert data["quota"] == {} and all(r["quota"] is None for r in data["rounds"][0]["results"])
+
+
+def test_model_follows_the_lane_and_changes_when_the_lane_is_escalated(started):
+    record = 'echo "$AIPM_ROLE $AIPM_MODEL" >> "$AIPM_STATE_ROOT/.aipm/fake/models.log"\necho x >> note.txt'
+    use_agents(started, {"dev": record, "test": record})
+    seen = lambda: sorted(set((started.root / ".aipm" / "fake" / "models.log").read_text(encoding="utf-8").splitlines()))
+    dispatch(started)
+    assert seen() == ["dev opus", "test opus"]  # feature 通道：常规变更
+    with Project(started.root).change(CHG).locked_status() as status:
+        status["lane"] = "critical"
+    dispatch(started)
+    assert seen() == ["dev fable", "dev opus", "test fable", "test opus"]  # 升级之后的会话换成最强的
+
+
+def test_roles_that_work_before_the_lane_is_known_use_the_strongest_model(ws):
+    project = Project(ws.root)
+    job = lambda role, change: agents.Job(f"x:{role}", "agent", role, change, ws.root, "")
+    assert agents.model_for(project, job("triager", None)) == "fable"
+    assert agents.model_for(project, job("planner", CHG)) == "fable"
+    assert agents.model_for(project, job("designer", CHG)) == "opus" and agents.model_for(project, job("reviewer", CHG)) == "opus"
+
+
+def test_every_session_and_pause_is_logged_and_summarised(started):
+    use_agents(started, {"dev": stream_agent(0.30, 0.10), "test": "exit 3"}, max_parallel=1)
+    dispatch(started)
+    (started.root / ".aipm" / "fake" / "dev.sh").write_text(RECORD + stream_agent(0.32, 0.10) + "\n", encoding="utf-8")
+    dispatch(started)  # test 第二次失败：变更被暂停
+    rows = agents.events(Project(started.root))
+    first = next(r for r in rows if r["type"] == "session" and r["role"] == "dev")
+    assert (first["lane"], first["stage"], first["model"], first["model_configured"], first["effort"]) == ("feature", "develop", "claude-fable-5-2", "opus", "medium")
+    assert first["turns"] == 3 and first["tokens"]["output"] == 4 and first["progressed"] and "seconds" in first
+    assert [r["type"] for r in rows].count("pause") == 1
+
+    data = json.loads(started.run("stats", "--json")[1])
+    by = {(r["model"], r["role"]): r for r in data["by_model_role"]}
+    assert by[("claude-fable-5-2", "dev")]["sessions"] == 2 and by[("claude-fable-5-2", "dev")]["quota_used"] == {"five_hour": 2.0}
+    assert by[("opus", "test")]["failed"] == 2  # 没有用量输出的会话，按配置的模型归类
+    change = data["by_change"][0]
+    assert change["change"] == CHG and change["lanes"] == ["feature"] and change["cost_usd"] == 1.0
+    text = started.run("stats")[1]
+    assert "test 失败，退出码 3" in text and "被暂停：连续 2 次没有进展" in text
+
+
+def test_stats_show_how_the_review_went(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_trace(**TRACE_REST)
+    plan = ws.root / "changes" / CHG / "tech-plan.md"
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |").replace("审查状态：已完成", "审查状态：待审查"))
+    flip = lambda old, new: f"""python3 - <<'PY'\nfrom pathlib import Path\np = Path(r"{plan}")\np.write_text(p.read_text(encoding="utf-8").replace("审查状态：{old}", "审查状态：{new}") + "\\n<!-- x -->", encoding="utf-8")\nPY"""
+    use_agents(ws, {"architect": flip("已完成", "待审查"), "reviewer": flip("待审查", "已完成")})
+    dispatch(ws, "--rounds", "12")
+    data = json.loads(ws.run("stats", "--json")[1])
+    change = data["by_change"][0]
+    assert change["review_rounds"] == 3 and change["blockers_after_each_review"] == [1, 1, 1]
+    assert any("审查了 3 轮" in a for a in data["attention"])
+    assert ws.run("stats")[0] == 0

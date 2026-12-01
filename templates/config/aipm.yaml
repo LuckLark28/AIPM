@@ -89,20 +89,59 @@ agents:
   # 启动一个无头的 agent 会话。引擎会设置工作目录和这些环境变量：
   #   AIPM_ROLE、AIPM_CHANGE、AIPM_STATE_ROOT  角色、变更、主检出路径（hook 靠它们判断权限）
   #   AIPM_PROMPT_FILE、AIPM_PROMPT            这次会话的提示词（文件路径和内容）
-  # 用 Claude Code 的无头模式时可以这样写（参数名取自 2.1.330 版的 claude --help）：
-  #   claude -p "$(cat "$AIPM_PROMPT_FILE")" --permission-mode acceptEdits
-  #          --allowedTools "Bash(aipm:*)" "Bash(git:*)" Read Edit Write Glob Grep
-  #          --max-budget-usd 2 --no-session-persistence
-  # --max-budget-usd 是单次会话的费用上限。写成一行填在下面。
-  # 填好后先运行 scripts/verify_real_agent.py，确认 hook 和调度器在真实会话里按预期工作
+  #   AIPM_MODEL、AIPM_EFFORT                  下面 models、efforts 里为这个角色配置的值
+  #   AIPM_SESSION_ARGS                        会话参数：新会话、接续上一次会话（见 resume_roles）或不保存会话。不加引号地放进命令
+  # 用 Claude Code 的无头模式时可以这样写（已在 2.1.330 版上实测，写成一行）：
+  #   CLAUDE_CODE_PROMPT_CACHE_TTL=5m claude -p "$(cat "$AIPM_PROMPT_FILE")" --model "$AIPM_MODEL" --effort "$AIPM_EFFORT"
+  #          --permission-mode acceptEdits --allowedTools "Bash(aipm:*)" "Bash(git:*)" Read Edit Write Glob Grep
+  #          --output-format stream-json --verbose --exclude-dynamic-system-prompt-sections
+  #          --disable-slash-commands --strict-mcp-config
+  #          --max-budget-usd 2 $AIPM_SESSION_ARGS
+  # CLAUDE_CODE_PROMPT_CACHE_TTL=5m：缓存保留 5 分钟。订阅账号默认保留 1 小时，写入价是 5 分钟档的 1.6 倍。
+  # 会话一个接一个地跑时 5 分钟够用；如果经常隔 5 到 60 分钟才启动下一个会话（比如等人审批），去掉它更省。
+  # --output-format stream-json --verbose 让引擎能记下每次会话的费用、token 用量和订阅额度的占用。
+  # 费用是 Claude Code 按 API 公开单价换算的参考值；用订阅账号时并不按它扣款，看额度占用更直接。
+  # --disable-slash-commands 很重要：技能列表每个会话各写一份缓存，去掉后会话之间能共用的部分从约六成升到约九成。
+  # 填好后先运行 scripts/verify_real_agent.py 确认 hook 和调度器在真实会话里按预期工作
   command: ""
   max_minutes: 30                # 单次会话的时限，超过即终止
   max_parallel: 3                # 同时运行的会话数
   max_no_progress: 2             # 同一件事连续几次没有进展后暂停，交给人
+  # 这些角色的同一件事再次启动时，接着上一次的会话继续（例如 architect 按审查意见修改方案），不用重新读上游文档。
+  # 只列自己接自己的角色。reviewer、test、e2e、arbiter 的价值在于独立，不要列进来
+  resume_roles: [architect]
+  # 用哪个模型。一个变更全程用同一种模型，会话之间才能共用缓存，所以按变更的通道来选，而不是按角色。
+  # 取值的顺序：models 里单独列出的角色 > lane_models 里变更所在的通道 > models.default。
+  # planner 和 triager 工作时通道还没定（通道就是它们提出来的），固定用最强的。
+  models:
+    default: fable
+    planner: fable
+    triager: fable
+  # 重大变更（critical：破坏性的数据模型变更、认证或支付、合规）全程用最强的模型，其余通道用 opus。
+  # 通道由 lanes.yaml 的升级规则用实际改动核对，命中就强制升级；升级后的会话自动换用新通道的模型。
+  # 调整之前先看 aipm stats：它按模型和角色列出失败、无进展、审查轮数和变更请求的数量
+  lane_models:
+    critical: fable
+    feature: opus
+    minor: opus
+    hotfix: opus
+  # 各角色的思考深度：low、medium、high、xhigh、max。越高越慢越贵
+  efforts:
+    default: medium
+    architect: high
+    reviewer: high
+  # 一个变更在 agent 上最多花多少钱（美元）。超过后变更暂停，等人决定。需要启动命令带 --output-format json 才能统计
+  max_cost_usd_per_change: 20
+  # 订阅额度的占用达到这个百分比时，暂不启动新会话，等额度重置后继续（变更不会被暂停，不需要人处理）。
+  # five_hour 是 5 小时窗口，seven_day 是每周窗口。额度是整个账号共用的，留出余量给你自己用。不想限制就删掉对应的行
+  quota_pause_percent:
+    five_hour: 80
+    seven_day: 90
 
 # 以下数值都是起步值，按实际数据调整
 thresholds:
   test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
+  max_review_rounds: 3           # 技术方案审查这么多轮后仍有未解决的阻断意见，就暂停并交给人裁决
   max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
   l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断
   hotfix_postmortem_hours: 48    # hotfix 复盘的处理时限

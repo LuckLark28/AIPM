@@ -18,7 +18,10 @@ import shutil
 import sys
 from pathlib import Path
 
+import contextlib
+import errno
 import hashlib
+import io
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -1012,6 +1015,25 @@ def _job_line(j: agents.Job) -> str:
     return f"{j.change_id or '项目'}  {who:<9} {j.reason}{where}"
 
 
+def cmd_stats(args) -> int:
+    """汇总埋点：每种模型、每个角色、每个变更花了多少，哪里出过问题。"""
+    project = Project(find_project_root())
+    data = agents.stats(project, args.change)
+    quota = lambda q: "，".join(f"{agents.QUOTA_NAMES.get(k, k)} +{v:g}" for k, v in q.items() if v) or "—"
+    lines = ["按模型和角色：", "  模型 / 角色 / 会话 / 失败 / 无进展 / 接续 / 平均轮数 / 分钟 / 美元 / 缓存写入 / 输出 / 额度占用"]
+    for r in data["by_model_role"]:
+        lines.append(f"  {r['model']} / {r['role']} / {r['sessions']} / {r['failed']} / {r['no_progress']} / {r['resumed']} / {r['avg_turns'] or '—'} / "
+                     f"{r['minutes']} / {r['cost_usd']:.2f} / {r['cache_write']} / {r['output']} / {quota(r['quota_used'])}")
+    lines += ["", "按变更：", "  变更 / 通道 / 模型 / 会话 / 美元 / 额度占用 / 审查轮数（每轮后剩余阻断） / 变更请求"]
+    for r in data["by_change"]:
+        crs_text = "，".join(f"{k}×{v}" for k, v in (r.get("change_requests") or {}).items()) or "无"
+        lines.append(f"  {r['change']} / {'→'.join(r['lanes']) or '—'} / {'、'.join(r['models'])} / {r['sessions']} / {r['cost_usd']:.2f} / "
+                     f"{quota(r['quota_used'])} / {r['review_rounds']}（{r['blockers_after_each_review']}） / {crs_text}")
+    lines += ["", "需要注意：", *([f"  {a}" for a in data["attention"]] or ["  没有"])]
+    emit(args, data, "\n".join(lines) if data["events"] else "还没有埋点记录。运行过 aipm dispatch 之后才有。")
+    return 0
+
+
 def cmd_dispatch(args) -> int:
     """看一眼仓库状态，启动现在该工作的角色，等它们结束。供定时任务或 CI 反复调用。"""
     if os.environ.get("AIPM_ROLE"):
@@ -1024,18 +1046,61 @@ def cmd_dispatch(args) -> int:
             raise AipmError(f"没有记录 {args.retry}。")
         agents.save_state(project, state)
 
+    def run_queued(argv: list[str]) -> tuple[int, str]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = main(argv)
+        return code, buffer.getvalue()
+
+    def drain() -> list[dict]:
+        if args.dry_run:
+            return []
+        done = agents.drain(project, run_queued)
+        for d in done:
+            lines.append(f"  代 {d['role']} 执行：aipm {' '.join(d['argv'])} → {'完成' if d['ok'] else '失败：' + d['output'][-300:]}")
+        failed = [d for d in done if not d["ok"]]
+        if failed:  # 留给下一次启动这个角色时告诉它
+            state = agents.load_state(project)
+            for d in failed:
+                state.setdefault("_outbox_errors", {}).setdefault(f"{d['change']}:{d['role']}", []).append(
+                    f"上次你运行的 aipm {' '.join(d['argv'])} 没有成功：{d['output'][-300:]}")
+            agents.save_state(project, state)
+        return done
+
     rounds, lines = [], []
     for number in range(1, (args.rounds or 1) + 1):
+        lines.append(f"第 {number} 轮：")
+        drained = drain()  # 上一次调用留下的
         jobs, waiting = agents.plan(project, args.change, args.role)
+        errors = agents.load_state(project).get("_outbox_errors") or {}
+        for j in jobs:
+            j.details += errors.get(f"{j.change_id}:{j.role}", [])
+        costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
+        for cid in sorted(c for c in costly if c):
+            total, limit = agents.spent(project, cid), conf["max_cost_usd_per_change"]
+            with project.change(cid).locked_status() as status:
+                if status["state"] == "in_progress":
+                    status["state"], status["blocked_reason"] = "blocked", f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元"
+            agents.log_event(project, "pause", change=cid, why=f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元")
+            lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
+        stuck = {}
+        if not args.dry_run:
+            for cid in sorted({j.change_id for j in jobs if j.kind == "agent" and j.role == "architect" and j.change_id}):
+                found = agents.review_deadlock(project, cid)
+                if found:
+                    stuck[cid] = agents.escalate_review(project, cid, *found)
+                    lines.append(f"  {cid} 的技术方案审查了 {found[0]} 轮仍有 {len(found[1])} 条未解决的阻断意见：已暂停，交给人裁决（信号 {stuck[cid]}）")
+        if costly or stuck:
+            jobs, waiting = agents.plan(project, args.change, args.role)
         state = agents.load_state(project)
         limit = conf.get("max_no_progress", 2)
         stalled = [j for j in jobs if state.get(j.key, {}).get("no_progress", 0) >= limit]
         jobs = [j for j in jobs if j not in stalled]
         waiting += [agents.Waiting(j.change_id, f"{j.role or '引擎'} 已连续 {limit} 次没有进展，不再自动重试（aipm dispatch --retry {j.key}）") for j in stalled]
-        entry = {"round": number, "jobs": [j.as_dict() for j in jobs],
+        entry = {"round": number, "jobs": [j.as_dict() for j in jobs], "queued": drained,
                  "waiting": [{"change_id": w.change_id, "reason": w.reason} for w in waiting], "results": []}
         rounds.append(entry)
-        lines.append(f"第 {number} 轮：" + (f"{len(jobs)} 件事" if jobs else "没有可以自动推进的事"))
+        lines.append(f"  {len(jobs)} 件事" if jobs else "  没有可以自动推进的事")
         lines += [f"  {_job_line(j)}" for j in jobs]
         if number == 1 or not jobs:
             lines += [f"  等待：{w.change_id or '项目'}  {w.reason}" for w in waiting]
@@ -1051,6 +1116,13 @@ def cmd_dispatch(args) -> int:
                                                     "timed_out": False, "log": "", "started_at": now()})
             if hit:
                 lines.append(f"  已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
+        hold = None if args.dry_run else agents.quota_hold(project)
+        if hold and any(j.kind == "agent" for j in jobs):  # 额度快用完：引擎自己的事照做，会话等重置后再启动
+            jobs = [j for j in jobs if j.kind != "agent"]
+            entry["jobs"] = [j.as_dict() for j in jobs]
+            entry["waiting"].append({"change_id": None, "reason": hold})
+            lines.append(f"  暂不启动会话：{hold}")
+            agents.log_event(project, "hold", why=hold)
         sessions = [j for j in jobs if j.kind == "agent"]
         if sessions and not conf.get("command"):
             raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
@@ -1062,11 +1134,21 @@ def cmd_dispatch(args) -> int:
                 lines.append(f"  {job.role}：跳过，{result['skipped']}")
                 continue
             outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
-            lines.append(f"  {job.role}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}。日志 {result['log']}")
+            cost = f"，{result['cost_usd']:.2f} 美元（{result['model']}，{result['turns']} 轮）" if result.get("cost_usd") is not None else ""
             count, hit = agents.record(project, job, result)
+            quota = agents.quota_text(result.get("quota"), result.get("quota_used"))
+            lines.append(f"  {job.role}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}{'，' + quota if quota else ''}。日志 {result['log']}")
             if hit:
                 lines.append(f"  {job.role} 连续 {count} 次没有进展：已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
-    emit(args, {"rounds": rounds}, "\n".join(lines))
+        if sessions:  # 这些角色的问题已经带给它们了
+            state = agents.load_state(project)
+            for j in sessions:
+                (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.role}", None)
+            agents.save_state(project, state)
+        entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
+    final = agents.load_state(project)
+    emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "quota": final.get("_quota") or {},
+                "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
     return 0
 
 
@@ -1372,6 +1454,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--retry", metavar="KEY", help="清除一件事的无进展记录，让调度器重新尝试")
     s.set_defaults(func=cmd_dispatch)
 
+    s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
+    s.set_defaults(func=cmd_stats)
+
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")
     s.add_argument("--apply", action="store_true", help="命中升级规则时直接升级")
@@ -1402,12 +1487,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
     except AipmError as e:
         print(f"错误：{e}", file=sys.stderr)
         return 2
+    except OSError as e:
+        if e.errno not in (errno.EPERM, errno.EACCES, errno.EROFS) or not os.environ.get("AIPM_STATE_ROOT"):
+            raise
+        # 会话的沙箱只允许它写自己的工作区，写不了主检出里的状态。
+        # 把命令记进工作区的待办箱，调度器在会话结束后替它执行。
+        try:
+            work_root = find_work_root()
+        except AipmError:
+            work_root = None
+        if work_root is None or work_root == Path(os.environ["AIPM_STATE_ROOT"]).resolve():
+            print(f"错误：无法写入引擎状态（{e}）。", file=sys.stderr)
+            return 2
+        agents.enqueue(work_root, argv)
+        print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
+        return 0
 
 
 if __name__ == "__main__":

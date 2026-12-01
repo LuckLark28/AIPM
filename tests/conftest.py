@@ -253,6 +253,16 @@ class Workspace:
         if self.status()["state"] == "awaiting_approval":  # 命中了条件审批
             assert self.run("approve", "--by", "alice")[0] == 0
 
+@pytest.fixture(autouse=True)
+def _no_background_git_gc(monkeypatch):
+    """git 会在后台自动整理对象库，正好撞上复制快照时会让复制失败。测试里关掉它。"""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "gc.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "0")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "maintenance.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "false")
+
+
 @pytest.fixture
 def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     monkeypatch.chdir(tmp_path)

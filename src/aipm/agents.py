@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 import subprocess
+import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from . import develop, gates, maintain, md
 from .repo import AipmError, Change, Project, git, now, resource_root
 
 STATE_DIR = ".aipm/agents"
+OUTBOX = ".aipm/outbox.jsonl"  # 相对工作区。会话写不了主检出时，改变状态的命令先记在这里
 GATED_STAGES = ("plan", "design", "architect", "deploy")  # 这些阶段把未通过的闸门写进任务说明
 
 
@@ -184,16 +187,22 @@ def save_state(project: Project, state: dict) -> None:
 def forget(project: Project, change_id: str) -> None:
     """人解除暂停后，这个变更的无进展计数清零。"""
     state = {k: v for k, v in load_state(project).items() if not k.startswith(change_id + ":")}
+    state.setdefault("_cost", {}).pop(change_id, None)  # 人同意继续，费用也从头算
+    state.setdefault("_quota_used", {}).pop(change_id, None)
     save_state(project, state)
 
 
-def prompt_for(project: Project, job: Job) -> str:
-    """角色的提示词加上这一次的任务说明。项目的 prompts/ 优先，没有就用引擎自带的。"""
+def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
+    """角色的提示词加上这一次的任务说明。项目的 prompts/ 优先，没有就用引擎自带的。
+
+    resumed：接着这个角色上一次的会话继续。提示词和读过的文件已经在会话里，只发这一次的任务。"""
     local = project.root / "prompts" / f"{job.role}.md"
     base = local if local.is_file() else resource_root() / "templates" / "prompts" / f"{job.role}.md"
     if not base.is_file():
         raise AipmError(f"没有角色 {job.role} 的提示词（{local}）。")
     lines = [base.read_text(encoding="utf-8").rstrip(), "", "## 这一次的任务", ""]
+    if resumed:
+        lines = ["接着你上一次的会话继续，角色和规则不变。你之前读过的文件可能已被别的角色修改，用到时重新读。", "", "## 这一次的任务", ""]
     if job.change_id:
         status = project.change(job.change_id).status
         lines.append(f"变更：{job.change_id}《{status['title']}》，通道 {status['lane']}，阶段 {status['stage']}。")
@@ -213,6 +222,9 @@ def fingerprint(project: Project, job: Job) -> str:
     for base in roots:
         for path in sorted(p for p in base.rglob("*") if p.is_file()) if base.is_dir() else []:
             digest.update(str(path.relative_to(project.root)).encode() + b"\0" + path.read_bytes() + b"\0")
+    outbox = job.cwd / OUTBOX
+    if outbox.is_file():
+        digest.update(outbox.read_bytes())
     for where in {project.root, job.cwd}:
         if where.is_dir():
             digest.update((git(where, "rev-parse", "HEAD") or "").encode() + b"\0")
@@ -237,26 +249,171 @@ def launch(project: Project, job: Job) -> dict:
             return {"key": job.key, "skipped": "已有会话在处理这件事"}
         if job.action == "brief":  # 仲裁：先准备只含规格和测试的材料目录
             crs.brief(project.change(job.change_id), job.task)
-        prompt = prompt_for(project, job)
+        # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档
+        resumable = job.role in (conf.get("resume_roles") or [])
+        previous = (load_state(project).get(job.key) or {}).get("session") if resumable else None
+        session = previous or str(uuid.uuid4())
+        session_args = "--no-session-persistence" if not resumable else f"--resume {session}" if previous else f"--session-id {session}"
+        prompt = prompt_for(project, job, resumed=bool(previous))
         prompt_file = base / "prompts" / f"{slug}.md"
         prompt_file.write_text(prompt, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("AIPM_TASK", "AIPM_CHANGE")}
         env.update(AIPM_ROLE=job.role, AIPM_STATE_ROOT=str(project.root), AIPM_PROMPT_FILE=str(prompt_file), AIPM_PROMPT=prompt)
+        env["AIPM_SESSION_ARGS"] = session_args
+        model, effort = model_for(project, job), str(role_setting(conf, "efforts", job.role, ""))
+        env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
         if job.change_id:
             env["AIPM_CHANGE"] = job.change_id
         minutes = conf.get("max_minutes", 30)
         before = fingerprint(project, job)
-        started = now()
+        started, clock = now(), time.time()
+        status = project.change(job.change_id).status if job.change_id else {}
         try:
             r = subprocess.run(command, shell=True, cwd=job.cwd, env=env, capture_output=True, text=True, timeout=minutes * 60)
             code, output = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
             code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止。"
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
-        log.write_text(output if isinstance(output, str) else str(output), encoding="utf-8")
+        output = output if isinstance(output, str) else str(output)
+        usage = parse_usage(output)
+        log.write_text(usage.pop("text", None) or output, encoding="utf-8")
         progressed = fingerprint(project, job) != before
     return {"key": job.key, "role": job.role, "change_id": job.change_id, "exit": code, "timed_out": code is None,
-            "ok": code == 0, "progressed": progressed, "log": str(log), "started_at": started}
+            "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
+            "cost_usd": usage.get("cost_usd"), "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
+            "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
+            "model_configured": model, "effort": effort, "seconds": round(time.time() - clock),
+            "lane": status.get("lane"), "stage": status.get("stage")}
+
+
+def model_for(project: Project, job: Job) -> str:
+    """这次会话用哪个模型：agents.models 里单独列出的角色用列出的；否则看变更的通道（agents.lane_models）；都没有就用默认的。
+
+    一个变更全程用同一种模型，会话之间才能共用缓存。通道被升级后，之后的会话自动用新通道的模型。"""
+    conf = settings(project)
+    table = conf.get("models") or {}
+    if job.role in table:
+        return str(table[job.role])
+    lane = project.change(job.change_id).status["lane"] if job.change_id else None
+    return str((conf.get("lane_models") or {}).get(lane) or table.get("default", ""))
+
+
+def role_setting(conf: dict, key: str, role: str | None, fallback):
+    """按角色取配置：agents.<key>.<role>，没有就取 agents.<key>.default。"""
+    table = conf.get(key) or {}
+    return table.get(role, table.get("default", fallback))
+
+
+def parse_usage(output: str) -> dict:
+    """从会话的 JSON 输出里取费用、token 用量和订阅额度的占用。不是 JSON 就什么也不取。
+
+    两种输出格式都认：只有一条结果的（--output-format json），和逐行事件的（stream-json）。
+    额度事件只在逐行事件的格式里有。"""
+    data, quota = None, {}
+    for line in output.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if "total_cost_usd" in d:
+            data = d
+        elif d.get("type") == "rate_limit_event":
+            quota.update(_quota_windows(d.get("rate_limit_info") or d))
+    if data is None:
+        return {}
+    u = data.get("usage") or {}
+    tokens = {"input": u.get("input_tokens") or 0, "cache_write": u.get("cache_creation_input_tokens") or 0,
+              "cache_read": u.get("cache_read_input_tokens") or 0, "output": u.get("output_tokens") or 0}
+    models = list(data.get("modelUsage") or {})
+    return {"cost_usd": data.get("total_cost_usd"), "tokens": tokens, "turns": data.get("num_turns"),
+            "model": models[0] if models else None, "is_error": bool(data.get("is_error")), "quota": quota or None,
+            "text": f"{data.get('result') or ''}\n\n[费用 {data.get('total_cost_usd')} 美元，{data.get('num_turns')} 轮，token {tokens}]\n"}
+
+
+QUOTA_NAMES = {"five_hour": "5 小时额度", "seven_day": "7 天额度", "seven_day_overage_included": "7 天额度（按模型）"}
+
+
+def _quota_windows(info: dict) -> dict:
+    """额度事件 → {窗口: {"percent": 已用百分比, "resets_at": 重置时间（秒）}}。
+
+    事件里的占用是 0 到 1 的比例。优先用分窗口的数据；没有时，用事件顶层那个“当前起限制作用的窗口”。"""
+    def one(w: dict) -> dict | None:
+        value = w.get("utilization")
+        if not isinstance(value, (int, float)):
+            return None
+        return {"percent": round(value * 100 if value <= 1 else value, 1), "resets_at": w.get("resetsAt")}
+
+    found = {name: one(w) for name, w in (info.get("unifiedWindows") or {}).items() if isinstance(w, dict)}
+    if not found and info.get("rateLimitType"):
+        found = {info["rateLimitType"]: one(info)}
+    return {name: w for name, w in found.items() if w}
+
+
+def quota_text(quota: dict | None, used: dict | None = None) -> str:
+    """给人看的额度说明，例如“5 小时额度 31%（这次 +2.5）”。"""
+    parts = []
+    for name, w in sorted((quota or {}).items()):
+        delta = (used or {}).get(name)
+        parts.append(f"{QUOTA_NAMES.get(name, name)} {w['percent']:g}%" + (f"（这次 +{delta:g}）" if delta else ""))
+    return "，".join(parts)
+
+
+def quota_hold(project: Project) -> str | None:
+    """最近一次看到的额度占用达到 agents.quota_pause_percent 且还没到重置时间时，返回原因。这时不启动新会话。"""
+    limits = settings(project).get("quota_pause_percent") or {}
+    for name, w in sorted((load_state(project).get("_quota") or {}).items()):
+        limit, resets = limits.get(name), w.get("resets_at")
+        if limit and w["percent"] >= limit and (not resets or resets > time.time()):
+            when = time.strftime("%m-%d %H:%M", time.localtime(resets)) if resets else "时间未知"
+            return f"{QUOTA_NAMES.get(name, name)}已用 {w['percent']:g}%，达到 {limit}% 的暂缓线，{when} 重置后继续"
+    return None
+
+
+def spent(project: Project, change_id: str | None) -> float:
+    return (load_state(project).get("_cost") or {}).get(change_id or "project", 0.0)
+
+
+def over_budget(project: Project, change_id: str | None) -> float | None:
+    """这个变更花掉的钱超过上限时，返回已花的金额。"""
+    limit = settings(project).get("max_cost_usd_per_change")
+    total = spent(project, change_id)
+    return total if limit and total >= limit else None
+
+
+# ---------- 待办箱：会话写不了主检出时的出路 ----------
+
+def enqueue(work_root: Path, argv: list[str]) -> Path:
+    path = work_root / OUTBOX
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": argv, "role": os.environ.get("AIPM_ROLE"), "change": os.environ.get("AIPM_CHANGE"),
+                            "task": os.environ.get("AIPM_TASK"), "at": now()}, ensure_ascii=False) + "\n")
+    return path
+
+
+def drain(project: Project, run_command) -> list[dict]:
+    """执行各工作区待办箱里的命令。由调度器调用，它不受会话沙箱的限制。run_command(argv) 返回 (退出码, 输出)。"""
+    done = []
+    base = project.root / project.config.get("worktrees_dir", ".aipm/worktrees")
+    for path in sorted(base.glob(f"*/*/{OUTBOX}")) if base.is_dir() else []:
+        entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        path.unlink()
+        for e in entries:
+            saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_STATE_ROOT")}
+            try:
+                for key, value in (("AIPM_ROLE", e.get("role")), ("AIPM_CHANGE", e.get("change")), ("AIPM_TASK", e.get("task")),
+                                   ("AIPM_STATE_ROOT", str(project.root))):
+                    os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+                code, output = run_command(e["argv"])
+            finally:
+                for key, value in saved.items():
+                    os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+            done.append({"argv": e["argv"], "role": e.get("role"), "change": e.get("change"), "ok": code == 0, "output": output.strip()})
+    return done
 
 
 def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
@@ -268,13 +425,154 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
         entry["runs"] += 1
         entry["no_progress"] = 0 if (result["ok"] and result["progressed"]) else entry["no_progress"] + 1
         entry["last"] = {k: result[k] for k in ("exit", "timed_out", "progressed", "log", "started_at")}
+        entry.pop("session", None)  # 失败或超时的会话不接续，下次从头开始
+        if result.get("session") and result["ok"]:
+            entry["session"] = result["session"]
+        if result.get("cost_usd"):
+            entry["cost_usd"] = round(entry.get("cost_usd", 0.0) + result["cost_usd"], 4)
+            totals = state.setdefault("_cost", {})
+            key = job.change_id or "project"
+            totals[key] = round(totals.get(key, 0.0) + result["cost_usd"], 4)
+        if result.get("quota"):
+            # 额度是整个账号共用的：和上一次看到的值相比涨了多少，记在这次会话和这个变更名下。
+            # 并行的会话、同时在用的其他 Claude 客户端都会算进来，所以单次的数只是近似
+            seen, used = state.setdefault("_quota", {}), {}
+            for name, w in result["quota"].items():
+                before = seen.get(name)
+                if before and before.get("resets_at") == w.get("resets_at") and w["percent"] > before["percent"]:
+                    used[name] = round(w["percent"] - before["percent"], 1)
+                seen[name] = w
+            result["quota_used"] = used
+            totals = state.setdefault("_quota_used", {}).setdefault(job.change_id or "project", {})
+            for name, delta in used.items():
+                totals[name] = round(totals.get(name, 0.0) + delta, 1)
         save_state(project, state)
+    log_event(project, "session" if job.kind == "agent" else "engine", job, **_session_fields(project, job, result),
+              no_progress=entry["no_progress"])
     return entry["no_progress"], entry["no_progress"] >= limit
+
+
+# ---------- 埋点：每次会话、每个引擎动作、每次暂停都记一行，供 aipm stats 汇总 ----------
+
+EVENTS = f"{STATE_DIR}/events.jsonl"
+
+
+def log_event(project: Project, type: str, job: Job | None = None, **fields) -> None:
+    """追加一条记录。只追加不修改；这个文件在 .aipm/ 下，不进 git。"""
+    entry = {"at": now(), "type": type}
+    if job:
+        entry.update(key=job.key, change=job.change_id, role=job.role, reason=job.reason)
+    entry.update({k: v for k, v in fields.items() if v is not None})
+    path = project.root / EVENTS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _session_fields(project: Project, job: Job, result: dict) -> dict:
+    fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "seconds", "turns", "cost_usd", "tokens",
+                                         "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log")}
+    if job.change_id:
+        change = project.change(job.change_id)
+        fields["lane"], fields["stage_after"] = fields["lane"] or change.status["lane"], change.status["stage"]
+        if job.role in ("architect", "reviewer"):  # 审查的走向：每次会话之后还剩几条阻断
+            review, blockers = _review_state(change)
+            fields["review"], fields["blockers_open"] = review, len(blockers)
+    return fields
+
+
+def events(project: Project, change_id: str | None = None) -> list[dict]:
+    path = project.root / EVENTS
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.is_file() else []
+    return [r for r in rows if change_id in (None, r.get("change"))]
+
+
+def stats(project: Project, change_id: str | None = None) -> dict:
+    """把埋点汇总成三张表：按模型和角色、按变更、需要注意的事。"""
+    rows = events(project, change_id)
+    sessions = [r for r in rows if r["type"] == "session"]
+
+    def total(group: list[dict]) -> dict:
+        tokens = lambda k: sum((r.get("tokens") or {}).get(k, 0) for r in group)
+        turns = [r["turns"] for r in group if r.get("turns")]
+        return {"sessions": len(group), "failed": sum(1 for r in group if not r.get("ok")), "timed_out": sum(1 for r in group if r.get("timed_out")),
+                "no_progress": sum(1 for r in group if not r.get("progressed")), "resumed": sum(1 for r in group if r.get("resumed")),
+                "avg_turns": round(sum(turns) / len(turns), 1) if turns else None,
+                "minutes": round(sum(r.get("seconds") or 0 for r in group) / 60, 1),
+                "cost_usd": round(sum(r.get("cost_usd") or 0 for r in group), 2),
+                "cache_write": tokens("cache_write"), "cache_read": tokens("cache_read"), "output": tokens("output"),
+                "quota_used": {w: round(sum((r.get("quota_used") or {}).get(w, 0) for r in group), 1)
+                               for w in sorted({w for r in group for w in (r.get("quota_used") or {})})}}
+
+    def grouped(key) -> dict:
+        out: dict = {}
+        for r in sessions:
+            out.setdefault(key(r), []).append(r)
+        return out
+
+    by_model_role = [{"model": m, "role": role, **total(g)} for (m, role), g in
+                     sorted(grouped(lambda r: (r.get("model") or r.get("model_configured") or "未知", r.get("role") or "")).items())]
+    by_change, attention = [], []
+    for cid, group in sorted(grouped(lambda r: r.get("change") or "项目").items()):
+        reviews = [r for r in group if r.get("role") == "reviewer" and r.get("review") is not None and r.get("stage") == "architect"]
+        row = {"change": cid, "lanes": sorted({r["lane"] for r in group if r.get("lane")}),
+               "models": sorted({r.get("model") or r.get("model_configured") or "未知" for r in group}), **total(group),
+               "review_rounds": len(reviews), "blockers_after_each_review": [r.get("blockers_open", 0) for r in reviews]}
+        if cid in project.change_ids():
+            all_crs = crs.all_crs(project.change(cid))
+            row["change_requests"] = {level: sum(1 for c in all_crs if c["level"] == level) for level in sorted({c["level"] for c in all_crs})}
+        by_change.append(row)
+    for r in rows:
+        who = f"{r.get('change') or '项目'} {r.get('role') or '引擎'}"
+        if r["type"] == "pause":
+            attention.append(f"{r['at']} {r.get('change') or '项目'} 被暂停：{r.get('why')}")
+        elif r["type"] == "hold":
+            attention.append(f"{r['at']} 暂缓启动会话：{r.get('why')}")
+        elif r["type"] == "session" and r.get("timed_out"):
+            attention.append(f"{r['at']} {who} 超时（{r.get('reason')}）。日志 {r.get('log')}")
+        elif r["type"] == "session" and not r.get("ok"):
+            attention.append(f"{r['at']} {who} 失败，退出码 {r.get('exit')}（{r.get('reason')}）。日志 {r.get('log')}")
+        elif r["type"] == "session" and not r.get("progressed"):
+            attention.append(f"{r['at']} {who} 没有进展（{r.get('reason')}）。日志 {r.get('log')}")
+        elif r["type"] == "engine" and not r.get("ok"):
+            attention.append(f"{r['at']} {who} 的动作没有完成（{r.get('reason')}）")
+    for row in by_change:
+        if row["review_rounds"] >= 2:
+            attention.append(f"{row['change']} 的技术方案审查了 {row['review_rounds']} 轮，每轮之后未解决的阻断数：{row['blockers_after_each_review']}")
+    return {"by_model_role": by_model_role, "by_change": by_change, "attention": attention, "events": len(rows)}
+
+
+def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] | None:
+    """技术方案审查了 thresholds.max_review_rounds 轮仍有未解决的阻断意见时，返回 (轮数, 阻断意见)。
+
+    architect 和 reviewer 每轮都会改文件，无进展检测发现不了它们谈不拢，所以单独数轮数。"""
+    change = project.change(change_id)
+    if change.status["stage"] != "architect" or change.status["state"] != "in_progress":
+        return None
+    review, blockers = _review_state(change)
+    rounds = (load_state(project).get(f"{change_id}:reviewer:review") or {}).get("runs", 0)
+    limit = (project.config.get("thresholds") or {}).get("max_review_rounds", 3)
+    return (rounds, blockers) if review == "已完成" and blockers and limit and rounds >= limit else None
+
+
+def escalate_review(project: Project, change_id: str, rounds: int, blockers: list[str]) -> str:
+    """审查谈不拢：暂停变更，把未解决的阻断意见交给人裁决。"""
+    why = f"技术方案审查了 {rounds} 轮仍有 {len(blockers)} 条未解决的阻断意见"
+    with project.change(change_id).locked_status() as status:
+        if status["state"] == "in_progress":
+            status["state"], status["blocked_reason"] = "blocked", why
+    log_event(project, "pause", change=change_id, why=why, blockers=blockers)
+    listed = "；".join(blockers[:5])
+    sig = maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
+                          summary=f"{change_id}：{why}：{listed}。看 tech-plan.md 的“审查结论”，裁决后用 aipm resume 继续（轮数从头计），"
+                                  f"或 aipm regress 退回上游修改 spec")
+    return sig["id"]
 
 
 def stall(project: Project, job: Job, count: int) -> str:
     """同一件事连续几次没有进展：停下来交给人，不再反复启动。"""
     why = f"连续 {count} 次没有进展：{job.role or '引擎'}（{job.reason}）"
+    log_event(project, "pause", job, why=why)
     if job.change_id:
         with project.change(job.change_id).locked_status() as status:
             if status["state"] == "in_progress":

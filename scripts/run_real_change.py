@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""用真实的 agent 让一个小变更从 design 一路走到发布确认。
+
+这是对整套流程和十个角色提示词的第一次真实检验。脚本做的事：
+
+1. 在一个新目录里建一个很小的真实项目（一个 Python 包和它的测试），配好 aipm、hook 和启动 agent 的命令。
+2. 以“提需求的人”的身份写好 intent（给 textkit 加一个 slugify 函数），提交并走到 design 阶段。
+3. 反复运行 aipm dispatch，让 designer、architect、reviewer、dev、test、releaser 依次或并行工作。
+4. 每到需要人审批的地方停下来，把要审的内容显示出来，等你输入 y 或 n。
+5. 变更卡住、被暂停或走完时结束，并写一份过程报告。
+
+用法（在普通终端里运行，不要在沙箱里）：
+
+    .venv/bin/python scripts/run_real_change.py --claude "$(which claude)"
+
+脚本不会执行 agent 写的发布脚本，走到“发布已确认”就停。项目目录会保留，路径在输出里。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src")]
+import yaml  # noqa: E402
+
+CHG = "CHG-0001"
+QUOTA = {"five_hour": "5 小时额度", "seven_day": "7 天额度", "seven_day_overage_included": "7 天额度（按模型）"}
+
+INTENT = """
+# Intent：给 textkit 加一个生成 URL 片段的函数
+
+## 1. 解决谁的问题
+
+使用 textkit 的开发者需要把文章标题变成可以放进 URL 的片段。现在每个人自己写，结果不一致：有人保留大写，有人留下连续的连字符。
+
+## 2. 核心价值
+
+一个行为明确的 `slugify` 函数，所有调用方得到相同的结果。
+
+## 3. 最小场景
+
+1. 开发者调用 `textkit.slugify("Hello, World!")`
+2. 得到 `hello-world`
+3. 把它拼进 URL
+
+## 4. 成功标准
+
+### SC-1 行为明确且一致
+
+- 表述：slugify 对同一输入总是给出同一结果，规则在文档字符串里写清楚
+- 是否可度量：否
+- 原因：这是一个库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断
+- 评估人：textkit 的维护者
+- 评估时间：合并后一周内
+
+## 5. 不做什么
+
+- 不处理非 ASCII 字符的音译（例如把中文转成拼音）
+- 不改动已有的 `word_count`
+
+## 6. AI 做的假设
+
+| # | 假设 | 如果不成立会影响什么 |
+|---|---|---|
+| 1 | 结果只包含小写字母、数字和连字符 | 需要重新定义允许的字符 |
+
+## 7. 待定问题
+
+- [x] 空字符串怎么处理？返回空字符串
+"""
+SUCCESS = [{"id": "SC-1", "statement": "slugify 对同一输入总是给出同一结果，规则写清楚", "measurable": False,
+            "reason": "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断",
+            "evaluation": {"by": "textkit 的维护者", "when": "合并后一周内"}}]
+
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+class Run:
+    def __init__(self, args) -> None:
+        self.args = args
+        self.root = Path(args.dir).resolve() if args.dir else Path(tempfile.mkdtemp(prefix="aipm-real-")).resolve() / "textkit"
+        self.bin = self.root.parent / f"{self.root.name}-bin"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("AIPM_")}
+        self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env['PATH']}"
+        self.timeline: list[str] = []
+        self.sessions = 0
+        self.cost = 0.0
+        self.quota, self.quota_used = {}, {}
+        self.started = time.time()
+
+    # ---------- 基础 ----------
+
+    def sh(self, *cmd: str, check: bool = True) -> subprocess.CompletedProcess:
+        r = subprocess.run(cmd, cwd=self.root, env=self.env, capture_output=True, text=True)
+        if check and r.returncode != 0:
+            raise SystemExit(f"命令失败：{' '.join(cmd)}\n{r.stdout}{r.stderr}")
+        return r
+
+    def aipm(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return self.sh("aipm", *args, check=check)
+
+    def status(self) -> dict:
+        return yaml.safe_load((self.root / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
+
+    def note(self, line: str) -> None:
+        self.timeline.append(f"- {time.strftime('%H:%M:%S')} {line}")
+        say(line)
+
+    # ---------- 准备项目 ----------
+
+    def setup(self) -> None:
+        if self.root.exists() and any(self.root.iterdir()):
+            raise SystemExit(f"{self.root} 不是空目录。换一个 --dir，或删掉它。")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.bin.mkdir(parents=True, exist_ok=True)
+        wrapper = self.bin / "aipm"
+        wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{REPO / "src"}" exec "{sys.executable}" -m aipm "$@"\n', encoding="utf-8")
+        hook = self.bin / "guard-hook"
+        hook.write_text(f'#!/bin/sh\nexec "{wrapper}" guard write\n', encoding="utf-8")
+        for f in (wrapper, hook):
+            f.chmod(0o755)
+
+        # 一个很小的真实项目
+        (self.root / "src" / "textkit").mkdir(parents=True)
+        (self.root / "src" / "textkit" / "__init__.py").write_text(
+            '"""textkit：一组处理文本的小函数。"""\n\n\ndef word_count(text: str) -> int:\n'
+            '    """按空白切分后的词数。"""\n    return len(text.split())\n', encoding="utf-8")
+        (self.root / "tests" / "unit").mkdir(parents=True)
+        (self.root / "tests" / "unit" / "test_word_count.py").write_text(
+            "from textkit import word_count\n\n\ndef test_word_count():\n    assert word_count('a b  c') == 3\n", encoding="utf-8")
+        (self.root / "CLAUDE.md").write_text(
+            "# textkit\n\n- Python 包在 `src/textkit/`，测试在 `tests/unit/`，用 pytest。\n"
+            f"- 运行测试：`PYTHONPATH=src {sys.executable} -m pytest -q tests`\n"
+            "- 公开函数都要有文档字符串，说明规则和边界情况。\n"
+            "- 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。\n", encoding="utf-8")
+        (self.root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")  # 否则会话跑测试留下的缓存会挡住合并
+        (self.root / ".claude").mkdir()
+        hooks = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": str(hook)}]}]}}
+        (self.root / ".claude" / "settings.json").write_text(json.dumps(hooks, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        self.sh("git", "init", "-q", "-b", "main")
+        self.sh("git", "config", "user.name", "aipm-agent")
+        self.sh("git", "config", "user.email", "aipm-agent@example.invalid")
+        self.aipm("init")
+
+        tools = ["Bash(aipm:*)", "Bash(git:*)", "Bash(python:*)", "Bash(python3:*)", f"Bash({sys.executable}:*)", "Bash(PYTHONPATH=src:*)",
+                 "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write", "Glob", "Grep"]
+        command = " ".join(["CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(self.args.claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
+                            "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"', "--permission-mode", "acceptEdits",
+                            "--allowedTools", *[shlex.quote(t) for t in tools],
+                            "--output-format", "stream-json", "--verbose", "--exclude-dynamic-system-prompt-sections",
+                            "--disable-slash-commands", "--strict-mcp-config",  # 让会话之间能共用缓存，见 02-engine.md 11.5
+                            "$AIPM_SESSION_ARGS", "--max-budget-usd", shlex.quote(self.args.budget)])
+        config = self.root / "aipm.yaml"
+        text = config.read_text(encoding="utf-8")
+        for old, new in (
+            ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
+            ('  test: ""', f"  test: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q tests')}"),
+            ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
+            ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
+            ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+        ):
+            if old not in text:
+                raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
+            text = text.replace(old, new)
+        config.write_text(text, encoding="utf-8")
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-q", "-m", "初始项目")
+
+        # 以提需求的人的身份写 intent
+        self.aipm("new", "--title", "给 textkit 加 slugify 函数", "--by", self.args.approver)
+        intent = self.root / "changes" / CHG / "intent.md"
+        head = intent.read_text(encoding="utf-8").split("\n---\n", 1)[0] + "\n---\n"
+        intent.write_text(head + INTENT, encoding="utf-8")
+        trace = self.root / "changes" / CHG / "trace.yaml"
+        trace.write_text(yaml.safe_dump({"change_id": CHG, "success_criteria": SUCCESS}, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-q", "-m", "intent")
+        r = self.aipm("submit", check=False)
+        if r.returncode != 0:
+            raise SystemExit(f"预置的 intent 没有通过 plan 阶段的闸门，脚本需要更新：\n{r.stdout}")
+        self.note("项目已建好，intent 已提交，等待审批")
+
+    # ---------- 人工审批 ----------
+
+    def show(self, rel: str, limit: int = 60) -> None:
+        path = self.root / rel
+        if not path.is_file():
+            return
+        lines = path.read_text(encoding="utf-8").splitlines()
+        say(f"\n----- {rel}（共 {len(lines)} 行" + (f"，显示前 {limit} 行" if len(lines) > limit else "") + "）-----")
+        say("\n".join(lines[:limit]))
+        say("----- 结束 -----")
+
+    def approve(self, stage: str) -> bool:
+        status = self.status()
+        say(f"\n===== 需要人审批：{stage} 阶段 =====")
+        for reason in status.get("approval_reasons") or []:
+            say(f"需要审批的原因：{reason}")
+        prefix = f"changes/{CHG}/"
+        if stage == "plan":
+            self.show(prefix + "intent.md")
+        elif stage == "design":
+            self.show(prefix + "spec.md", 90)
+        elif stage == "architect":
+            self.show(prefix + "tech-plan.md", 120)
+        elif stage == "deploy":
+            self.show(prefix + "deploy-plan.yaml")
+            plan = yaml.safe_load((self.root / prefix / "deploy-plan.yaml").read_text(encoding="utf-8")) or {}
+            for section in ("deploy", "verify", "rollback"):
+                first = ((plan.get(section) or {}).get("command") or "").split(" ")[0]
+                if "/" in first:
+                    self.show(first, 40)
+            say("\n注意：批准只是确认发布。这个脚本不会执行上面的发布脚本。")
+        if self.args.auto_approve:
+            answer = "y"
+            say("（--auto-approve：自动批准）")
+        else:
+            answer = input(f"批准 {stage} 阶段吗？[y/n] ").strip().lower()
+        if answer == "y":
+            r = self.aipm("approve", "--by", self.args.approver, check=False)
+            if r.returncode != 0 and "必须已提交" in (r.stdout + r.stderr):
+                # 引擎要求发布确认时工作区干净；状态文件之外的改动由 agent 提交，这里只补提交状态
+                self.sh("git", "add", "-A")
+                self.sh("git", "commit", "-q", "-m", "提交工作区", check=False)
+                r = self.aipm("approve", "--by", self.args.approver, check=False)
+            self.note(f"人批准了 {stage}：{(r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ''}")
+            return r.returncode == 0
+        reason = input("驳回的理由：").strip() or "需要修改"
+        self.aipm("reject", "--by", self.args.approver, "--reason", reason)
+        self.note(f"人驳回了 {stage}：{reason}")
+        return True
+
+    # ---------- 主循环 ----------
+
+    def loop(self) -> str:
+        for number in range(1, self.args.max_rounds + 1):
+            status = self.status()
+            stage, state = status["stage"], status["state"]
+            if state == "awaiting_approval":
+                if not self.approve(stage):
+                    return "审批没有成功，见上面的输出"
+                continue
+            if state == "blocked":
+                return f"变更被暂停：{status['blocked_reason']}"
+            if state in ("done", "cancelled"):
+                return f"变更已结束：{state}"
+            if stage == "maintain":
+                return "发布已确认，变更进入 maintain 阶段。完整走通"
+            say(f"\n===== 第 {number} 轮：{stage} 阶段 =====")
+            r = self.aipm("dispatch", "--json", check=False)
+            if r.returncode != 0:
+                return f"aipm dispatch 失败：{(r.stdout + r.stderr).strip()[-500:]}"
+            data = json.loads(r.stdout)
+            entry = data["rounds"][0]
+            self.quota, self.quota_used = data.get("quota") or {}, (data.get("quota_used") or {}).get(CHG) or {}
+            if not entry["jobs"]:
+                waiting = "；".join(w["reason"] for w in entry["waiting"]) or "没有说明"
+                return f"没有可以自动推进的事：{waiting}"
+            for job, result in zip(entry["jobs"], entry["results"]):
+                who = job["role"] or "引擎"
+                if job["kind"] == "engine":
+                    self.note(f"{who}：{job['reason']} → {'完成' if result['ok'] else '未完成'}。{result['note'][:300]}")
+                elif result.get("skipped"):
+                    self.note(f"{who}：跳过，{result['skipped']}")
+                else:
+                    self.sessions += 1
+                    outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
+                    cost = ""
+                    if result.get("cost_usd") is not None:
+                        self.cost += result["cost_usd"]
+                        t = result.get("tokens") or {}
+                        cost = (f"，{result['cost_usd']:.2f} 美元，{result.get('model')}，{result.get('turns')} 轮，"
+                                f"缓存写入 {t.get('cache_write', 0)} / 缓存读取 {t.get('cache_read', 0)} / 输出 {t.get('output', 0)} token")
+                        q = result.get("quota") or {}
+                        if q:
+                            used = result.get("quota_used") or {}
+                            cost += "，" + "，".join(f"{QUOTA.get(k, k)} {w['percent']:g}%" + (f"（+{used[k]:g}）" if used.get(k) else "") for k, w in sorted(q.items()))
+                    self.note(f"{who}：{job['reason']} → {outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}（日志 {result['log']}）")
+            for q in entry.get("queued") or []:
+                self.note(f"引擎代 {q['role']} 执行：aipm {' '.join(q['argv'])} → {'完成' if q['ok'] else '失败：' + q['output'][-200:]}")
+            after = self.status()
+            say(f"状态：{after['stage']} / {after['state']}" +
+                (f"，任务 {', '.join(f'{t} {v['status']}' for t, v in sorted(after['tasks'].items()))}" if after["tasks"] else ""))
+        return f"达到轮数上限 {self.args.max_rounds}，没有走完"
+
+    # ---------- 报告 ----------
+
+    def report(self, outcome: str) -> None:
+        status = self.status()
+        minutes = (time.time() - self.started) / 60
+        crs = sorted((self.root / "changes" / CHG / "change-requests").glob("CR-*.yaml"))
+        signals = sorted((self.root / "signals").glob("SIG-*.yaml")) if (self.root / "signals").is_dir() else []
+        guard = self.root / ".aipm" / "guard.log"
+        denials = guard.read_text(encoding="utf-8").splitlines() if guard.is_file() else []
+        lines = [
+            "# 真实 agent 运行报告", "",
+            f"- 结论：{outcome}",
+            f"- 最终状态：{status['stage']} / {status['state']}" + (f"（{status['blocked_reason']}）" if status["blocked_reason"] else ""),
+            f"- 启动的会话数：{self.sessions}，用时 {minutes:.1f} 分钟，agent 费用合计 {self.cost:.2f} 美元（按 API 单价换算的参考值）",
+            "- 订阅额度：" + ("；".join(f"{QUOTA.get(k, k)}现在 {w['percent']:g}%，这个变更占了约 {self.quota_used.get(k, 0):g} 个百分点" for k, w in sorted(self.quota.items()))
+                           or "会话没有报告额度占用"),
+            f"- 变更请求：{len(crs)} 个；信号：{len(signals)} 条；被 hook 拦截的写入：{len(denials)} 次",
+            f"- 审批记录：{'、'.join(f'{a['artifact']} {a['decision']}' for a in status['approvals']) or '无'}",
+            f"- 项目目录：{self.root}", "", "## 过程", "", *self.timeline, "",
+        ]
+        if denials:
+            lines += ["## 被 hook 拦截的写入", "", *[f"- {d}" for d in denials[:30]], ""]
+        for path in crs:
+            c = yaml.safe_load(path.read_text(encoding="utf-8"))
+            lines.append(f"- 变更请求 {c['id']}（{c['level']}，{c['status']}，{c['raised_by']} 提出）：{c['claim']}")
+        lines += ["", "## 埋点汇总（aipm stats）", "", "```", self.aipm("stats", check=False).stdout.strip(), "```"]
+        log = self.sh("git", "log", "--oneline", "--all", "-30", check=False).stdout.strip()
+        lines += ["", "## 提交记录", "", "```", log, "```", ""]
+        out = self.root / ".aipm" / "run-report.md"
+        out.parent.mkdir(exist_ok=True)
+        out.write_text("\n".join(lines), encoding="utf-8")
+        say("\n" + "\n".join(lines[:8]))
+        say(f"\n完整报告：{out}\n会话日志：{self.root / '.aipm' / 'agents' / 'logs'}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="用真实的 agent 跑一个完整的小变更")
+    parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径")
+    parser.add_argument("--dir", help="项目建在哪里；默认在临时目录里新建")
+    parser.add_argument("--budget", default="2.00", help="每次会话的费用上限（美元），默认 2.00")
+    parser.add_argument("--minutes", type=int, default=15, help="每次会话的时限（分钟），默认 15")
+    parser.add_argument("--max-rounds", type=int, default=20, help="最多推进多少轮，默认 20")
+    parser.add_argument("--max-cost", default="10", help="整个变更在 agent 上的费用上限（美元），默认 10")
+    parser.add_argument("--approver", default=os.environ.get("USER") or "human", help="审批记录里的名字")
+    parser.add_argument("--auto-approve", action="store_true", help="遇到审批自动批准（只用于检查脚本本身）")
+    args = parser.parse_args()
+    if not args.claude or not Path(args.claude).is_file():
+        print("找不到 claude 命令。用 --claude 指定它的路径。", file=sys.stderr)
+        return 2
+    args.claude = str(Path(args.claude).resolve())
+
+    run = Run(args)
+    say(f"项目目录：{run.root}\nclaude：{args.claude}\n每次会话上限：{args.budget} 美元 / {args.minutes} 分钟，"
+        f"整个变更上限 {args.max_cost} 美元，最多 {args.max_rounds} 轮\n")
+    run.env["AIPM_GUARD_LOG"] = str(run.root / ".aipm" / "guard.log")
+    run.setup()
+    try:
+        outcome = run.loop()
+    except KeyboardInterrupt:
+        outcome = "被人中断"
+    run.report(outcome)
+    return 0 if "完整走通" in outcome else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
