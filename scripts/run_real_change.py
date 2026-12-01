@@ -31,8 +31,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src")]
 import yaml  # noqa: E402
+from aipm.release import script_path  # noqa: E402
 
 CHG = "CHG-0001"
+OTHERS = (".", f":(exclude)changes/{CHG}/status.yaml")  # 引擎状态文件之外的所有路径
+DIFF_LINES = 200  # 审批时最多显示多少行未提交的改动
+# 只给 releaser 的命令权限：让它能自己测试写好的脚本。不放开发布和回滚脚本，避免在会话里直接动主干。
+# 这只防误操作，不是安全边界：脚本内容是 releaser 自己写的
+RELEASER_TOOLS = ("Bash(bash -n scripts/release/*)", "Bash(bash scripts/release/rehearse*)", "Bash(bash scripts/release/verify*)")
 QUOTA = {"five_hour": "5 小时额度", "seven_day": "7 天额度", "seven_day_overage_included": "7 天额度（按模型）"}
 
 INTENT = """
@@ -143,6 +149,9 @@ class Run:
             "# textkit\n\n- Python 包在 `src/textkit/`，测试在 `tests/unit/`，用 pytest。\n"
             f"- 运行测试：`PYTHONPATH=src {sys.executable} -m pytest -q tests`\n"
             "- 公开函数都要有文档字符串，说明规则和边界情况。\n"
+            "- 发布脚本放在 `scripts/release/`：演练脚本的文件名以 `rehearse` 开头，发布后检查脚本以 `verify` 开头。"
+            "releaser 会话可以运行 `bash -n scripts/release/…`、`bash scripts/release/rehearse…`、`bash scripts/release/verify…`"
+            "（用相对路径，命令前不要加环境变量赋值）。发布和回滚脚本只在演练的临时副本里执行，不要对本仓库直接运行。\n"
             "- 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。\n", encoding="utf-8")
         (self.root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")  # 否则会话跑测试留下的缓存会挡住合并
         (self.root / ".claude").mkdir()
@@ -156,9 +165,11 @@ class Run:
 
         tools = ["Bash(aipm:*)", "Bash(git:*)", "Bash(python:*)", "Bash(python3:*)", f"Bash({sys.executable}:*)", "Bash(PYTHONPATH=src:*)",
                  "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write", "Glob", "Grep"]
-        command = " ".join(["CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(self.args.claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
+        by_role = (f'if [ "$AIPM_ROLE" = releaser ]; then set -- {" ".join(shlex.quote(t) for t in RELEASER_TOOLS)}; '
+                   "else set --; fi;")
+        command = " ".join([by_role, "CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(self.args.claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
                             "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"', "--permission-mode", "acceptEdits",
-                            "--allowedTools", *[shlex.quote(t) for t in tools],
+                            "--allowedTools", *[shlex.quote(t) for t in tools], '"$@"',
                             "--output-format", "stream-json", "--verbose", "--exclude-dynamic-system-prompt-sections",
                             "--disable-slash-commands", "--strict-mcp-config",  # 让会话之间能共用缓存，见 02-engine.md 11.5
                             "$AIPM_SESSION_ARGS", "--max-budget-usd", shlex.quote(self.args.budget)])
@@ -203,11 +214,8 @@ class Run:
         say("\n".join(lines[:limit]))
         say("----- 结束 -----")
 
-    def approve(self, stage: str) -> bool:
-        status = self.status()
-        say(f"\n===== 需要人审批：{stage} 阶段 =====")
-        for reason in status.get("approval_reasons") or []:
-            say(f"需要审批的原因：{reason}")
+    def show_stage(self, stage: str) -> None:
+        """显示这个阶段要审的内容。"""
         prefix = f"changes/{CHG}/"
         if stage == "plan":
             self.show(prefix + "intent.md")
@@ -218,28 +226,75 @@ class Run:
         elif stage == "deploy":
             self.show(prefix + "deploy-plan.yaml")
             plan = yaml.safe_load((self.root / prefix / "deploy-plan.yaml").read_text(encoding="utf-8")) or {}
-            for section in ("deploy", "verify", "rollback"):
-                first = ((plan.get(section) or {}).get("command") or "").split(" ")[0]
-                if "/" in first:
-                    self.show(first, 40)
+            commands = [(plan.get(section) or {}).get("command") for section in ("deploy", "verify", "rollback")]
+            commands.append((plan.get("rollback") or {}).get("rehearsal_command"))
+            for script in dict.fromkeys(script_path(c or "") for c in commands):
+                if script:
+                    self.show(script, 40)
             say("\n注意：批准只是确认发布。这个脚本不会执行上面的发布脚本。")
+
+    def show_uncommitted(self) -> bool:
+        """显示发布确认之前还没提交的改动（引擎自己的状态文件除外）。没有时返回 False。"""
+        git = ("git", "-c", "core.quotepath=off")
+        listed = self.sh(*git, "status", "--porcelain", "--untracked-files=all", "--", *OTHERS).stdout.rstrip()
+        if not listed:
+            return False
+        say("\n注意：工作区有未提交的改动。要批准就得先提交它们，它们会进入被确认发布的版本：")
+        say(listed)
+        diff = self.sh(*git, "diff", "HEAD", "--", *OTHERS).stdout.rstrip().splitlines()  # 包括文件权限的变化
+        if diff:
+            say("\n".join(diff[:DIFF_LINES]))
+        if len(diff) > DIFF_LINES:
+            say(f"（只显示前 {DIFF_LINES} 行，共 {len(diff)} 行。完整内容：git -C {shlex.quote(str(self.root))} diff HEAD）")
+        for line in listed.splitlines():
+            if line.startswith("?? "):
+                self.show(line[3:])
+        return True
+
+    def decide(self, question: str) -> str | None:
+        """问人批准还是驳回。批准返回 None，驳回返回理由。含糊的输入重新问，不当成决定。"""
+        while True:
+            answer = input(f"{question}[y/n] ").strip().lower()
+            if answer == "y":
+                return None
+            if answer != "n":
+                say("请输入 y 或 n。")
+                continue
+            reason = input("驳回的理由（直接回车返回上一步）：").strip()
+            if reason.lower() in ("y", "n"):
+                say(f"理由只写了“{reason}”，像是误输入，没有驳回。")
+            elif reason:
+                return reason
+
+    def approve(self, stage: str) -> bool:
+        status = self.status()
+        say(f"\n===== 需要人审批：{stage} 阶段 =====")
+        for reason in status.get("approval_reasons") or []:
+            say(f"需要审批的原因：{reason}")
+        self.show_stage(stage)
+        dirty = stage == "deploy" and self.show_uncommitted()
         if self.args.auto_approve:
-            answer = "y"
+            if dirty:
+                say("（--auto-approve 不提交没有人看过的改动，审批停在这里）")
+                return False
             say("（--auto-approve：自动批准）")
+            rejected = None
         else:
-            answer = input(f"批准 {stage} 阶段吗？[y/n] ").strip().lower()
-        if answer == "y":
+            rejected = self.decide(f"提交上面这些改动并批准 {stage} 阶段吗？" if dirty else f"批准 {stage} 阶段吗？")
+        if rejected is None:
+            if dirty:
+                self.sh("git", "add", "-A", "--", *OTHERS)
+                self.sh("git", "commit", "-q", "-m", "发布确认前提交工作区改动")
+                self.note("发布确认前提交了工作区改动")
             r = self.aipm("approve", "--by", self.args.approver, check=False)
-            if r.returncode != 0 and "必须已提交" in (r.stdout + r.stderr):
-                # 引擎要求发布确认时工作区干净；状态文件之外的改动由 agent 提交，这里只补提交状态
-                self.sh("git", "add", "-A")
-                self.sh("git", "commit", "-q", "-m", "提交工作区", check=False)
-                r = self.aipm("approve", "--by", self.args.approver, check=False)
-            self.note(f"人批准了 {stage}：{(r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ''}")
+            output = (r.stdout + r.stderr).strip()
+            if r.returncode != 0:
+                say(output)
+            verdict = "人批准了" if r.returncode == 0 else "批准没有成功："
+            self.note(f"{verdict} {stage}：{output.splitlines()[0] if output else ''}")
             return r.returncode == 0
-        reason = input("驳回的理由：").strip() or "需要修改"
-        self.aipm("reject", "--by", self.args.approver, "--reason", reason)
-        self.note(f"人驳回了 {stage}：{reason}")
+        self.aipm("reject", "--by", self.args.approver, "--reason", rejected)
+        self.note(f"人驳回了 {stage}：{rejected}")
         return True
 
     # ---------- 主循环 ----------
@@ -353,7 +408,7 @@ def main() -> int:
     run.setup()
     try:
         outcome = run.loop()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         outcome = "被人中断"
     run.report(outcome)
     return 0 if "完整走通" in outcome else 1
