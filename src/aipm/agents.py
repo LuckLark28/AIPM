@@ -69,6 +69,18 @@ def _gate_failures(change: Change, stage: str) -> list[str]:
     return out
 
 
+def _rejections(status: dict, stage: str) -> list[str]:
+    """这个阶段最近一次审批是驳回时，返回要告诉 agent 的话。之后批准过或因退回作废了就不再提。"""
+    latest: dict[str, dict] = {}
+    for a in status.get("approvals", []):
+        if a.get("stage") == stage:
+            latest[a["artifact"]] = a
+    # 一次驳回会给每个文档（deploy 阶段还有发布确认）各记一条，同一个理由只说一次
+    said = dict.fromkeys((a["by"], a.get("comment") or "没有写理由") for a in latest.values() if a["decision"] == "rejected")
+    return [f"上一次提交被 {by} 驳回，理由：{comment}。按理由修改后再提交；认为不需要修改时，在提交的文档里写明依据，不要原样重新提交"
+            for by, comment in said]
+
+
 def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiting]]:
     status = change.status
     cid, stage, state, root = change.id, status["stage"], status["state"], project.root
@@ -84,21 +96,22 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:
         return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, details or [])
 
+    todo = lambda: _rejections(status, stage) + _gate_failures(change, stage)  # 审批阶段的任务说明
     if stage == "plan":
         if status["origin"]["type"] == "human":
             return [], [Waiting(cid, "plan 阶段需要和提需求的人对话，不自动启动")]
-        return [agent("planner", "根据来源信号和候选起草 intent", "draft", details=_gate_failures(change, stage))], []
+        return [agent("planner", "根据来源信号和候选起草 intent", "draft", details=todo())], []
     if stage == "design":
-        return [agent("designer", "根据 intent 编写 spec", "draft", details=_gate_failures(change, stage))], []
+        return [agent("designer", "根据 intent 编写 spec", "draft", details=todo())], []
     if stage == "architect":
         review, blockers = _review_state(change)
         if review == "待审查":
             return [agent("reviewer", "审查技术方案", "review")], []
-        details = [f"未解决的阻断意见：{b}" for b in blockers] + _gate_failures(change, stage)
+        details = [f"未解决的阻断意见：{b}" for b in blockers] + todo()
         reason = "根据审查意见和闸门结果修改技术方案" if review == "已完成" else "编写技术方案、契约和追溯链"
         return [agent("architect", reason, "draft", details=details)], []
     if stage == "deploy":
-        return [agent("releaser", "编写发布方案和发布、回滚脚本", "plan", details=_gate_failures(change, stage))], []
+        return [agent("releaser", "编写发布方案和发布、回滚脚本", "plan", details=todo())], []
     if stage == "maintain":
         return [], [Waiting(cid, "线上观察中，由 aipm monitor run 定时检查")]
     if stage != "develop":

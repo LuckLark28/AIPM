@@ -153,6 +153,41 @@ def test_releaser_gets_the_failing_release_gates(started, monkeypatch):
     assert job["role"] == "releaser" and any(d.startswith("R5") for d in job["details"])
 
 
+# ---------- 驳回之后 ----------
+
+def rejection_lines(ws) -> list[str]:
+    return [d for d in dispatch(ws, "--dry-run")[0]["jobs"][0]["details"] if "驳回" in d]
+
+
+def test_rejection_reason_reaches_the_agent_until_the_stage_passes(ws):
+    ws.to_design()
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert rejection_lines(ws) == []
+    assert ws.run("submit")[0] == 0
+    assert ws.run("reject", "--by", "alice", "--reason", "缺少空输入的验收标准")[0] == 0
+    [line] = rejection_lines(ws)
+    assert "alice" in line and "缺少空输入的验收标准" in line
+
+    # 再次被驳回：只带最新的理由
+    assert ws.run("submit")[0] == 0
+    assert ws.run("reject", "--by", "bob", "--reason", "示例和规则对不上")[0] == 0
+    [line] = rejection_lines(ws)
+    assert "示例和规则对不上" in line and "缺少空输入" not in line
+
+    # 通过之后进入下一阶段，旧理由不再带给后面的角色
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    assert rejection_lines(ws) == []
+
+
+def test_release_rejection_reaches_the_releaser_once(deploying):
+    assert deploying.run("submit")[0] == 0
+    assert deploying.run("reject", "--by", "alice", "--reason", "回滚演练没有覆盖重新发布")[0] == 0
+    job = dispatch(deploying, "--dry-run")[0]["jobs"][0]
+    assert job["role"] == "releaser"
+    assert len([d for d in job["details"] if "回滚演练没有覆盖重新发布" in d]) == 1  # 方案和发布确认两条记录只说一次
+
+
 # ---------- 启动会话 ----------
 
 def worker(task: str, rel: str) -> str:
