@@ -111,6 +111,27 @@ def say(text: str = "") -> None:
     print(text, flush=True)
 
 
+def fill_answers(text: str, decisions: list[str]) -> str:
+    """把“待定问题”一节里没勾的问题都勾上，并在这一节的末尾写上人的统一答复。
+
+    planner 每次列的问题措辞都不同，没法逐个对应，所以每个问题都指向同一份答复；下游角色读文档时一起读到。"""
+    lines, out, inside, level, filled = text.splitlines(), [], False, 0, False
+    block = ["", "**人的统一答复**（适用于上面每一个问题）：", "", *[f"{i}. {d}" for i, d in enumerate(decisions, 1)], ""]
+    for line in lines:
+        heading = re.match(r"^(#+)\s", line)
+        if heading and inside and len(heading.group(1)) <= level:
+            out += block
+            inside, filled = False, True
+        if heading and "待定问题" in line and not filled:
+            inside, level = True, len(heading.group(1))
+        if inside and re.match(r"^\s*[-*]\s+\[ \]\s*\S", line):
+            line = line.replace("[ ]", "[x]", 1) + " —— 答复见本节末尾“人的统一答复”"
+        out.append(line)
+    if inside:
+        out += block
+    return "\n".join(out) + "\n"
+
+
 def failures(note: str) -> str:
     """引擎动作的说明里带着整张闸门清单。去掉通过的项，只留下说明问题的那几行。"""
     return " ".join(" ".join(l.split()) for l in note.splitlines() if l.strip() and not l.lstrip().startswith("[通过]"))
@@ -582,6 +603,17 @@ class Scenario:
             if not questions:
                 return
             listed = "；".join(questions)
+            decisions = self.decisions()
+            seen = self.current.setdefault("answered", {}).setdefault(name, set())
+            if decisions and not set(questions) <= seen:
+                # 人的决定是预先写好的：代人填进文档。文档被重写、出现新问题时再填一次；
+                # 同样的问题填过之后还开着，说明填不进去，按下面的老办法交给真人
+                seen.update(questions)
+                path.write_text(fill_answers(path.read_text(encoding="utf-8"), decisions), encoding="utf-8")
+                self.git("add", "--", str(path.relative_to(self.root)))
+                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题")
+                self.human("approval", f"回答 {cid} 的 {name} 里的 {len(questions)} 个待定问题（按预先写好的决定）")
+                continue
             if not sys.stdin.isatty():
                 raise Halt(f"{cid} 的 {name} 里有 {len(questions)} 个待定问题要由人回答：{listed}")
             say(f"\n{cid} 的 {name} 里有待定问题，需要你来回答：")
@@ -594,6 +626,14 @@ class Scenario:
             if self.staged():
                 self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题")
                 self.human("approval", f"回答 {cid} 的 {name} 里的 {len(questions)} 个待定问题")
+
+    def decisions(self) -> list[str] | None:
+        """人对当前这个变更的决定：--answers 指定的文件优先，其次是场景数据里写好的。--ask 时不用，交给真人回答。"""
+        if self.args.ask:
+            return None
+        if self.args.answers:
+            return [l.strip() for l in Path(self.args.answers).read_text(encoding="utf-8").splitlines() if l.strip()]
+        return self.current.get("decisions")
 
     def approve(self, cid: str, stage: str) -> None:
         self.answer_questions(cid, stage)
@@ -726,7 +766,7 @@ class Scenario:
         else:
             flag.unlink(missing_ok=True)
         source = ("用户反馈" if spec.get("source") == "signal" else "人写的需求") + ("，假 agent" if scripted and not self.fake else "")
-        self.current = {"id": None, "title": spec["title"], "source": source,
+        self.current = {"id": None, "title": spec["title"], "source": source, "decisions": spec.get("decisions"),
                         "outcome": "", "sessions": 0, "cost": 0.0, "approvals": 0, "interventions": 0, "main_tests": "—",
                         "trace_tests": "—", "old_tests": [], "lane": "—"}
         self.changes.append(self.current)
@@ -931,6 +971,9 @@ def main() -> int:
     parser.add_argument("--max-rounds", type=int, default=30, help="每个变更最多推进多少轮，默认 30")
     parser.add_argument("--max-cost", default="10", help="每个变更在 agent 上的费用上限（美元），默认 10")
     parser.add_argument("--approver", default=os.environ.get("USER") or "human", help="审批记录里的名字")
+    parser.add_argument("--answers", metavar="文件", help="人对待定问题的统一答复，每行一条。给了就代人填进文档，不停下来问；"
+                                                        "不给时用场景数据里为第五个变更写好的决定")
+    parser.add_argument("--ask", action="store_true", help="遇到待定问题时停下来让你在终端里亲自回答，不用预先写好的决定")
     parser.add_argument("--expect", help="一个 JSON 文件，内容是 {故障: 结论}。记分结果与它不一致时以非零退出，用来防止引擎的行为悄悄变化")
     args = parser.parse_args()
     if args.agents == "real":
