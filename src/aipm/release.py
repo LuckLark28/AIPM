@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import posixpath
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -36,13 +38,49 @@ def load_plan(change: Change, commit: str | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _script(command: str) -> str | None:
-    """命令如果是运行仓库里的一个脚本，返回脚本路径。"""
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
+INTERPRETER = re.compile(rf"^(?:{'|'.join(SHELLS)}|python[\d.]*|node|ruby|perl)$")
+
+
+def script_path(command: str) -> str | None:
+    """命令如果是运行仓库里的一个脚本，返回脚本相对项目根目录的路径。
+
+    认得直接执行（scripts/x.sh）和经解释器执行（bash scripts/x.sh、python3 -u scripts/x.py）两种写法。
+    认不出的返回 None：内联代码、按模块名运行、仓库外的绝对路径、路径里有变量。只看第一条命令。"""
     try:
-        first = shlex.split(command)[0]
-    except (ValueError, IndexError):
+        words = shlex.split(command)
+    except ValueError:
         return None
-    return first if "/" in first and not first.startswith("/") else None
+    while words and (re.match(r"^[A-Za-z_]\w*=", words[0]) or posixpath.basename(words[0]) == "env"):
+        words.pop(0)
+    if not words:
+        return None
+    first = words.pop(0)
+    name = posixpath.basename(first)
+    if INTERPRETER.match(name):
+        while words and words[0].startswith("-"):
+            flag = words.pop(0)
+            if name in SHELLS:
+                if not flag.startswith("--") and "c" in flag:
+                    return None  # -c、-lc：后面是内联代码
+                takes_value = not flag.startswith("--") and flag.endswith("o")  # -o pipefail、-euo pipefail
+            elif name.startswith("python"):
+                if flag in ("-c", "-m"):
+                    return None
+                takes_value = flag in ("-W", "-X")
+            else:
+                if flag in ("-e", "-p"):
+                    return None
+                takes_value = False
+            if takes_value and words:
+                words.pop(0)
+        script = words[0] if words else ""
+    else:
+        script = first if "/" in first else ""
+    if not script or "$" in script or script.startswith("/"):
+        return None
+    script = posixpath.normpath(script)
+    return None if script.startswith("..") else script
 
 
 def plan_errors(change: Change) -> list[str]:
@@ -63,7 +101,7 @@ def plan_errors(change: Change) -> list[str]:
             if section != "verify":
                 errs.append(f"{label}命令不能为空")
             continue
-        script = _script(command)
+        script = script_path(command)
         if script is None:
             continue
         if not (root / script).is_file():

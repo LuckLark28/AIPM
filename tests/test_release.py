@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import yaml
 
+from aipm.release import script_path
 from conftest import TRACE_SC
 from test_deploy import PLAN, deploying, set_config, write_release_plan  # noqa: F401
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
@@ -276,3 +278,40 @@ def test_all_measurable_criteria_still_close_automatically(live):
     metric(live, 0.4)
     code, r = monitor(live, "2026-03-31T00:00:00Z")
     assert r["closed"] is True and live.status()["state"] == "done"
+
+
+# ---------- 经解释器调用的脚本同样要核对 ----------
+
+@pytest.mark.parametrize("command, expected", [
+    ("scripts/release/deploy.sh CHG-0001", "scripts/release/deploy.sh"),
+    ("./scripts/release/deploy.sh", "scripts/release/deploy.sh"),
+    ("bash scripts/release/deploy.sh CHG-0001", "scripts/release/deploy.sh"),
+    ("bash -euo pipefail scripts/release/deploy.sh", "scripts/release/deploy.sh"),
+    ("sh deploy.sh", "deploy.sh"),
+    ("DRY_RUN=1 env bash scripts/release/deploy.sh", "scripts/release/deploy.sh"),
+    ("/usr/bin/env python3 -u scripts/release/check.py", "scripts/release/check.py"),
+    (".venv/bin/python3.12 scripts/release/check.py", "scripts/release/check.py"),
+    ("bash -c 'echo ok'", None),
+    ("bash -lc scripts/x.sh", None),
+    ("python -m pytest tests", None),
+    ("node -e 'process.exit(0)'", None),
+    ("echo deployed", None),
+    ("kubectl rollout undo deploy/web", None),
+    ("/opt/deploy/run.sh", None),
+    ('bash "$SCRIPT"', None),
+    ("bash", None),
+    ("", None),
+])
+def test_script_path_in_a_command(command, expected):
+    assert script_path(command) == expected
+
+
+def test_scripts_run_through_an_interpreter_must_exist_and_be_committed(deploying):
+    bash = {key: dict(PLAN[key], command=f"bash {PLAN[key]['command']}") for key in ("deploy", "verify", "rollback")}
+    write_release_plan(deploying, **bash)
+    assert deploying.check()["R5"]["status"] == "pass"
+    write_release_plan(deploying, **dict(bash, rollback=dict(bash["rollback"], command="bash scripts/release/undo.sh")))
+    assert "回滚命令引用的脚本不存在：scripts/release/undo.sh" in r5(deploying)
+    write_release_plan(deploying, **bash)
+    (deploying.root / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
+    assert "回滚脚本还没有提交：scripts/release/rollback.sh" in r5(deploying)
