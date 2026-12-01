@@ -101,7 +101,7 @@ def test_l1_change_request_end_to_end(started, monkeypatch):
     code, out = started.run("develop", "merge")
     assert code == 0, out
     checks = started.check()
-    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {f"V{i}": "pass" for i in range(1, 7)}
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip"}
     assert started.run("submit")[0] == 0 and started.status()["stage"] == "deploy"
 
 

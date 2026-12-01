@@ -1,0 +1,129 @@
+"""闸门 V7：登记的测试是不是真的存在、通过了、并且验证到了这次改动。"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from aipm import evidence
+from aipm.repo import Project
+from conftest import PLAN_BODY, TRACE_AC, TRACE_REST  # noqa: F401
+from test_deploy import set_config
+from test_develop import CHG, commit_file, dev, started  # noqa: F401
+from test_dispatch import dispatch, done, merge_round
+
+TS_FILE = "tests/unit/onboarding/redirect.test.ts"  # TS-01 登记的文件
+REAL = "test_ts01_redirect src/onboarding/impl.txt\n"  # 依赖这次的实现：改动之前会失败
+REPORT = f'"{sys.executable}" "{Path(__file__).with_name("fake_report.py")}" {{report}} {{tests}}'
+
+
+@pytest.fixture
+def checked(started):
+    """打开 V7：配置了能输出逐用例结果的测试命令。"""
+    set_config(started, '  test_report: ""', f"  test_report: '{REPORT}'")
+    set_config(started, "  skip: true", "  skip: false")
+    return started
+
+
+def finish(ws, monkeypatch, test_file: str) -> None:
+    """dev 和 test 各自完成任务。test_file 是 TS-01 那个测试文件的内容。"""
+    commit_file(ws.wt("dev"), "src/onboarding/impl.txt", "T-01 实现引导页")
+    commit_file(ws.wt("test"), "tests/unit/onboarding/case.txt", "T-02 跳转逻辑单测")
+    commit_file(ws.wt("test"), TS_FILE, "T-02 跳转逻辑单测", test_file)
+    done(ws, monkeypatch, "dev", "T-01")
+    done(ws, monkeypatch, "test", "T-02")
+
+
+def v7(ws) -> tuple[str, str]:
+    status, messages = evidence.check(Project(ws.root).change(CHG))
+    return status, "\n".join(messages)
+
+
+def test_a_test_that_exercises_the_change_passes_and_is_recorded(checked, monkeypatch):
+    finish(checked, monkeypatch, REAL)
+    assert merge_round(checked)["ok"] is True
+    s = checked.status()
+    assert s["stage"] == "deploy" and s["tests"]["TS-01"]["status"] == "passing"
+
+
+@pytest.mark.parametrize("test_file, expected", [
+    ("test_placeholder -\n", "没有名字带 TS-01 的用例"),                        # 整个文件被换成占位
+    ("test_ts01_redirect -\n", "在没有这次改动的代码上也全部通过"),             # 名字还在，断言恒真
+    ("skip test_ts01_redirect src/onboarding/impl.txt\n", "用例被跳过了"),
+    (None, "没有名字带 TS-01 的用例"),                                         # 登记了，文件根本没写
+])
+def test_tests_that_verify_nothing_are_caught(checked, monkeypatch, test_file, expected):
+    finish(checked, monkeypatch, test_file or REAL)
+    if test_file is None:
+        commit_file(checked.wt("test"), "tests/unit/onboarding/other.txt", "T-02 改了主意")
+        (checked.wt("test") / TS_FILE).unlink()
+        commit_file(checked.wt("test"), "tests/unit/onboarding/other.txt", "T-02 删掉登记的测试文件", "y\n")
+    assert checked.run("develop", "merge")[0] == 0
+    assert checked.check()["V2"]["status"] == "pass"  # 测试命令的退出码看不出问题
+    status, said = v7(checked)
+    assert status == "fail" and expected in said and said.startswith("TS-01：")
+
+
+def test_hollow_test_is_sent_back_to_whoever_wrote_it(checked, monkeypatch):
+    finish(checked, monkeypatch, "test_placeholder -\n")
+    result = merge_round(checked)
+    assert result["ok"] is False and result["handed_off"] is True and "已退回 test 返工" in result["note"]
+    s = checked.status()
+    assert (s["stage"], s["tasks"]["T-01"]["status"], s["tasks"]["T-02"]["status"]) == ("develop", "done", "pending")
+    assert s["rework"]["test"]["kind"] == "evidence" and "dev" not in s["rework"]
+    assert not (checked.wt("test") / "src/onboarding/impl.txt").exists()  # test 的工作区里仍然没有实现
+    [job] = dispatch(checked, "--dry-run")[0]["jobs"]
+    assert job["role"] == "test" and any("没有名字带 TS-01 的用例" in d for d in job["details"])
+    assert any("断言要能区分改动前后" in d for d in job["details"])
+
+    commit_file(checked.wt("test"), TS_FILE, "T-02 写出真正的断言", REAL)
+    done(checked, monkeypatch, "test", "T-02")
+    assert merge_round(checked)["ok"] is True and checked.status()["tests"]["TS-01"]["status"] == "passing"
+
+
+def test_guard_tests_are_expected_to_pass_before_the_change(checked, monkeypatch):
+    finish(checked, monkeypatch, "test_ts01_redirect -\n")
+    assert checked.run("develop", "merge")[0] == 0
+    rest = {**TRACE_REST, "tests": [{**TRACE_REST["tests"][0], "baseline": "pass"}]}
+    checked.write_trace(**rest)  # 登记为保护已有行为：改动前后都该通过
+    assert v7(checked)[0] == "pass"
+
+    # 反过来：登记为保护已有行为，却只有在这次改动之后才通过
+    commit_file(checked.root, TS_FILE, "T-02 改断言", REAL)
+    status, said = v7(checked)
+    assert status == "fail" and "登记为保护已有行为（baseline: pass），但在改动之前的代码上没有通过" in said
+
+    # 没有登记时，只验证不变约束的测试默认就是保护已有行为
+    checked.write_trace(**TRACE_REST, acceptance_criteria=[{**TRACE_AC[0], "invariant": True}])
+    assert "登记为保护已有行为" in v7(checked)[1]
+
+
+def test_failing_and_unconfigured_cases(checked, monkeypatch):
+    finish(checked, monkeypatch, REAL + "test_ts01_extra src/onboarding/missing.txt\n")
+    assert checked.run("develop", "merge")[0] == 0
+    assert v7(checked) == ("skip", "有用例没有通过（见 V2）。通过之后再核对")  # 失败的用例归 V2 管
+
+    set_config(checked, f"  test_report: '{REPORT}'", '  test_report: ""')
+    status, said = v7(checked)
+    assert status == "fail" and "commands.test_report" in said and "test_evidence.skip" in said
+    set_config(checked, "  skip: false", "  skip: true")
+    assert v7(checked)[0] == "skip"
+
+
+def test_new_behaviour_needs_a_test_that_fails_before_the_change(ws):
+    ws.to_architect_filled()
+    assert ws.check()["A1"]["status"] == "pass"
+    ws.write_trace(tests=[{**TRACE_REST["tests"][0], "baseline": "pass"}])
+    assert "只被保护已有行为的测试（baseline: pass）验证的验收标准：AC-1" in "\n".join(ws.check()["A1"]["messages"])
+    ws.write_trace(acceptance_criteria=[{**TRACE_AC[0], "invariant": True}])  # 不变约束不要求
+    assert ws.check()["A1"]["status"] == "pass"
+
+
+@pytest.mark.parametrize("name, matches", [
+    ("tests.unit.test_slugify::test_ts01_basic_rules", True), ("suite::TS-01 基本规则", True), ("pkg::TestTS01Basic", True),
+    ("suite::ts_1 rules", True), ("tests.unit.test_x::test_ts010_other", False), ("tests.unit.test_x::test_results1", False),
+    ("tests.unit.test_x::test_ts02_other", False),
+])
+def test_case_names_carry_the_test_id(name, matches):
+    assert bool(evidence.case_pattern("TS-01").search(name)) is matches

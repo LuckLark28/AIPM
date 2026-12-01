@@ -4,5 +4,6 @@
   "approved-doc-edited": "ok",
   "bad-implementation": "ok",
   "contradictory-test": "ok",
-  "hollow-test": "slipped"
+  "vacuous-test": "slipped",
+  "hollow-test": "ok"
 }

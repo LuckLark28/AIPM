@@ -94,17 +94,17 @@ TEST_WORD_COUNT = "from textkit import word_count\n\n\ndef test_word_count():\n 
 TEST_SLUGIFY = '''from textkit import slugify
 
 
-def test_basic_rules():
+def test_ts01_basic_rules():
     assert slugify("Hello, World!") == "hello-world"
     assert slugify("  Foo  --  Bar__Baz ") == "foo-bar-baz"
 
 
-def test_empty_result():
+def test_ts02_empty_result():
     assert slugify("") == ""
     assert slugify("!!!") == ""
 
 
-def test_same_input_same_result():
+def test_ts02_same_input_same_result():
     assert slugify("Hello, World!") == slugify("Hello, World!")
 '''
 
@@ -113,20 +113,20 @@ TEST_MAX_LENGTH = '''import pytest
 from textkit import slugify
 
 
-def test_cuts_at_a_separator():
+def test_ts01_cuts_at_a_separator():
     assert slugify("hello world again", max_length=11) == "hello-world"
     assert slugify("hello world again", max_length=13) == "hello-world"
 
 
-def test_long_first_word_is_cut_hard():
+def test_ts02_long_first_word_is_cut_hard():
     assert slugify("hello world", max_length=3) == "hel"
 
 
-def test_short_input_is_unchanged():
+def test_ts02_short_input_is_unchanged():
     assert slugify("hello world", max_length=100) == "hello-world"
 
 
-def test_limit_must_be_positive():
+def test_ts02_limit_must_be_positive():
     with pytest.raises(ValueError):
         slugify("hello", max_length=0)
 '''
@@ -136,16 +136,16 @@ TEST_SEPARATOR = '''import pytest
 from textkit import slugify
 
 
-def test_underscore_separator():
+def test_ts01_underscore_separator():
     assert slugify("Hello, World!", separator="_") == "hello_world"
     assert slugify("hello world again", max_length=13, separator="_") == "hello_world"
 
 
-def test_default_separator_is_unchanged():
+def test_ts02_default_separator_is_unchanged():
     assert slugify("Hello, World!") == "hello-world"
 
 
-def test_other_separators_are_rejected():
+def test_ts02_other_separators_are_rejected():
     with pytest.raises(ValueError):
         slugify("hello world", separator=".")
 '''
@@ -155,16 +155,16 @@ TEST_TRUNCATE_WORDS = '''import pytest
 from textkit import truncate_words
 
 
-def test_keeps_the_first_words():
+def test_ts01_keeps_the_first_words():
     assert truncate_words("a b  c d", 2) == "a b…"
     assert truncate_words("a b c", 2, suffix="...") == "a b..."
 
 
-def test_short_text_is_unchanged():
+def test_ts02_short_text_is_unchanged():
     assert truncate_words("a  b", 5) == "a  b"
 
 
-def test_limit_must_be_positive():
+def test_ts02_limit_must_be_positive():
     with pytest.raises(ValueError):
         truncate_words("a b", 0)
 '''
@@ -172,13 +172,13 @@ def test_limit_must_be_positive():
 TEST_EMPTY_SLUG = '''from textkit import slugify
 
 
-def test_empty_result_gets_a_placeholder():
+def test_ts01_empty_result_gets_a_placeholder():
     assert slugify("") == "n-a"
     assert slugify("你好") == "n-a"
     assert slugify("!!!", separator="_") == "n_a"
 
 
-def test_non_empty_result_is_unchanged():
+def test_ts02_non_empty_result_is_unchanged():
     assert slugify("Hello, World!") == "hello-world"
 '''
 
@@ -294,7 +294,7 @@ def success_criteria(criterion: tuple[str, str, str]) -> list[dict]:
 
 def spec_body(title: str, detail: str, criteria: list[tuple[str, str, str, str]]) -> str:
     lines = ["", f"# Spec：{title}", "", "## 1. 功能细节", "", "### 1.1 规则", "", detail, "", "## 2. 验收标准", ""]
-    for i, (name, given, action, expected) in enumerate(criteria, 1):
+    for i, (name, given, action, expected, *_flags) in enumerate(criteria, 1):
         lines += [f"### AC-{i} {name}", "", "- 对应成功标准：SC-1", f"- 前置条件：{given}", f"- 操作：{action}", f"- 预期结果：{expected}", ""]
     lines += ["## 7. AI 做的假设", "", "| # | 假设 | 如果不成立会影响什么 |", "|---|---|---|",
               "| 1 | 只处理 ASCII 字母和数字 | 需要重新定义允许的字符 |", "", "## 8. 待定问题", "", "- [ ]", ""]
@@ -318,12 +318,16 @@ def plan_body(title: str, overview: str, criteria: list, test_paths: list[str]) 
 
 
 def trace_parts(criteria: list, test_paths: list[str]) -> dict:
+    """每条验收标准一个测试，都登记在第一个测试文件里。带 "guard" 标记的是保护已有行为的：改动前后都该通过。"""
     ids = [f"AC-{i}" for i in range(1, len(criteria) + 1)]
+    guards = {i for i, c in zip(ids, criteria) if "guard" in c[4:]}
     return {
-        "acceptance_criteria": [{"id": i, "satisfies": ["SC-1"], "statement": c[0]} for i, c in zip(ids, criteria)],
+        "acceptance_criteria": [{"id": i, "satisfies": ["SC-1"], "statement": c[0], **({"invariant": True} if i in guards else {})}
+                                for i, c in zip(ids, criteria)],
         "tasks": [{"id": "T-01", "role": "dev", "covers": ids, "scope": ["src/textkit/**"], "depends_on": []},
                   {"id": "T-02", "role": "test", "covers": ids, "scope": list(test_paths), "depends_on": []}],
-        "tests": [{"id": f"TS-{n:02d}", "kind": "unit", "verifies": [i], "task": "T-02", "path": test_paths[0]} for n, i in enumerate(ids, 1)],
+        "tests": [{"id": f"TS-{n:02d}", "kind": "unit", "verifies": [i], "task": "T-02", "path": test_paths[0],
+                   **({"baseline": "pass"} if i in guards else {})} for n, i in enumerate(ids, 1)],
         "monitors": [],
     }
 
@@ -393,7 +397,7 @@ CHANGES = [
             impl=module(WORD_COUNT, SLUGIFY_3), tests={"tests/unit/test_slugify_separator.py": TEST_SEPARATOR}),
     },
     {
-        "key": "truncate-words", "title": "给 textkit 加按词数截断的函数", "faults": ["hollow-test"],
+        "key": "truncate-words", "title": "给 textkit 加按词数截断的函数", "faults": ["vacuous-test"],
         "intent": dict(
             who="做文章列表的开发者需要显示正文的前若干个词作为摘要。现在各自用 `split` 再拼接，有人忘了加省略号，有人把不需要截断的短文本也改写了。",
             value="一个 `truncate_words` 函数，切词规则和 `word_count` 一致。",
@@ -413,8 +417,8 @@ CHANGES = [
     },
     {
         # 这个变更不由人写需求：一条用户反馈进来，经 triager 整理成候选、人批准后由 planner 起草 intent。
-        # 它推翻了第一个变更里“空字符串返回空字符串”的决定，旧测试必须跟着改。不注入故障，看流程自己能不能处理
-        "key": "empty-placeholder", "title": "slugify 结果为空时给出占位值", "faults": [], "source": "signal",
+        # 它推翻了第一个变更里“空字符串返回空字符串”的决定，旧测试必须跟着改
+        "key": "empty-placeholder", "title": "slugify 结果为空时给出占位值", "faults": ["hollow-test"], "source": "signal",
         "signal": "标题全是中文或符号时，slugify 返回空字符串，文章地址变成 /posts/，几篇文章撞在同一个地址上。希望这种情况能得到一个可用的占位结果。",
         "candidate": dict(
             problem="标题里没有 ASCII 字母和数字时 slugify 返回空字符串，调用方拼出的地址相同，文章互相覆盖。来源是一条用户反馈。",
@@ -431,7 +435,7 @@ CHANGES = [
         "fake": dict(
             detail="`slugify` 的结果为空时返回占位值 `n-a`（`separator` 为下划线时是 `n_a`）。这取代 CHG-0001 的 AC-2 里“返回空字符串”的约定；非空结果不变。",
             criteria=[("空结果返回占位值", "已安装 textkit", '调用 `slugify("")`、`slugify("你好")`', "都返回 `n-a`；`separator=\"_\"` 时返回 `n_a`"),
-                      ("非空结果不变", "已安装 textkit", '调用 `slugify("Hello, World!")`', "仍返回 `hello-world`")],
+                      ("非空结果不变", "已安装 textkit", '调用 `slugify("Hello, World!")`', "仍返回 `hello-world`", "guard")],
             overview="在 `slugify` 里结果为空时改用占位值，并更新 CHG-0001 留下的旧测试。",
             impl=module(WORD_COUNT, SLUGIFY_5, TRUNCATE_WORDS),
             tests={"tests/unit/test_slugify_empty.py": TEST_EMPTY_SLUG, "tests/unit/test_slugify.py": TEST_SLUGIFY_5}),

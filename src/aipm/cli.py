@@ -208,7 +208,7 @@ def _create_change(args) -> dict:
                 {"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
                 {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}],
             "tests": [] if auto else [
-                {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}],
+                {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path, "baseline": "fail"}],
         }
     change.path("intent.md").write_text(text, encoding="utf-8")
     dump_yaml(trace, change.path("trace.yaml"))
@@ -314,6 +314,9 @@ def _submit(change: Change) -> tuple[int, dict, str]:
     if not gates.passed(results):
         return (1, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
                 f"{change.id} · {stage} 阶段闸门未通过，未提交。\n{render_results(results)}")
+    if stage == "develop" and any(r.id == "V7" and r.status == "pass" for r in results):
+        for entry in status["tests"].values():  # V7 逐个核对过：每个登记的测试都有通过的用例
+            entry["status"] = "passing"
     fixed = stage in change.lane.get("human_gates", [])
     reasons = [] if fixed else lanes.triggered(change, stage)
     if fixed or reasons:
@@ -728,7 +731,7 @@ def cmd_hotfix_scope(args) -> int:
             raise AipmError(f"{change.id} 已经划定过范围。需要调整请提变更请求。")
         trace["tasks"] = [{"id": "T-01", "role": "dev", "covers": ["AC-1"], "scope": args.scope, "depends_on": []},
                           {"id": "T-02", "role": "test", "covers": ["AC-1"], "scope": [args.test_path], "depends_on": []}]
-        trace["tests"] = [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path}]
+        trace["tests"] = [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": args.test_path, "baseline": "fail"}]
         dump_yaml(trace, change.path("trace.yaml"))
         status["tasks"] = {t["id"]: {"status": "pending", "blocked_by": None} for t in trace["tasks"]}
         status["tests"] = {"TS-01": {"status": "pending", "fix_attempts": 0, "disputes": 0}}
@@ -1031,7 +1034,7 @@ def _send_back(change: Change, role: str, kind: str, reasons: list[str]) -> tupl
                     status["tasks"][task]["status"] = "pending"
             attempts = entry["attempts"]
     if exhausted:
-        what = "提交仍不合规" if kind == "merge" else "测试仍不通过"
+        what = {"merge": "提交仍不合规", "tests": "测试仍不通过", "evidence": "登记的测试仍然核对不上"}[kind]
         why = f"{role} 已被退回返工 {limit} 次，{what}"
         signal = agents.pause(project, change.id, why, "看 aipm status 里的原因和会话日志，处理后用 aipm resume 继续（次数从头算），或 aipm regress / aipm cancel")
         return False, f"{why}：变更暂停，交给人处理（信号 {signal}）"
@@ -1042,7 +1045,8 @@ def _merge_and_submit(change: Change) -> dict:
     """各角色都做完之后：核对、合并、过闸门。
 
     哪个角色的产出有问题，就把它的任务重新打开，带上原因退回去：
-    合并前核对不过的退回给那个角色；合并后只有测试不过的，退回给 dev（它认为测试有错可以提出争议）。
+    合并前核对不过的退回给那个角色；合并后测试不过的退回给 dev（它认为测试有错可以提出争议）；
+    登记的测试核对不上的（V7），退回给写那个测试的角色。
     其他情况（合并冲突、别的闸门不过）引擎处理不了，如实报告。"""
     _, problems = develop.precheck(change)
     if problems:
@@ -1054,12 +1058,31 @@ def _merge_and_submit(change: Change) -> dict:
     code, data, text = _submit(change)
     if code == 0:
         return {"ok": True, "note": "；".join(notes) + "。" + text}
-    failed = [c for c in data["checks"] if c["status"] == "fail"]
-    if [c["id"] for c in failed] == ["V2"] and "dev" in develop.roles_with_tasks(change):
-        synced = develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
-        ok, note = _send_back(change, "dev", "tests", failed[0]["messages"])
-        return {"ok": False, "handed_off": ok, "note": "；".join(notes + synced) + "。" + text + "\n" + note}
+    failed = {c["id"]: c["messages"] for c in data["checks"] if c["status"] == "fail"}
+    sent = []
+    if set(failed) <= {"V2", "V7"}:
+        if "V2" in failed and "dev" in develop.roles_with_tasks(change):
+            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
+            sent.append(_send_back(change, "dev", "tests", failed["V2"]))
+        for role, found in _test_owners(change, failed.get("V7") or []).items():
+            sent.append(_send_back(change, role, "evidence", found))
+    if sent:
+        return {"ok": False, "handed_off": all(ok for ok, _ in sent),
+                "note": "；".join(notes) + "。" + text + "\n" + "；".join(note for _, note in sent)}
     return {"ok": False, "note": "；".join(notes) + "。" + text}
+
+
+def _test_owners(change: Change, messages: list[str]) -> dict[str, list[str]]:
+    """V7 的每条说明以测试 ID 开头：按“测试 → 任务 → 角色”找到是谁写的，分给它。找不到归属的不分给任何人。"""
+    trace = change.trace or {}
+    task_of = {t["id"]: t["task"] for t in trace.get("tests") or []}
+    role_of = {t["id"]: t["role"] for t in trace.get("tasks") or []}
+    out: dict[str, list[str]] = {}
+    for message in messages:
+        role = role_of.get(task_of.get(message.split("：", 1)[0]))
+        if role:
+            out.setdefault(role, []).append(message)
+    return out
 
 
 def _job_line(j: agents.Job) -> str:

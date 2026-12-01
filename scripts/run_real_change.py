@@ -183,6 +183,7 @@ class Run:
         for old, new in (
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
             ('  test: ""', f"  test: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q tests')}"),
+            ('  test_report: ""', f"  test_report: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q --junitxml={{report}} {{tests}}')}"),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),

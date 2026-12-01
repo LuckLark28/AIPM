@@ -142,6 +142,13 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "baseline": {
+            "enum": [
+              "fail",
+              "pass"
+            ],
+            "description": "这个测试在没有这次改动的代码上应当是什么结果。fail：验证新行为（默认）；pass：保护已有行为。只验证不变约束的测试默认是 pass"
           }
         }
       }

@@ -12,6 +12,10 @@ worktrees_dir: .aipm/worktrees
 commands:
   test: ""                       # 例如 "npm test" 或 "pytest -q"
   test_timeout_seconds: 1800
+  # 只运行指定的测试文件，并把逐个用例的结果写成 JUnit XML（闸门 V7）。
+  # {tests} 会被替换成这个变更在 trace.yaml 里登记的测试文件，{report} 会被替换成结果文件的路径（也在环境变量 AIPM_TEST_REPORT 里）。
+  # 例如 "pytest -q --junitxml={report} {tests}"。它会运行两次：一次在当前代码上，一次在“实现退回到改动之前”的临时副本里
+  test_report: ""
   # 把实现的接口定义以 OpenAPI（YAML 或 JSON）打印到标准输出，用来和 contracts/api.openapi.yaml 核对（闸门 R2）
   export_openapi: ""
   # 核对实际的库结构是否符合 contracts/schema.sql，退出码为 0 即一致（闸门 R2）
@@ -20,6 +24,11 @@ commands:
 # 实现与契约的一致性检查。契约存在却没法核对时闸门会失败；确实不核对的，在这里写明
 conformance:
   skip: []                       # 可选 api、schema、ui
+
+# 逐个核对登记的测试（闸门 V7）：每个测试有没有名字带它的 ID 的用例、通过了没有、在改动之前的代码上是不是会失败。
+# 没配置 commands.test_report 时闸门会失败；确实没法核对的，在这里写明
+test_evidence:
+  skip: false
 
 # 项目的目录约定。下面的角色权限和通道规则都引用这里的名字。
 paths:

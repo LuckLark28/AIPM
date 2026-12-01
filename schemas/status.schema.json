@@ -412,9 +412,10 @@
           "kind": {
             "enum": [
               "merge",
-              "tests"
+              "tests",
+              "evidence"
             ],
-            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过"
+            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动"
           },
           "reasons": {
             "type": "array",

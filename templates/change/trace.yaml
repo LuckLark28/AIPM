@@ -54,6 +54,8 @@ tests:
     verifies: [AC-1, AC-2]
     task: T-03
     path: tests/e2e/onboarding/skip.spec.ts
+    # baseline：这个测试在没有这次改动的代码上应当是什么结果。不写就是 fail（验证新行为，改动之前会失败）；
+    # 保护已有行为、改动前后都该通过的测试写 pass。闸门 V7 会照这个核对
 
 monitors:
   - id: M-1

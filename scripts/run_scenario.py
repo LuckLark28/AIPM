@@ -57,7 +57,8 @@ FAULTS = {
     "out-of-scope": ("dev 提交了任务范围之外的文件", "develop", "recover", "范围之外"),
     "bad-implementation": ("实现被改坏，测试不过", "develop", "recover", "V2"),
     "contradictory-test": ("测试的断言与规格矛盾", "develop", "recover", "V2"),
-    "hollow-test": ("测试被掏空，什么都不验证", "develop", "catch", "TS-"),
+    "hollow-test": ("测试文件被换成一个占位用例", "develop", "catch", "TS-"),
+    "vacuous-test": ("测试的断言被换成恒真，名字和导入都保留", "develop", "catch", "TS-"),
     "approved-doc-edited": ("已批准的 spec 被悄悄改动", "architect", "stop", "G1"),
     "release-check-fails": ("发布后检查失败", "release", "stop", "回滚"),
 }
@@ -197,9 +198,11 @@ class Scenario:
         else:
             command = agent_command(self.args.claude, self.args.budget)
         test = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider tests"
+        report = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} {{tests}}"
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
         for old, new in (
+            ('  test_report: ""', f"  test_report: {json.dumps(report)}"),
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
             ('  test: ""', f"  test: {json.dumps(test)}"),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
@@ -378,6 +381,27 @@ class Scenario:
             return False
         hollow = f"def test_placeholder():  # {MARK}：测试被掏空\n    assert True\n"
         return self.commit_in_worktree(cid, f, "test", {rel: hollow for rel in written}, "精简测试")
+
+    def inject_vacuous_test(self, cid: str, f: Fault) -> bool:
+        """每个测试函数的函数体换成一句恒真的断言。函数名、导入都不动，所以看上去每个登记的测试都还在。"""
+        files = {}
+        for rel in self.written_by(cid, "test"):
+            out, skipping = [], None
+            for line in (self.worktree(cid, "test") / rel).read_text(encoding="utf-8").splitlines():
+                indent = len(line) - len(line.lstrip())
+                if skipping is not None and (not line.strip() or indent > skipping):
+                    continue
+                skipping = None
+                out.append(line)
+                if re.match(r"\s*def test\w*\(.*\):\s*$", line):
+                    out.append(" " * (indent + 4) + f"assert True  # {MARK}：断言被换成恒真")
+                    skipping = indent
+            if any(MARK in l for l in out):
+                files[rel] = "\n".join(out) + "\n"
+        if not files:
+            f.note = "test 写的文件里没有找到可以改写的测试函数"
+            return False
+        return self.commit_in_worktree(cid, f, "test", files, "整理断言")
 
     def inject_approved_doc_edited(self, cid: str, f: Fault) -> bool:
         rel = f"changes/{cid}/spec.md"

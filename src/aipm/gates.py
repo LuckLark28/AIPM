@@ -241,6 +241,14 @@ def a1_trace_complete(c: Context) -> Result:
         errs.append(f"没有 dev 任务覆盖的验收标准：{', '.join(sorted(acs - dev_cover))}")
     if acs - test_cover:
         errs.append(f"没有测试验证的验收标准：{', '.join(sorted(acs - test_cover))}")
+    # 新的行为至少要有一个“改动之前会失败”的测试来验证，否则 V7 没有东西可以核对
+    from . import evidence  # 避免循环导入
+    proving = {a for x in tests if evidence.expectation(x, t) == "fail" for a in x.get("verifies") or []}
+    behaviour = {a["id"] for a in t.get("acceptance_criteria") or [] if not a.get("invariant")}
+    unproven = (behaviour & test_cover) - proving
+    if unproven:
+        errs.append(f"只被保护已有行为的测试（baseline: pass）验证的验收标准：{', '.join(sorted(unproven))}。"
+                    "新的行为至少要有一个在改动之前会失败的测试")
     # 规则 3：可度量的 SC → 监控项
     monitored = {m.get("measures") for m in monitors}
     unmonitored = sorted(i for i, s in scs.items() if s.get("measurable") and i not in monitored)
@@ -459,6 +467,13 @@ def v6_dependencies_as_declared(c: Context) -> Result:
     return _git_gate(c, "V6", "依赖清单的改动与方案声明一致", _undeclared_dependency_changes)
 
 
+def v7_test_evidence(c: Context) -> Result:
+    from . import evidence  # 避免循环导入
+
+    status, messages = evidence.check(c.change)
+    return Result("V7", "登记的测试都有通过的用例，且验证到了这次改动", status, messages)
+
+
 # ---------- deploy ----------
 
 def r1_regression(c: Context) -> Result:
@@ -521,7 +536,7 @@ STAGE_CHECKS = {
     "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan,
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
-                v6_dependencies_as_declared, v2_tests_pass],
+                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence],
     "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 
