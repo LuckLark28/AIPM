@@ -448,6 +448,35 @@ def test_architect_revision_continues_its_previous_session(ws):
     assert log()[-1] == "reviewer --no-session-persistence"
 
 
+def test_resumed_session_is_charged_only_for_its_own_run(ws):
+    """接续的会话报告的费用含这个会话之前几次的，引擎只记本次的部分。"""
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    use_agents(ws, {"architect": 'echo x >> "$AIPM_STATE_ROOT/changes/' + CHG + '/notes.md"\nsh "$AIPM_STATE_ROOT/.aipm/fake/report.sh"'})
+
+    def run(reported: float) -> dict:
+        (ws.root / ".aipm" / "fake" / "report.sh").write_text(json_agent(reported, "true"), encoding="utf-8")
+        return json.loads(ws.run("dispatch", "--json")[1])
+
+    first = run(0.2904)
+    ws.write_trace(**TRACE_REST)
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    second, third = run(0.4344), run(0.50)
+    costs = [d["rounds"][0]["results"][0]["cost_usd"] for d in (first, second, third)]
+    assert costs == pytest.approx([0.2904, 0.1440, 0.0656])
+    assert third["cost_usd"][CHG] == pytest.approx(0.50)  # 合计等于会话最后一次报告的累计值
+    assert "本次 0.0656 美元" in Path(third["rounds"][0]["results"][0]["log"]).read_text(encoding="utf-8")
+    assert agents.stats(Project(ws.root))["by_change"][0]["cost_usd"] == 0.50
+
+    # 报告值比上次的累计还小，说明这个版本的 Claude Code 只报本次的费用（2.1.277 以前）
+    fourth = run(0.05)
+    assert fourth["rounds"][0]["results"][0]["cost_usd"] == pytest.approx(0.05)
+    assert fourth["cost_usd"][CHG] == pytest.approx(0.55)
+
+
 def test_failed_session_is_not_continued(ws):
     ws.to_plan_filled()
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0

@@ -251,7 +251,9 @@ def launch(project: Project, job: Job) -> dict:
             crs.brief(project.change(job.change_id), job.task)
         # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档
         resumable = job.role in (conf.get("resume_roles") or [])
-        previous = (load_state(project).get(job.key) or {}).get("session") if resumable else None
+        last = load_state(project).get(job.key) or {}
+        previous = last.get("session") if resumable else None
+        billed = last.get("session_cost_usd") if previous else None  # 这个会话到上次为止的累计费用
         session = previous or str(uuid.uuid4())
         session_args = "--no-session-persistence" if not resumable else f"--resume {session}" if previous else f"--session-id {session}"
         prompt = prompt_for(project, job, resumed=bool(previous))
@@ -276,12 +278,18 @@ def launch(project: Project, job: Job) -> dict:
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
         output = output if isinstance(output, str) else str(output)
         usage = parse_usage(output)
-        log.write_text(usage.pop("text", None) or output, encoding="utf-8")
+        text = usage.pop("text", None) or output
+        reported = usage.get("cost_usd")
+        cost = own_cost(reported, billed)
+        if cost != reported:
+            text += f"[接续的会话：上面的费用是整个会话的累计，本次 {cost:.4f} 美元]\n"
+        log.write_text(text, encoding="utf-8")
         progressed = fingerprint(project, job) != before
     return {"key": job.key, "role": job.role, "change_id": job.change_id, "exit": code, "timed_out": code is None,
             "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
-            "cost_usd": usage.get("cost_usd"), "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
+            "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
             "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
+            "session_cost_usd": (billed if reported is None else reported) if resumable else None,
             "model_configured": model, "effort": effort, "seconds": round(time.time() - clock),
             "lane": status.get("lane"), "stage": status.get("stage")}
 
@@ -302,6 +310,16 @@ def role_setting(conf: dict, key: str, role: str | None, fallback):
     """按角色取配置：agents.<key>.<role>，没有就取 agents.<key>.default。"""
     table = conf.get(key) or {}
     return table.get(role, table.get("default", fallback))
+
+
+def own_cost(reported: float | None, billed: float | None) -> float | None:
+    """这一次运行花的钱。reported 是会话报告的费用，billed 是接续的会话到上次为止的累计费用。
+
+    Claude Code 2.1.277 起，接续的会话报告整个会话的累计费用，要减掉上次的。更早的版本只报本次的；
+    报告值比上次的累计还小时按这种情况处理。token 用量和轮数一直是本次的，不用换算。"""
+    if reported is None or billed is None or reported < billed:
+        return reported
+    return round(reported - billed, 6)
 
 
 def parse_usage(output: str) -> dict:
@@ -426,8 +444,11 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
         entry["no_progress"] = 0 if (result["ok"] and result["progressed"]) else entry["no_progress"] + 1
         entry["last"] = {k: result[k] for k in ("exit", "timed_out", "progressed", "log", "started_at")}
         entry.pop("session", None)  # 失败或超时的会话不接续，下次从头开始
+        entry.pop("session_cost_usd", None)
         if result.get("session") and result["ok"]:
             entry["session"] = result["session"]
+            if result.get("session_cost_usd") is not None:
+                entry["session_cost_usd"] = result["session_cost_usd"]
         if result.get("cost_usd"):
             entry["cost_usd"] = round(entry.get("cost_usd", 0.0) + result["cost_usd"], 4)
             totals = state.setdefault("_cost", {})
