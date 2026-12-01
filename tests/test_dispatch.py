@@ -394,6 +394,18 @@ def test_rejected_dispute_goes_back_to_dev_with_the_verdict(started, monkeypatch
     assert any("测试命令失败" in d for d in job["details"])  # 原来的失败输出还在
 
 
+def test_rejected_change_request_goes_back_to_its_author_with_the_reason(started, monkeypatch):
+    assert new_cr(started, monkeypatch)[0] == 0  # dev 对 T-01 提的 L1
+    started.as_role(monkeypatch, "reviewer")
+    assert started.run("cr", "resolve", "CR-001", "--reject", "--reason", "范围够用：src/shared 不在这次的需求里")[0] == 0
+    started.as_role(monkeypatch, None)
+    job = next(j for j in dispatch(started, "--dry-run")[0]["jobs"] if j["role"] == "dev")
+    said = [d for d in job["details"] if "CR-001" in d]
+    assert len(said) == 1 and "被 reviewer 驳回，理由：范围够用：src/shared 不在这次的需求里" in said[0]
+    assert "不要拿同一个主张再提一次" in said[0]
+    assert not any("CR-001" in d for j in dispatch(started, "--dry-run")[0]["jobs"] if j["role"] == "test" for d in j["details"])
+
+
 def test_stalled_agent_pauses_the_change_and_alerts_a_human(started):
     use_agents(started, {"dev": "true", "test": "true"})  # 两个角色都什么也不做
     first = dispatch(started)[0]["results"]

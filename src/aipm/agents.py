@@ -83,15 +83,19 @@ def _rejections(status: dict, stage: str) -> list[str]:
 
 
 REWORK_ADVICE = {
-    "merge": "怎么改：不合规的提交必须从分支的历史里拿掉，用 git rebase --onto <提交>~1 <提交>（提交号见上面的原因）；"
-             "补一个撤销的提交不行，核对是逐个提交做的。未提交的改动要么提交，要么清理掉。改完重新运行 aipm task done",
+    "merge": "怎么改：还没有合并的不合规提交必须从分支的历史里拿掉，用 git rebase --onto <提交>~1 <提交>（提交号见上面的原因）；"
+             "补一个撤销的提交不行，核对是逐个提交做的。已经合并进变更分支的提交相反：不能拿掉，只能用新的提交修改"
+             "（原因里写着“不再包含已经合并进变更分支的提交”时，照那里的办法恢复）。"
+             "未提交的改动要么提交，要么清理掉。改完重新运行 aipm task done",
     "tests": "怎么改：你的工作区已经同步了合并后的内容，里面有测试，可以直接运行。只改实现，不改测试。"
              "认为某个测试本身不符合规格，就对它提 target: test 的变更请求，不要为了让它通过而偏离规格。"
              "失败的是以前的变更留下的测试、而它确实该跟着这次的需求改：这是方案的范围问题，提 target: tech-plan 的变更请求。"
+             "你之前的提交已经合并进变更分支：用新的提交修改，不要 reset、rebase 或 amend 已有的提交。"
              "改完提交，重新运行 aipm task done",
     "evidence": "怎么改：每个登记的测试都要有名字里带测试 ID 的用例（例如 test_ts01_…），并且断言要能区分改动前后："
                 "在没有这次改动的代码上运行，它应当失败。你的工作区里没有实现代码，按 spec 和契约把断言补上。"
                 "认为登记本身有问题（比如这个测试本来就是保护已有行为的，应当登记 baseline: pass），提 target: tech-plan 的变更请求。"
+                "你之前的提交已经合并进变更分支：用新的提交修改，不要 reset、rebase 或 amend 已有的提交。"
                 "改完提交，重新运行 aipm task done",
 }
 
@@ -104,11 +108,20 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
         left = max(0, (project.config.get("thresholds") or {}).get("max_rework_rounds", 3) - entry["attempts"])
         lines.append(f"你的任务被退回返工。还可以再被退回 {left} 次，用完后变更暂停、交给人。上一次没有通过的原因：")
         lines += entry["reasons"]
+        if entry["kind"] == "evidence":
+            branch = change.status["branch"]
+            lines.append(f"引擎核对的是变更分支 {branch} 上合并后的测试文件，不是你工作区里的那一份。"
+                         f"两边不一样时，用 git diff {branch} -- <测试文件> 看差别")
         lines.append(REWORK_ADVICE[entry["kind"]])
     for c in crs.all_crs(change):
-        verdict = (c.get("arbitration") or {}).get("verdict")
-        if c["raised_by"] == role and c["status"] == "rejected" and verdict == "code_wrong" and set(c["blocking_tasks"]) & set(open_tasks):
-            lines.append(f"你提出的争议 {c['id']}（{c['disputed_test']}）被仲裁驳回：测试符合规格，是实现错了。{c['arbitration']['reasoning']}")
+        if c["raised_by"] != role or c["status"] != "rejected" or not set(c["blocking_tasks"]) & set(open_tasks):
+            continue
+        if c["level"] == "dispute":
+            if (c.get("arbitration") or {}).get("verdict") == "code_wrong":
+                lines.append(f"你提出的争议 {c['id']}（{c['disputed_test']}）被仲裁驳回：测试符合规格，是实现错了。{c['arbitration']['reasoning']}")
+        else:  # 不带回去的话，提出者不知道为什么被驳回，会拿同一个主张再提一次
+            lines.append(f"你提出的变更请求 {c['id']} 被 {c['resolution']['decided_by']} 驳回，理由：{c['resolution']['reason']}。"
+                         "按理由处理；没有新的证据，不要拿同一个主张再提一次")
     return lines
 
 

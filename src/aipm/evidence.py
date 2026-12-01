@@ -151,7 +151,7 @@ def check(change: Change) -> tuple[str, list[str]]:
             expected = expectation(t, trace)
             if expected == "fail" and unchanged:
                 errors.append(f"{t['id']}：在没有这次改动的代码上也全部通过（{names}），没有验证到这次要求的行为。"
-                              "断言要能区分改动前后。它本来就是保护已有行为的，应当在 trace.yaml 里登记 baseline: pass")
+                              "断言要能区分改动前后。只有当它本来就是为了保护已有行为时，才在 trace.yaml 里登记 baseline: pass")
             elif expected == "pass" and not unchanged:
                 errors.append(f"{t['id']}：登记为保护已有行为（baseline: pass），但在改动之前的代码上没有通过（{names}）")
     if errors:

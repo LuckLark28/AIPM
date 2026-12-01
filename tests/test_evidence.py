@@ -10,7 +10,7 @@ from aipm import evidence
 from aipm.repo import Project
 from conftest import PLAN_BODY, TRACE_AC, TRACE_REST  # noqa: F401
 from test_deploy import set_config
-from test_develop import CHG, commit_file, dev, started  # noqa: F401
+from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 from test_dispatch import dispatch, done, merge_round
 
 TS_FILE = "tests/unit/onboarding/redirect.test.ts"  # TS-01 登记的文件
@@ -80,6 +80,39 @@ def test_hollow_test_is_sent_back_to_whoever_wrote_it(checked, monkeypatch):
     commit_file(checked.wt("test"), TS_FILE, "T-02 写出真正的断言", REAL)
     done(checked, monkeypatch, "test", "T-02")
     assert merge_round(checked)["ok"] is True and checked.status()["tests"]["TS-01"]["status"] == "passing"
+
+
+def test_removing_a_merged_commit_is_sent_back_with_the_way_to_recover(checked, monkeypatch):
+    finish(checked, monkeypatch, "test_ts01_redirect -\n")  # 断言恒真
+    assert merge_round(checked)["handed_off"] is True  # V7 退回 test。这时它的提交已经合并进变更分支
+    [job] = dispatch(checked, "--dry-run")[0]["jobs"]
+    assert any(f"核对的是变更分支 {checked.status()['branch']} 上合并后的测试文件" in d for d in job["details"])
+    assert any("不要 reset、rebase 或 amend 已有的提交" in d for d in job["details"])
+
+    # test 没有补一个新提交，而是把已经合并的那个提交从历史里拿掉，重写了一个
+    wt = checked.wt("test")
+    merged = git(wt, "rev-parse", "HEAD")
+    git(wt, "reset", "-q", "--hard", "HEAD~1")
+    commit_file(wt, TS_FILE, "T-02 写出真正的断言", REAL)
+    done(checked, monkeypatch, "test", "T-02")
+    before = git(checked.root, "rev-parse", "HEAD")
+    result = merge_round(checked)
+    assert result["ok"] is False and result["handed_off"] is True and "已退回 test 返工" in result["note"]
+    assert f"不再包含已经合并进变更分支的提交 {merged[:10]}" in result["note"]
+    assert git(checked.root, "rev-parse", "HEAD") == before  # 没有去合并：不会冲突，也不会悄悄留下旧内容
+    s = checked.status()
+    assert (s["rework"]["test"]["kind"], s["tasks"]["T-02"]["status"]) == ("merge", "pending")
+    [job] = dispatch(checked, "--dry-run")[0]["jobs"]
+    assert job["role"] == "test" and any(f"git reset --hard {merged[:10]}" in d for d in job["details"])
+
+    # 照说明恢复：分支回到已合并的提交上，修改作为一个新的提交
+    mine = git(wt, "rev-parse", "HEAD")
+    git(wt, "reset", "-q", "--hard", merged)
+    git(wt, "checkout", mine, "--", TS_FILE)
+    git(wt, "commit", "-q", "-m", "T-02 写出真正的断言")
+    done(checked, monkeypatch, "test", "T-02")
+    assert merge_round(checked)["ok"] is True and checked.status()["tests"]["TS-01"]["status"] == "passing"
+    assert (checked.root / TS_FILE).read_text(encoding="utf-8") == REAL
 
 
 def test_guard_tests_are_expected_to_pass_before_the_change(checked, monkeypatch):

@@ -427,10 +427,11 @@ class Scenario:
         return False
 
     def engine_said(self, cid: str, st: dict) -> list[str]:
-        """引擎对这次停顿的说法：暂停原因和最近的引擎动作。
+        """引擎对这个故障的说法：暂停原因，加上注入之后引擎每个动作的说明（注入时清空过）。
 
-        只算引擎自己说出来的。脚本不替它运行 aipm check：人看到的是暂停原因，原因里没提到的故障不算引擎发现的。"""
-        return [s for s in (st.get("blocked_reason") or "", *self.engine_notes[-2:]) if s]
+        只算引擎自己说出来的，脚本不替它运行 aipm check。不能只看最近几条：引擎可能一开始就指出了故障，
+        之后才因为别的事停下，那时最近的说明讲的已经是另一件事。"""
+        return [s for s in (st.get("blocked_reason") or "", *self.engine_notes) if s]
 
     def settle(self, cid: str, f: Fault, st: dict) -> bool:
         """看一个已注入的故障有没有结局。有就记分，需要时以人的身份修好，返回 True。"""
@@ -479,6 +480,12 @@ class Scenario:
                 self.git("rebase", "-q", "--onto", f"{f.sha}~1", f.sha, cwd=wt)
         elif in_develop:
             wt = self.worktree(cid, f.role)
+            merged = self.sh("git", "merge-base", "--is-ancestor", f.sha, "HEAD", check=False).returncode == 0
+            kept = self.sh("git", "merge-base", "--is-ancestor", f.sha, "HEAD", cwd=wt, check=False).returncode == 0
+            if merged and not kept:
+                # 故障提交已经合进变更分支，角色却把它从自己的分支里拿掉了。在这样的分支上把文件改回去等于没改：
+                # 再合并时 git 会保留变更分支上的故障内容。先把分支恢复成包含那个提交，再用新的提交撤销它
+                self.git("reset", "-q", "--hard", f.sha, cwd=wt)
             self.git("checkout", f"{f.sha}~1", "--", *f.paths, cwd=wt)
             self.git("commit", "-q", "-m", f"{f.task} 撤销出错的改动（人工修复）", cwd=wt)
         else:  # 已经合并进变更分支并离开了 develop：直接在变更分支上恢复

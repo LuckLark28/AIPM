@@ -194,6 +194,33 @@ def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
 
 # ---------- 合并 ----------
 
+def merge_subject(change_id: str, role: str) -> str:
+    return f"aipm: 合并 {change_id} 的 {role} 产出"
+
+
+def merged_tip(change: Change, role: str) -> str | None:
+    """这个角色的分支上一次合并进变更分支时的提交。进入 develop 以来没有合并过时返回 None。"""
+    root, base = change.project.root, change.status["baseline_commit"]
+    r = _git_ok(root, "log", "--first-parent", "--merges", "--format=%P%x1f%s", f"{base}..HEAD")
+    for line in r.stdout.splitlines():
+        parents, _, subject = line.partition("\x1f")
+        if subject == merge_subject(change.id, role) and len(parents.split()) == 2:
+            return parents.split()[1]
+    return None
+
+
+def rewritten_history_error(change: Change, role: str, branch: str) -> str | None:
+    """已经合并进变更分支的提交不能从角色分支里拿掉，只能用新的提交修改。
+
+    拿掉之后两边的历史对不上：再合并要么冲突，要么悄悄保留变更分支上的旧内容，角色在自己工作区里看到的和引擎核对的不再是同一份文件。"""
+    tip = merged_tip(change, role)
+    if tip is None or _git_ok(change.project.root, "merge-base", "--is-ancestor", tip, branch).returncode == 0:
+        return None
+    return (f"{role} 的分支 {branch} 不再包含已经合并进变更分支的提交 {tip[:10]}：它被从历史里拿掉了（reset、rebase 或 amend）。"
+            f"已经合并的提交不能改写，只能用新的提交修改。恢复办法：先用 git rev-parse HEAD 记下现在的提交号，"
+            f"再 git reset --hard {tip[:10]}，然后 git checkout <记下的提交号> -- <你任务范围内的文件> 取回你的修改，作为一个新的提交提交")
+
+
 def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
     """合并前逐个分支核对。返回（要合并的角色和分支，每个角色的问题）。问题按角色分开，便于退回给对应的角色。"""
     status = require_develop(change)
@@ -218,6 +245,9 @@ def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]
         if dirty:  # 列出是哪些文件：常见的是没被 .gitignore 忽略的缓存目录
             listed = "、".join(line[3:] for line in dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
             found.append(f"{role} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
+        rewritten = rewritten_history_error(change, role, branch)
+        if rewritten:
+            found.append(rewritten)
         found += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
         found += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
         branches.append((role, branch))
@@ -236,7 +266,7 @@ def merge(change: Change) -> list[str]:
         if _git_ok(root, "merge-base", "--is-ancestor", branch, "HEAD").returncode == 0:
             notes.append(f"{role}：已合并过，跳过")
             continue
-        r = _git_ok(root, "merge", "--no-ff", "-m", f"aipm: 合并 {change.id} 的 {role} 产出", branch)
+        r = _git_ok(root, "merge", "--no-ff", "-m", merge_subject(change.id, role), branch)
         if r.returncode != 0:
             conflicts = _git_ok(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git_ok(root, "merge", "--abort")
