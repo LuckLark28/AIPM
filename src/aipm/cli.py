@@ -1166,7 +1166,14 @@ def cmd_dispatch(args) -> int:
                 if found:
                     stuck[cid] = agents.escalate_review(project, cid, *found)
                     lines.append(f"  {cid} 的技术方案审查了 {found[0]} 轮仍有 {len(found[1])} 条未解决的阻断意见：已暂停，交给人裁决（信号 {stuck[cid]}）")
-        if costly or stuck:
+        edited = {}
+        if not args.dry_run:
+            for cid in (c for c in project.change_ids() if args.change in (None, c)):
+                found = agents.approved_docs_edited(project.change(cid))
+                if found:
+                    edited[cid] = agents.hand_over_edited_docs(project, cid, found)
+                    lines.append(f"  {cid} 已批准的文档被改动：已暂停，交给人处理（信号 {edited[cid]}）。{'；'.join(found)}")
+        if costly or stuck or edited:
             jobs, waiting = agents.plan(project, args.change, args.role)
         state = agents.load_state(project)
         limit = conf.get("max_no_progress", 2)

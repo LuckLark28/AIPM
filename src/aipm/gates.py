@@ -85,20 +85,26 @@ def g0_structure(c: Context) -> Result:
     return _result("G0", "status.yaml 和 trace.yaml 结构合法", errs)
 
 
-def g1_approved_unchanged(c: Context) -> Result:
+def approved_doc_changes(change: Change) -> dict[str, str]:
+    """批准之后又变了的文档 → 怎么变的。闸门 G1 和调度器共用：调度器靠它在启动角色之前就把变更交给人。"""
     # 每个文档以最后一条记录为准：被驳回或因退回而作废后，文档可以再改
     latest: dict[str, dict] = {}
-    for a in c.status.get("approvals", []):
+    for a in change.status.get("approvals", []):
         latest[a["artifact"]] = a
-    errs = []
+    found = {}
     for artifact, a in latest.items():
         if a["decision"] != "approved" or a.get("commit"):
             continue  # 发布确认记录的是提交，不是文档
-        path = c.change.path(artifact)
+        path = change.path(artifact)
         if not path.is_file():
-            errs.append(f"{artifact} 已被批准，但文件不存在了")
+            found[artifact] = f"{artifact} 已被批准，但文件不存在了"
         elif sha256(path) != a["sha256"]:
-            errs.append(f"{artifact} 在 {a['at']} 被 {a['by']} 批准后又被修改。已批准的文档只能通过变更请求修改")
+            found[artifact] = f"{artifact} 在 {a['at']} 被 {a['by']} 批准后又被修改。已批准的文档只能通过变更请求修改"
+    return found
+
+
+def g1_approved_unchanged(c: Context) -> Result:
+    errs = list(approved_doc_changes(c.change).values())
     return _result("G1", "已批准的文档未被改动", errs)
 
 

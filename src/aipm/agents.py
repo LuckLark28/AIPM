@@ -112,6 +112,29 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
     return lines
 
 
+def approved_docs_edited(change: Change) -> list[str]:
+    """进行中的变更里，批准之后又被改动的文档（闸门 G1）。
+
+    这不是哪个角色的活：角色无权改已批准的上游文档，把它当成闸门失败派给当前阶段的角色，只会空转到“没有进展”。
+    所以调度器在启动任何角色之前先看这一项，有就直接交给人。
+    例外：develop 期间有已采纳、待落实的 L1/L2 变更请求时，tech-plan.md 正在按请求修改，落实时会把新版本记为已批准。"""
+    if change.status["state"] != "in_progress":
+        return []
+    found = gates.approved_doc_changes(change)
+    if found and change.status["stage"] == "develop" and any(
+            c["status"] == "accepted" and c["level"] in ("L1", "L2") for c in crs.all_crs(change)):
+        for name in crs.STAGE_ARTIFACTS["architect"]:
+            found.pop(name, None)
+    return list(found.values())
+
+
+def hand_over_edited_docs(project: Project, change_id: str, found: list[str]) -> str:
+    """已批准的文档被改动：暂停变更，把原话交给人。返回信号 ID。"""
+    return pause(project, change_id, "G1 没有通过：" + "；".join(found),
+                 "这不是 agent 能修的，所以没有启动任何角色。把文档恢复成批准时的内容后用 aipm resume 继续；"
+                 "改动是有意的，就用 aipm regress 退回对应阶段重新审批")
+
+
 def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiting]]:
     status = change.status
     cid, stage, state, root = change.id, status["stage"], status["state"], project.root
@@ -123,6 +146,9 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         return [], [Waiting(cid, "等人评估不可度量的成功标准（aipm outcome show）")]
     if state == "blocked":
         return [], [Waiting(cid, f"已暂停，等人处理：{status['blocked_reason']}")]
+    edited = approved_docs_edited(change)
+    if edited:  # 调度器会据此暂停变更；这里先不给任何角色派活（--dry-run 也看得到）
+        return [], [Waiting(cid, "已批准的文档被改动，等人处理：" + "；".join(edited))]
 
     def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:
         return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, details or [])

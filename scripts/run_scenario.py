@@ -427,14 +427,10 @@ class Scenario:
         return False
 
     def engine_said(self, cid: str, st: dict) -> list[str]:
-        """引擎对这次停顿的说法：暂停原因、最近的引擎动作、当前阶段没通过的闸门。"""
-        said = []
-        r = self.aipm("check", "--json", "--change", cid, check=False)
-        try:
-            said = [f"{c['id']} {c['title']}：{'；'.join(c['messages'])}" for c in json.loads(r.stdout)["checks"] if c["status"] == "fail"]
-        except (ValueError, KeyError):
-            pass
-        return [s for s in (*said, *self.engine_notes[-2:], st.get("blocked_reason") or "") if s]
+        """引擎对这次停顿的说法：暂停原因和最近的引擎动作。
+
+        只算引擎自己说出来的。脚本不替它运行 aipm check：人看到的是暂停原因，原因里没提到的故障不算引擎发现的。"""
+        return [s for s in (st.get("blocked_reason") or "", *self.engine_notes[-2:]) if s]
 
     def settle(self, cid: str, f: Fault, st: dict) -> bool:
         """看一个已注入的故障有没有结局。有就记分，需要时以人的身份修好，返回 True。"""

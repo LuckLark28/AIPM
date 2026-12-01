@@ -83,6 +83,54 @@ def test_plan_through_architect(ws):
     assert "未解决的阻断意见：可以补充埋点说明" in job["details"]
 
 
+def test_edited_approved_doc_goes_straight_to_a_human(ws):
+    ws.to_plan_filled()
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    use_agents(ws, {"architect": "echo x >> note.txt", "reviewer": "echo x >> note.txt"})
+    spec = ws.root / "changes" / CHG / "spec.md"
+    approved = spec.read_text(encoding="utf-8")
+    spec.write_text(approved + "\n悄悄加的一句\n", encoding="utf-8")
+
+    # 没有哪个角色能修这个：不启动 architect，直接暂停，原因里写明是哪份文档
+    assert planned(ws) == [] and "已批准的文档被改动" in waiting(ws)
+    code, out = ws.run("dispatch", "--rounds", "5")
+    assert code == 0 and "已批准的文档被改动：已暂停，交给人处理" in out
+    assert calls(ws) == []
+    s = ws.status()
+    assert s["state"] == "blocked" and s["blocked_reason"].startswith("G1 没有通过：spec.md 在")
+    reminder = yaml.safe_load((ws.root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    assert reminder["type"] == "reminder" and "aipm regress" in reminder["summary"]
+
+    # 没改回去就解除暂停：再停一次，仍然不启动会话
+    assert ws.run("resume", "--reason", "试试", "--by", "alice")[0] == 0
+    ws.run("dispatch")
+    assert calls(ws) == [] and ws.status()["state"] == "blocked"
+
+    spec.write_text(approved, encoding="utf-8")
+    assert ws.run("resume", "--reason", "改回去了", "--by", "alice")[0] == 0
+    assert planned(ws) == [(CHG, "architect", "编写技术方案、契约和追溯链")]
+
+
+def test_tech_plan_under_an_accepted_change_request_is_not_treated_as_edited(started, monkeypatch):
+    with Project(started.root).change(CHG).locked_status() as status:  # 这个通道的技术方案经过了人批准
+        status["approvals"].append({"stage": "architect", "artifact": "tech-plan.md", "decision": "approved", "by": "alice",
+                                    "at": "2026-01-01T00:00:00Z", "comment": "", "sha256": agents.gates.sha256(started.dir / "tech-plan.md")})
+    assert new_cr(started, monkeypatch)[0] == 0
+    started.as_role(monkeypatch, "reviewer")
+    assert started.run("cr", "resolve", "CR-001", "--accept", "--reason", "合理")[0] == 0
+    started.as_role(monkeypatch, None)
+    plan = started.dir / "tech-plan.md"
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n按 CR-001 补充\n", encoding="utf-8")  # architect 改到一半，还没落实
+    assert (CHG, "architect", "落实已采纳的变更请求 CR-001") in planned(started)
+
+    spec = started.dir / "spec.md"  # L1 改不了 spec：这仍然交给人
+    spec.write_text(spec.read_text(encoding="utf-8") + "\n悄悄加的一句\n", encoding="utf-8")
+    assert planned(started) == [] and "spec.md" in waiting(started) and "tech-plan.md" not in waiting(started)
+
+
 def test_change_started_from_a_candidate_gets_a_planner(ws):
     new_candidate(ws, ingest(ws, "引导太长", type="metrics"))
     assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")[0] == 0
