@@ -192,14 +192,23 @@ def d2_ac_decidable(c: Context) -> Result:
     return _result("D2", title, errs)
 
 
-def d3_no_open_questions(c: Context) -> Result:
-    errs = []
-    for name, text in (("intent.md", c.intent), ("spec.md", c.spec)):
+def open_questions(change: Change) -> list[str]:
+    """需求文档（intent、spec）里还没有回答的待定问题。
+
+    待定问题是 AI 判断必须由人回答的问题，归人，不归任何角色：角色答不了，把它当成闸门失败派回去只会空转。
+    所以提交出阶段时有待定问题就转给人，批准之前必须答完。"""
+    out = []
+    for name in ("intent.md", "spec.md"):
+        text = change.read(name)
         if text is None:
             continue
-        for q in md.open_questions(md.find_section(md.sections(c.body(text)), "待定问题")):
-            errs.append(f"{name} 有未回答的待定问题：{q}")
-    return _result("D3", "待定问题已清空", errs)
+        body = md.split_front_matter(text)[1]
+        out += [f"{name}：{q}" for q in md.open_questions(md.find_section(md.sections(body), "待定问题"))]
+    return out
+
+
+def d3_no_open_questions(c: Context) -> Result:
+    return _result("D3", "待定问题已清空", [f"有未回答的待定问题（{q}）" for q in open_questions(c.change)])
 
 
 # ---------- architect ----------

@@ -174,7 +174,22 @@ def test_open_question_blocks_design_exit(ws):
     assert ws.check()["D3"]["status"] == "pass"  # 空的 `- [ ]` 不算问题
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [ ] 引导是否需要支持多语言？"))
     assert "多语言" in failed(ws.check(), "D3")
-    assert ws.run("submit")[0] == 1
+
+    # 待定问题归人回答：提交不退回给 designer，转给人；答完之前批准不了
+    code, out = ws.run("submit")
+    assert code == 0 and "待定问题要由人回答（spec.md：引导是否需要支持多语言？）" in out
+    s = ws.status()
+    assert s["state"] == "awaiting_approval" and "多语言" in s["approval_reasons"][0]
+    code, out = ws.run("approve", "--by", "alice")
+    assert code != 0 and "还有 1 个待定问题没有回答" in out and ws.status()["state"] == "awaiting_approval"
+    ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [x] 引导是否需要支持多语言？不需要，只做中文"))
+    assert ws.run("approve", "--by", "alice")[0] == 0 and ws.status()["stage"] == "architect"
+
+
+def test_other_gate_failures_still_go_back_to_the_role_even_with_open_questions(ws):
+    ws.to_design_filled()
+    ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [ ] 引导是否需要支持多语言？").replace("- 操作：点击“完成注册”", "- 操作："))
+    assert ws.run("submit")[0] == 1 and ws.status()["state"] == "in_progress"
 
 
 # ---------- architect ----------

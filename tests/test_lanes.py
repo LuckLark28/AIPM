@@ -73,6 +73,25 @@ def fill_minor(ws) -> None:
     ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST)
 
 
+def test_open_questions_stop_a_minor_change_at_plan_until_a_human_answers(minor):
+    """minor 的 plan 没有人工闸门。需求里有要人回答的问题时，不能带着问题进技术方案：没有角色答得了。"""
+    asked = LITE_BODY + "\n## 待定问题\n\n- [ ] 已经完成引导的用户要不要再进一次？\n"
+    minor.write_body("intent.md", asked)
+    minor.write_trace(success_criteria=LITE_SC)
+    code, out = minor.run("submit")
+    assert code == 0 and "待定问题要由人回答（intent.md：已经完成引导的用户要不要再进一次？）" in out
+    s = minor.status()
+    assert (s["stage"], s["state"]) == ("plan", "awaiting_approval")
+    code, out = minor.run("approve", "--by", "alice")
+    assert code != 0 and "还有 1 个待定问题没有回答" in out
+
+    minor.write_body("intent.md", asked.replace("- [ ] 已经完成引导的用户要不要再进一次？", "- [x] 已经完成引导的用户要不要再进一次？不要"))
+    assert minor.run("approve", "--by", "alice")[0] == 0
+    s = minor.status()
+    assert (s["stage"], s["state"]) == ("architect", "in_progress")
+    assert [(a["artifact"], a["decision"]) for a in s["approvals"]] == [("intent.md", "approved")]  # 答案随批准一起定下来
+
+
 def verify(ws, *extra) -> tuple[int, dict]:
     code, out = ws.run("lane", "verify", "--json", *extra)
     return code, json.loads(out)

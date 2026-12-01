@@ -154,7 +154,8 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if state in ("done", "cancelled"):
         return [], []
     if state == "awaiting_approval":
-        return [], [Waiting(cid, f"等人审批 {stage} 阶段（aipm approve / aipm reject）")]
+        why = "；".join(status.get("approval_reasons") or [])
+        return [], [Waiting(cid, f"等人审批 {stage} 阶段（aipm approve / aipm reject）" + (f"：{why}" if why else ""))]
     if state == "awaiting_evaluation":
         return [], [Waiting(cid, "等人评估不可度量的成功标准（aipm outcome show）")]
     if state == "blocked":

@@ -311,19 +311,24 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run 在观察期结束时给出结论并关闭，不用提交。")
     _require_m1_stage(stage)
     results = gates.run(change, stage)
-    if not gates.passed(results):
+    # 待定问题归人回答：只剩它没过时照常提交，转给人；其他闸门没过才退回给角色
+    if any(r.status == "fail" and r.id != "D3" for r in results):
         return (1, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
                 f"{change.id} · {stage} 阶段闸门未通过，未提交。\n{render_results(results)}")
+    questions = gates.open_questions(change) if stage in ("plan", "design") else []
     if stage == "develop" and any(r.id == "V7" and r.status == "pass" for r in results):
         for entry in status["tests"].values():  # V7 逐个核对过：每个登记的测试都有通过的用例
             entry["status"] = "passing"
     fixed = stage in change.lane.get("human_gates", [])
     reasons = [] if fixed else lanes.triggered(change, stage)
+    reasons += [f"待定问题要由人回答（{q}）" for q in questions]
     if fixed or reasons:
         status["state"] = "awaiting_approval"
         status["approval_reasons"] = reasons
         notes = [f"{stage} 阶段闸门通过，等待人工审批（aipm approve / aipm reject）"]
         notes += [f"需要审批的原因：{r}" for r in reasons]
+        if questions:
+            notes.append("回答待定问题：在文档里把 [ ] 改成 [x] 并写上答案，提交后再 aipm approve")
     else:
         notes = [f"{stage} 阶段闸门通过，本阶段无需人工审批", *_advance(change, status)]
     change.save_status(status)
@@ -367,6 +372,10 @@ def _awaiting(args) -> tuple[Change, dict]:
 def cmd_approve(args) -> int:
     change, status = _awaiting(args)
     stage = status["stage"]
+    questions = gates.open_questions(change) if stage in ("plan", "design") else []
+    if questions:  # 批准之后文档不能再改，所以要先答完
+        raise AipmError(f"{change.id} 还有 {len(questions)} 个待定问题没有回答，不能批准：\n  " + "\n  ".join(questions)
+                        + "\n在文档里把 [ ] 改成 [x] 并写上答案，再运行 aipm approve。答不了、需要重写时用 aipm reject。")
     results = gates.run(change, stage)  # 提交之后文档可能又被改过
     if not gates.passed(results):
         emit(args, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
