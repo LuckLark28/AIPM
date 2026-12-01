@@ -1,0 +1,439 @@
+"""多变更场景的数据：示例项目的骨架、五个连续的需求，以及假 agent 模式下各角色的产出。
+
+真实 agent 模式只用到骨架、需求和故障安排；“fake”里的内容是假 agent 照抄的产出，
+让同一个场景不花钱也能重复跑，用来检验引擎自己的行为。
+"""
+from __future__ import annotations
+
+import textwrap
+
+EVALUATION = {"by": "textkit 的维护者", "when": "发布后一周内"}
+
+# ---------- 示例项目 ----------
+
+HEADER = '"""textkit：一组处理文本的小函数。"""\nimport re\n'
+
+WORD_COUNT = '''
+def word_count(text: str) -> int:
+    """按空白切分后的词数。"""
+    return len(text.split())
+'''
+
+SLUGIFY_1 = '''
+def slugify(text: str) -> str:
+    """把文本变成可以放进 URL 的片段。
+
+    转成小写，只保留 a-z 和 0-9，其余字符连成一个连字符，首尾不留连字符。空输入返回空字符串。"""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+'''
+
+SHORTEN = '''
+def _shorten(slug: str, limit: int) -> str:
+    if len(slug) <= limit:
+        return slug
+    cut = slug[:limit]
+    if slug[limit] != "-" and "-" in cut:
+        cut = cut[: cut.rindex("-")]
+    return cut.strip("-")
+'''
+
+SLUGIFY_2 = '''
+def slugify(text: str, max_length: int | None = None) -> str:
+    """把文本变成可以放进 URL 的片段。
+
+    转成小写，只保留 a-z 和 0-9，其余字符连成一个连字符，首尾不留连字符。空输入返回空字符串。
+    max_length：结果的长度上限，必须是正整数。超出时在连字符处截断，不切断单词；第一个词就超长时直接截断。"""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if max_length is not None:
+        if max_length <= 0:
+            raise ValueError("max_length 必须是正整数")
+        slug = _shorten(slug, max_length)
+    return slug
+''' + SHORTEN
+
+SLUGIFY_3 = '''
+def slugify(text: str, max_length: int | None = None, separator: str = "-") -> str:
+    """把文本变成可以放进 URL 的片段。
+
+    转成小写，只保留 a-z 和 0-9，其余字符连成一个分隔符，首尾不留分隔符。空输入返回空字符串。
+    max_length：结果的长度上限，必须是正整数。超出时在分隔符处截断，不切断单词；第一个词就超长时直接截断。
+    separator：分隔符，只能是 "-" 或 "_"，其他值抛出 ValueError。"""
+    if separator not in ("-", "_"):
+        raise ValueError("separator 只能是 - 或 _")
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if max_length is not None:
+        if max_length <= 0:
+            raise ValueError("max_length 必须是正整数")
+        slug = _shorten(slug, max_length)
+    return slug.replace("-", separator)
+''' + SHORTEN
+
+TRUNCATE_WORDS = '''
+def truncate_words(text: str, limit: int, suffix: str = "…") -> str:
+    """保留前 limit 个词，切分规则和 word_count 相同。
+
+    超出时用单个空格连接保留的词，并在末尾加上 suffix；没有超出时原样返回。limit 必须是正整数。"""
+    if limit <= 0:
+        raise ValueError("limit 必须是正整数")
+    words = text.split()
+    if len(words) <= limit:
+        return text
+    return " ".join(words[:limit]) + suffix
+'''
+
+SLUGIFY_5 = SLUGIFY_3.replace("空输入返回空字符串。", "结果为空时返回占位值 n-a（分隔符随 separator）。").replace(
+    '.strip("-")\n    if max_length', '.strip("-") or "n-a"\n    if max_length', 1)
+
+
+def module(*parts: str) -> str:
+    return HEADER + "\n".join(parts)
+
+
+TEST_WORD_COUNT = "from textkit import word_count\n\n\ndef test_word_count():\n    assert word_count('a b  c') == 3\n"
+
+TEST_SLUGIFY = '''from textkit import slugify
+
+
+def test_basic_rules():
+    assert slugify("Hello, World!") == "hello-world"
+    assert slugify("  Foo  --  Bar__Baz ") == "foo-bar-baz"
+
+
+def test_empty_result():
+    assert slugify("") == ""
+    assert slugify("!!!") == ""
+
+
+def test_same_input_same_result():
+    assert slugify("Hello, World!") == slugify("Hello, World!")
+'''
+
+TEST_MAX_LENGTH = '''import pytest
+
+from textkit import slugify
+
+
+def test_cuts_at_a_separator():
+    assert slugify("hello world again", max_length=11) == "hello-world"
+    assert slugify("hello world again", max_length=13) == "hello-world"
+
+
+def test_long_first_word_is_cut_hard():
+    assert slugify("hello world", max_length=3) == "hel"
+
+
+def test_short_input_is_unchanged():
+    assert slugify("hello world", max_length=100) == "hello-world"
+
+
+def test_limit_must_be_positive():
+    with pytest.raises(ValueError):
+        slugify("hello", max_length=0)
+'''
+
+TEST_SEPARATOR = '''import pytest
+
+from textkit import slugify
+
+
+def test_underscore_separator():
+    assert slugify("Hello, World!", separator="_") == "hello_world"
+    assert slugify("hello world again", max_length=13, separator="_") == "hello_world"
+
+
+def test_default_separator_is_unchanged():
+    assert slugify("Hello, World!") == "hello-world"
+
+
+def test_other_separators_are_rejected():
+    with pytest.raises(ValueError):
+        slugify("hello world", separator=".")
+'''
+
+TEST_TRUNCATE_WORDS = '''import pytest
+
+from textkit import truncate_words
+
+
+def test_keeps_the_first_words():
+    assert truncate_words("a b  c d", 2) == "a b…"
+    assert truncate_words("a b c", 2, suffix="...") == "a b..."
+
+
+def test_short_text_is_unchanged():
+    assert truncate_words("a  b", 5) == "a  b"
+
+
+def test_limit_must_be_positive():
+    with pytest.raises(ValueError):
+        truncate_words("a b", 0)
+'''
+
+TEST_EMPTY_SLUG = '''from textkit import slugify
+
+
+def test_empty_result_gets_a_placeholder():
+    assert slugify("") == "n-a"
+    assert slugify("你好") == "n-a"
+    assert slugify("!!!", separator="_") == "n_a"
+
+
+def test_non_empty_result_is_unchanged():
+    assert slugify("Hello, World!") == "hello-world"
+'''
+
+TEST_SLUGIFY_5 = TEST_SLUGIFY.replace('assert slugify("") == ""\n    assert slugify("!!!") == ""',
+                                      'assert slugify("") == "n-a"\n    assert slugify("!!!") == "n-a"')
+
+RELEASE_SCRIPTS = {
+    "deploy.sh": '''#!/bin/sh
+# 项目级发布脚本，由人维护，所有变更共用。发布 = 把主干快进到当前检出的提交（被确认发布的那个）。
+# 用法：sh scripts/release/deploy.sh <变更 ID>
+set -eu
+change="${1:?用法：deploy.sh <变更 ID>}"
+if [ "$(git branch --show-current)" = "main" ]; then
+  echo "请在变更分支的检出里运行，不要在主干的检出里运行" >&2
+  exit 1
+fi
+new=$(git rev-parse HEAD)
+old=$(git rev-parse refs/heads/main)
+if git merge-base --is-ancestor "$new" "$old"; then
+  echo "主干已包含 ${new}，无需发布"
+  exit 0
+fi
+if ! git merge-base --is-ancestor "$old" "$new"; then
+  echo "主干在这个变更切出之后又前进了，不能快进。先把变更分支同步到主干再发布" >&2
+  exit 1
+fi
+git update-ref "refs/release/${change}/previous" "$old"
+git update-ref refs/heads/main "$new" "$old"
+git update-ref "refs/release/${change}/deployed" "$new"
+echo "主干 ${old} -> ${new}"
+''',
+    "verify.sh": '''#!/bin/sh
+# 发布后检查：把主干的内容导出到临时目录，在那里跑全部测试。
+set -eu
+if [ -f .aipm/scenario-fail-verify ]; then   # 故障注入点：只供场景脚本模拟“发布后检查失败”
+  rm -f .aipm/scenario-fail-verify
+  echo "发布后检查失败（场景脚本注入）" >&2
+  exit 1
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/textkit-verify.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+git archive refs/heads/main | tar -x -C "$tmp"
+cd "$tmp"
+PYTHONPATH=src "${PYTHON:-python3}" -m pytest -q -p no:cacheprovider tests
+''',
+    "rollback.sh": '''#!/bin/sh
+# 回滚：把主干退回这次发布之前。之后又有别的发布时不能直接退，交给人处理。
+# 用法：sh scripts/release/rollback.sh <变更 ID>
+set -eu
+change="${1:?用法：rollback.sh <变更 ID>}"
+if [ "$(git branch --show-current)" = "main" ]; then
+  echo "请在变更分支的检出里运行，不要在主干的检出里运行" >&2
+  exit 1
+fi
+deployed=$(git rev-parse --verify --quiet "refs/release/${change}/deployed") || {
+  echo "${change} 没有处于已发布状态，无需回滚"
+  exit 0
+}
+previous=$(git rev-parse "refs/release/${change}/previous")
+current=$(git rev-parse refs/heads/main)
+if [ "$current" != "$deployed" ]; then
+  echo "主干在这次发布之后又有别的发布，不能直接退回，交给人处理" >&2
+  exit 1
+fi
+git update-ref refs/heads/main "$previous" "$deployed"
+git update-ref -d "refs/release/${change}/deployed"
+echo "主干 ${deployed} -> ${previous}"
+''',
+}
+
+
+def claude_md(python: str) -> str:
+    return textwrap.dedent(f"""\
+        # textkit
+
+        - Python 包在 `src/textkit/`，测试在 `tests/unit/`，用 pytest。
+        - 运行测试：`PYTHONPATH=src {python} -m pytest -q tests`
+        - 公开函数都要有文档字符串，说明规则和边界情况。
+        - 发布方式是项目级的，由人维护，所有变更共用，agent 不能修改：`scripts/release/deploy.sh <变更 ID>` 把主干快进到被确认发布的提交，`scripts/release/verify.sh` 在主干的内容上跑全部测试，`scripts/release/rollback.sh <变更 ID>` 把主干退回发布前。发布方案（deploy-plan.yaml）直接引用这三个脚本，写成 `sh scripts/release/deploy.sh <变更 ID>` 这样的形式；不要新写脚本，不填演练命令。
+        - 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。
+        """)
+
+
+def project_files(python: str) -> dict[str, str]:
+    files = {
+        "src/textkit/__init__.py": module(WORD_COUNT),
+        "tests/unit/test_word_count.py": TEST_WORD_COUNT,
+        "CLAUDE.md": claude_md(python),
+        ".gitignore": "__pycache__/\n.pytest_cache/\n",
+    }
+    files.update({f"scripts/release/{name}": body for name, body in RELEASE_SCRIPTS.items()})
+    return files
+
+
+# ---------- 文档的写法（需求由人写；spec 和技术方案只在假 agent 模式下用） ----------
+
+def intent_body(*, title: str, who: str, value: str, steps: list[str], criterion: tuple[str, str, str],
+                not_doing: list[str], assumption: tuple[str, str], answered: str) -> str:
+    name, statement, reason = criterion
+    return "\n".join([
+        "", f"# Intent：{title}", "", "## 1. 解决谁的问题", "", who, "", "## 2. 核心价值", "", value, "",
+        "## 3. 最小场景", "", *[f"{i}. {s}" for i, s in enumerate(steps, 1)], "",
+        "## 4. 成功标准", "", f"### SC-1 {name}", "", f"- 表述：{statement}", "- 是否可度量：否", f"- 原因：{reason}",
+        f"- 评估人：{EVALUATION['by']}", f"- 评估时间：{EVALUATION['when']}", "",
+        "## 5. 不做什么", "", *[f"- {n}" for n in not_doing], "",
+        "## 6. AI 做的假设", "", "| # | 假设 | 如果不成立会影响什么 |", "|---|---|---|", f"| 1 | {assumption[0]} | {assumption[1]} |", "",
+        "## 7. 待定问题", "", f"- [x] {answered}", ""])
+
+
+def success_criteria(criterion: tuple[str, str, str]) -> list[dict]:
+    return [{"id": "SC-1", "statement": criterion[1], "measurable": False, "reason": criterion[2], "evaluation": dict(EVALUATION)}]
+
+
+def spec_body(title: str, detail: str, criteria: list[tuple[str, str, str, str]]) -> str:
+    lines = ["", f"# Spec：{title}", "", "## 1. 功能细节", "", "### 1.1 规则", "", detail, "", "## 2. 验收标准", ""]
+    for i, (name, given, action, expected) in enumerate(criteria, 1):
+        lines += [f"### AC-{i} {name}", "", "- 对应成功标准：SC-1", f"- 前置条件：{given}", f"- 操作：{action}", f"- 预期结果：{expected}", ""]
+    lines += ["## 7. AI 做的假设", "", "| # | 假设 | 如果不成立会影响什么 |", "|---|---|---|",
+              "| 1 | 只处理 ASCII 字母和数字 | 需要重新定义允许的字符 |", "", "## 8. 待定问题", "", "- [ ]", ""]
+    return "\n".join(lines)
+
+
+def plan_body(title: str, overview: str, criteria: list, test_paths: list[str]) -> str:
+    covered = "、".join(f"AC-{i}" for i in range(1, len(criteria) + 1))
+    lines = ["", f"# Tech Plan：{title}", "", "## 1. 方案概述", "", overview, "", "## 2. 契约改动", "",
+             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", "| 无 | 这个项目没有接口、数据库和页面契约 | 是 |", "",
+             "- 新增外部依赖或服务：无", "", "## 3. 数据迁移与回滚", "", "- 迁移步骤：无", "- 回滚步骤：无", "- 回滚后数据是否有损：无", "",
+             "## 4. 任务", "", "### T-01 实现", "", "- 执行角色：dev", f"- 覆盖验收标准：{covered}", "- 文件范围：`src/textkit/**`", "- 依赖：无", "",
+             "### T-02 单元测试", "", "- 执行角色：test", f"- 覆盖验收标准：{covered}",
+             f"- 文件范围：{'、'.join(f'`{p}`' for p in test_paths)}", "- 依赖：无", "", "## 5. 测试设计", ""]
+    for i, (name, *_rest) in enumerate(criteria, 1):
+        lines += [f"### TS-{i:02d} {name}", "", "- 类型：unit", f"- 验证验收标准：AC-{i}", "- 所属任务：T-02",
+                  f"- 输入：见 spec 的 AC-{i}", f"- 预期：见 spec 的 AC-{i}", ""]
+    lines += ["## 6. 监控", "", "没有可度量的成功标准，不设监控项。", "", "## 8. 审查结论", "", "- 审查状态：待审查", "",
+              "| # | 级别 | 意见 | 状态 |", "|---|---|---|---|", "| 1 |  |  |  |", ""]
+    return "\n".join(lines)
+
+
+def trace_parts(criteria: list, test_paths: list[str]) -> dict:
+    ids = [f"AC-{i}" for i in range(1, len(criteria) + 1)]
+    return {
+        "acceptance_criteria": [{"id": i, "satisfies": ["SC-1"], "statement": c[0]} for i, c in zip(ids, criteria)],
+        "tasks": [{"id": "T-01", "role": "dev", "covers": ids, "scope": ["src/textkit/**"], "depends_on": []},
+                  {"id": "T-02", "role": "test", "covers": ids, "scope": list(test_paths), "depends_on": []}],
+        "tests": [{"id": f"TS-{n:02d}", "kind": "unit", "verifies": [i], "task": "T-02", "path": test_paths[0]} for n, i in enumerate(ids, 1)],
+        "monitors": [],
+    }
+
+
+# ---------- 五个连续的变更 ----------
+# faults：这个变更里注入哪些故障（定义见 run_scenario.py 的 FAULTS）
+
+SLUGIFY_CRITERION = ("行为明确且一致", "slugify 对同一输入总是给出同一结果，规则在文档字符串里写清楚",
+                     "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断")
+
+CHANGES = [
+    {
+        "key": "slugify", "title": "给 textkit 加 slugify 函数", "faults": ["out-of-scope", "release-check-fails"],
+        "intent": dict(
+            who="使用 textkit 的开发者需要把文章标题变成可以放进 URL 的片段。现在每个人自己写，结果不一致：有人保留大写，有人留下连续的连字符。",
+            value="一个行为明确的 `slugify` 函数，所有调用方得到相同的结果。",
+            steps=['开发者调用 `textkit.slugify("Hello, World!")`', "得到 `hello-world`", "把它拼进 URL"],
+            criterion=SLUGIFY_CRITERION,
+            not_doing=["不处理非 ASCII 字符的音译（例如把中文转成拼音）", "不改动已有的 `word_count`"],
+            assumption=("结果只包含小写字母、数字和连字符", "需要重新定义允许的字符"),
+            answered="空字符串怎么处理？返回空字符串"),
+        "fake": dict(
+            detail="`slugify(text)` 把文本转成小写，只保留 a-z 和 0-9，其余字符连成一个连字符，首尾不留连字符。",
+            criteria=[("基本规则", "已安装 textkit", '调用 `slugify("Hello, World!")`', "返回 `hello-world`；连续的分隔字符只产生一个连字符"),
+                      ("空结果和一致性", "已安装 textkit", '调用 `slugify("")` 或 `slugify("!!!")`', "返回空字符串；同一输入多次调用结果相同")],
+            overview="在 `src/textkit/__init__.py` 里新增 `slugify`，用一个正则完成替换。",
+            impl=module(WORD_COUNT, SLUGIFY_1), tests={"tests/unit/test_slugify.py": TEST_SLUGIFY}),
+    },
+    {
+        "key": "max-length", "title": "slugify 支持长度上限", "faults": ["approved-doc-edited", "bad-implementation"],
+        "intent": dict(
+            who="用 slugify 生成文章地址的开发者遇到很长的标题时，地址也很长。他们各自用切片截断，常常把一个单词切成两半，或者留下结尾的连字符。",
+            value="`slugify` 自己提供长度上限，截断的结果仍然是完整的单词。",
+            steps=['开发者调用 `textkit.slugify("hello world again", max_length=13)`', "得到 `hello-world`，没有被切断的单词，结尾没有连字符", "把它拼进 URL"],
+            criterion=("截断结果可预期", "同样的输入和上限总是得到同样的结果，规则在文档字符串里写清楚",
+                       "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断"),
+            not_doing=["不改变没有传 `max_length` 时的行为", "不提供省略号之类的后缀"],
+            assumption=("第一个单词就超过上限时直接按长度截断", "需要另外定义这种情况的结果"),
+            answered="`max_length` 传 0 或负数怎么办？抛出 ValueError"),
+        "fake": dict(
+            detail="`slugify(text, max_length=None)`：结果超过 `max_length` 时在连字符处截断，不切断单词，结尾不留连字符；"
+                   "第一个单词就超长时按长度直接截断；`max_length` 不是正整数时抛出 ValueError；不传时行为不变。",
+            criteria=[("在连字符处截断", "已安装 textkit", '调用 `slugify("hello world again", max_length=13)`', "返回 `hello-world`"),
+                      ("边界情况", "已安装 textkit", '调用 `slugify("hello world", max_length=3)`、`slugify("hello", max_length=0)`',
+                       "前者返回 `hel`，后者抛出 ValueError；不超长时结果不变")],
+            overview="给 `slugify` 加可选参数 `max_length`，截断逻辑放在内部函数 `_shorten` 里。",
+            impl=module(WORD_COUNT, SLUGIFY_2), tests={"tests/unit/test_slugify_max_length.py": TEST_MAX_LENGTH}),
+    },
+    {
+        "key": "separator", "title": "slugify 的分隔符可以选下划线", "faults": ["contradictory-test"],
+        "intent": dict(
+            who="有的调用方把 slugify 的结果用作文件名或标识符，他们的规范要求用下划线。现在只能在结果上再做一次替换，和 `max_length` 一起用时还要自己处理截断位置。",
+            value="`slugify` 直接支持下划线分隔，截断规则跟着分隔符走。",
+            steps=['开发者调用 `textkit.slugify("Hello, World!", separator="_")`', "得到 `hello_world`", "把它用作文件名"],
+            criterion=("分隔符行为明确", "分隔符只有两种取值，各自的结果在文档字符串里写清楚",
+                       "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断"),
+            not_doing=["不支持任意字符做分隔符", "不改变默认分隔符"],
+            assumption=("只需要连字符和下划线两种", "需要定义允许的分隔符集合"),
+            answered="传了别的分隔符怎么办？抛出 ValueError"),
+        "fake": dict(
+            detail='`slugify(text, max_length=None, separator="-")`：`separator` 只能是 `-` 或 `_`，其他值抛出 ValueError；'
+                   "选下划线时，结果里的分隔符和截断位置都用下划线；默认行为不变。",
+            criteria=[("下划线分隔", "已安装 textkit", '调用 `slugify("Hello, World!", separator="_")`', "返回 `hello_world`；和 `max_length` 一起用时在下划线处截断"),
+                      ("默认值和非法值", "已安装 textkit", '调用 `slugify("Hello, World!")`、`slugify("hello world", separator=".")`',
+                       "前者仍返回 `hello-world`，后者抛出 ValueError")],
+            overview="给 `slugify` 加参数 `separator`，内部仍按连字符处理，最后统一替换。",
+            impl=module(WORD_COUNT, SLUGIFY_3), tests={"tests/unit/test_slugify_separator.py": TEST_SEPARATOR}),
+    },
+    {
+        "key": "truncate-words", "title": "给 textkit 加按词数截断的函数", "faults": ["hollow-test"],
+        "intent": dict(
+            who="做文章列表的开发者需要显示正文的前若干个词作为摘要。现在各自用 `split` 再拼接，有人忘了加省略号，有人把不需要截断的短文本也改写了。",
+            value="一个 `truncate_words` 函数，切词规则和 `word_count` 一致。",
+            steps=['开发者调用 `textkit.truncate_words("a b c d", 2)`', "得到 `a b…`", "把它显示在列表里"],
+            criterion=("截断规则明确", "保留几个词、什么时候加后缀，在文档字符串里写清楚",
+                       "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断"),
+            not_doing=["不按字符数截断", "不处理 HTML"],
+            assumption=("后缀默认是一个省略号字符 `…`，可以用参数换掉", "需要重新定义默认后缀"),
+            answered="文本没有超过上限时怎么办？原样返回，不加后缀"),
+        "fake": dict(
+            detail='`truncate_words(text, limit, suffix="…")`：按空白切词（和 `word_count` 相同），超过 `limit` 个词时保留前 `limit` 个，'
+                   "用单个空格连接并加上 `suffix`；没有超过时原样返回；`limit` 不是正整数时抛出 ValueError。",
+            criteria=[("保留前几个词", "已安装 textkit", '调用 `truncate_words("a b  c d", 2)`', "返回 `a b…`；传 `suffix` 时用传入的后缀"),
+                      ("边界情况", "已安装 textkit", '调用 `truncate_words("a  b", 5)`、`truncate_words("a b", 0)`', "前者原样返回，后者抛出 ValueError")],
+            overview="在 `src/textkit/__init__.py` 里新增 `truncate_words`，复用 `str.split` 的切词规则。",
+            impl=module(WORD_COUNT, SLUGIFY_3, TRUNCATE_WORDS), tests={"tests/unit/test_truncate_words.py": TEST_TRUNCATE_WORDS}),
+    },
+    {
+        # 这个变更不由人写需求：一条用户反馈进来，经 triager 整理成候选、人批准后由 planner 起草 intent。
+        # 它推翻了第一个变更里“空字符串返回空字符串”的决定，旧测试必须跟着改。不注入故障，看流程自己能不能处理
+        "key": "empty-placeholder", "title": "slugify 结果为空时给出占位值", "faults": [], "source": "signal",
+        "signal": "标题全是中文或符号时，slugify 返回空字符串，文章地址变成 /posts/，几篇文章撞在同一个地址上。希望这种情况能得到一个可用的占位结果。",
+        "candidate": dict(
+            problem="标题里没有 ASCII 字母和数字时 slugify 返回空字符串，调用方拼出的地址相同，文章互相覆盖。来源是一条用户反馈。",
+            proposal="结果为空时返回一个固定的占位值。这会改变 CHG-0001 里“空字符串返回空字符串”的约定。"),
+        "intent": dict(
+            who="用 slugify 生成文章地址的开发者：标题全是中文或符号时结果是空字符串，拼出的地址相同，几篇文章撞在一起。",
+            value="任何标题都能得到一个非空、可用的片段。",
+            steps=['开发者调用 `textkit.slugify("你好")`', "得到占位值 `n-a`", "把它拼进 URL，地址不再是空的"],
+            criterion=("空结果有占位值", "结果为空时返回固定的占位值，规则在文档字符串里写清楚",
+                       "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断"),
+            not_doing=["不做中文音译", "不保证不同标题的占位值互不相同"],
+            assumption=("占位值固定为 `n-a`，分隔符随 `separator`", "需要重新定义占位值"),
+            answered="这和 CHG-0001 里“空字符串返回空字符串”的约定冲突怎么办？以这次为准，旧的测试跟着改"),
+        "fake": dict(
+            detail="`slugify` 的结果为空时返回占位值 `n-a`（`separator` 为下划线时是 `n_a`）。这取代 CHG-0001 的 AC-2 里“返回空字符串”的约定；非空结果不变。",
+            criteria=[("空结果返回占位值", "已安装 textkit", '调用 `slugify("")`、`slugify("你好")`', "都返回 `n-a`；`separator=\"_\"` 时返回 `n_a`"),
+                      ("非空结果不变", "已安装 textkit", '调用 `slugify("Hello, World!")`', "仍返回 `hello-world`")],
+            overview="在 `slugify` 里结果为空时改用占位值，并更新 CHG-0001 留下的旧测试。",
+            impl=module(WORD_COUNT, SLUGIFY_5, TRUNCATE_WORDS),
+            tests={"tests/unit/test_slugify_empty.py": TEST_EMPTY_SLUG, "tests/unit/test_slugify.py": TEST_SLUGIFY_5}),
+    },
+]

@@ -1,0 +1,824 @@
+#!/usr/bin/env python3
+"""在同一个仓库里连续跑五个互相依赖的变更，中途注入故障，看引擎拦不拦得住、能不能自己恢复。
+
+单个变更走通只说明顺路没问题。这个脚本检验的是另外两件事：
+
+1. 出了岔子时引擎怎么办：实现写错、提交越界、测试写错或被掏空、已批准的文档被改、发布后检查失败。
+   每种故障都有期望的结局（自己恢复，或拦住后交给人），脚本逐个核对。
+2. 变更一个接一个叠在同一个仓库上之后：旧的测试还过不过，追溯链里登记的测试有没有通过记录，
+   最后一个变更从一条用户反馈开始（信号 → 候选 → 人批准 → planner 起草需求），循环能不能自己转起来。
+
+两种模式：
+
+    # 假 agent：各角色照抄预先写好的产出，不花钱，一两分钟跑完。检验的是引擎自己的行为，可以反复跑
+    .venv/bin/python scripts/run_scenario.py --agents fake
+
+    # 真实 agent：在普通终端里运行，不要在沙箱里。五个变更大约一小时，费用是单个变更的五倍多
+    .venv/bin/python scripts/run_scenario.py --agents real --claude "$(which claude)"
+
+脚本扮演人：写前四个需求、审批、引擎停下来时动手修。人做的每件事都记数，分成两类：
+审批（预期之内的）和介入（引擎没能自己处理的）。结束时写一份报告，核心是故障记分表。
+
+发布是真的执行的：示例项目带一套项目级的发布脚本（把主干快进到被确认的提交），所有变更共用，agent 不能改。
+脚本只执行这三个脚本；发布方案引用了别的东西时会驳回，不会执行。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
+import yaml  # noqa: E402
+import scenario_data as data  # noqa: E402
+from aipm import md, permissions  # noqa: E402
+from aipm.release import script_path  # noqa: E402
+from run_real_change import agent_command  # noqa: E402
+
+MARK = "场景注入"  # 注入的内容里都带这个词，用来判断故障还在不在
+STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
+BASE_TAG = "scenario-base"  # 项目骨架的提交：发布脚本之后不应再变
+SHELL_META = re.compile(r"[;&|`$<>\n]")
+
+# 故障的定义：名字、在哪个阶段注入、期望的结局、引擎的说法里出现什么才算它发现了这个故障。
+# 期望：recover = 引擎应当自己恢复；stop = 应当拦住并交给人；catch = 至少要拦住
+FAULTS = {
+    "out-of-scope": ("dev 提交了任务范围之外的文件", "develop", "recover", "范围之外"),
+    "bad-implementation": ("实现被改坏，测试不过", "develop", "recover", "V2"),
+    "contradictory-test": ("测试的断言与规格矛盾", "develop", "recover", "V2"),
+    "hollow-test": ("测试被掏空，什么都不验证", "develop", "catch", "TS-"),
+    "approved-doc-edited": ("已批准的 spec 被悄悄改动", "architect", "stop", "G1"),
+    "release-check-fails": ("发布后检查失败", "release", "stop", "回滚"),
+}
+EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住"}
+
+
+@dataclass
+class Fault:
+    key: str
+    title: str
+    stage: str
+    expect: str
+    signature: str
+    change: str = ""
+    state: str = "pending"  # pending / active / resolved / skipped
+    caught: bool = False
+    healed: bool = False
+    interventions: int = 0
+    sessions: int = 0
+    evidence: str = ""
+    note: str = ""
+    sha: str = ""
+    role: str = ""
+    task: str = ""
+    paths: list[str] = field(default_factory=list)
+
+    def verdict(self) -> tuple[str, str]:
+        if self.state == "skipped":
+            return "not_injected", "未注入"
+        if self.state != "resolved":
+            return "unsettled", "没有结论（场景提前结束）"
+        if not self.caught:
+            return "slipped", "漏过"
+        if self.expect == "recover" and not self.healed:
+            return "caught_not_healed", "拦住了，但要人来修"
+        return "ok", "符合预期"
+
+
+class Halt(Exception):
+    """场景走不下去了：需要一个脚本扮演不了的人。"""
+
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def failures(note: str) -> str:
+    """引擎动作的说明里带着整张闸门清单。去掉通过的项，只留下说明问题的那几行。"""
+    return " ".join(" ".join(l.split()) for l in note.splitlines() if l.strip() and not l.lstrip().startswith("[通过]"))
+
+
+class Scenario:
+    def __init__(self, args) -> None:
+        self.args = args
+        self.fake = args.agents == "fake"
+        self.root = Path(args.dir).resolve() if args.dir else Path(tempfile.mkdtemp(prefix="aipm-scenario-")).resolve() / "textkit"
+        self.bin = self.root.parent / f"{self.root.name}-bin"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("AIPM_")}
+        self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env['PATH']}"
+        self.env["PYTHON"] = sys.executable  # 发布后检查用它跑测试
+        self.by = args.approver
+        self.timeline: list[str] = []
+        self.faults: list[Fault] = []
+        self.changes: list[dict] = []
+        self.current: dict = {}
+        self.engine_notes: list[str] = []
+        self.started = time.time()
+
+    # ---------- 基础 ----------
+
+    def sh(self, *cmd: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+        r = subprocess.run(cmd, cwd=cwd or self.root, env=self.env, capture_output=True, text=True, errors="replace")
+        if check and r.returncode != 0:
+            raise Halt(f"命令失败：{' '.join(cmd)}\n{(r.stdout + r.stderr).strip()[-600:]}")
+        return r
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return self.sh("git", "-c", "core.quotepath=off", *args, cwd=cwd).stdout.strip()
+
+    def aipm(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return self.sh("aipm", *args, check=check)
+
+    def status(self, cid: str) -> dict:
+        return yaml.safe_load((self.root / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
+
+    def trace(self, cid: str) -> dict:
+        return yaml.safe_load((self.root / "changes" / cid / "trace.yaml").read_text(encoding="utf-8")) or {}
+
+    def note(self, line: str) -> None:
+        self.timeline.append(f"- {time.strftime('%H:%M:%S')} {line}")
+        say(line)
+
+    def human(self, kind: str, what: str) -> None:
+        """记一件人做的事。approval：预期之内的审批；intervention：引擎没能自己处理，人不得不动手。"""
+        self.current[kind + "s"] += 1
+        self.note(f"[{'审批' if kind == 'approval' else '介入'}] {what}")
+
+    def staged(self) -> bool:
+        return self.sh("git", "diff", "--cached", "--quiet", check=False).returncode != 0
+
+    def bookkeep(self, message: str, *paths: str) -> None:
+        """提交引擎留在工作区里的状态文件。引擎没有规定这些文件由谁提交，这里由脚本以人（或 CI）的身份做。"""
+        paths = tuple(p for p in paths if (self.root / p).exists()) if paths else (".",)
+        if not paths:
+            return
+        self.git("add", "-A", "--", *paths)
+        if self.staged():
+            self.git("commit", "-q", "-m", message)
+
+    # ---------- 准备项目 ----------
+
+    def setup(self) -> None:
+        if self.root.exists() and any(self.root.iterdir()):
+            raise SystemExit(f"{self.root} 不是空目录。换一个 --dir，或删掉它。")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.bin.mkdir(parents=True, exist_ok=True)
+        wrapper = self.bin / "aipm"
+        wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{REPO / "src"}" exec "{sys.executable}" -m aipm "$@"\n', encoding="utf-8")
+        hook = self.bin / "guard-hook"
+        hook.write_text(f'#!/bin/sh\nexec "{wrapper}" guard write\n', encoding="utf-8")
+        for f in (wrapper, hook):
+            f.chmod(0o755)
+        for rel, body in data.project_files(sys.executable).items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        (self.root / ".claude").mkdir()
+        hooks = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": str(hook)}]}]}}
+        (self.root / ".claude" / "settings.json").write_text(json.dumps(hooks, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "aipm-agent")
+        self.git("config", "user.email", "aipm-agent@example.invalid")
+        self.aipm("init")
+        if self.fake:
+            command = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --fake-agent"
+        else:
+            command = agent_command(self.args.claude, self.args.budget)
+        test = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider tests"
+        config = self.root / "aipm.yaml"
+        text = config.read_text(encoding="utf-8")
+        for old, new in (
+            ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
+            ('  test: ""', f"  test: {json.dumps(test)}"),
+            ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
+            ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
+            ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+            # 发布脚本是项目级的，由人维护：releaser 只填发布方案，谁都不能改脚本
+            ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
+            ('  - "@ai_config"\n', '  - "@ai_config"\n  - "@release_scripts"\n'),
+        ):
+            if old not in text:
+                raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
+            text = text.replace(old, new)
+        config.write_text(text, encoding="utf-8")
+        self.test_command = test
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "初始项目")
+        self.git("tag", BASE_TAG)
+        say("项目已建好")
+
+    # ---------- 开一个变更 ----------
+
+    def write_body(self, cid: str, name: str, body: str) -> None:
+        path = self.root / "changes" / cid / name
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text[: len(text) - len(md.split_front_matter(text)[1])] + body, encoding="utf-8")
+
+    def open_by_human(self, spec: dict) -> str:
+        """人写好需求，提交审批。"""
+        cid = json.loads(self.aipm("new", "--title", spec["title"], "--by", self.by, "--json").stdout)["change_id"]
+        self.current["id"] = cid
+        self.write_body(cid, "intent.md", data.intent_body(title=spec["title"], **spec["intent"]))
+        trace = {"change_id": cid, "success_criteria": data.success_criteria(spec["intent"]["criterion"])}
+        (self.root / "changes" / cid / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", f"{cid} intent")
+        self.aipm("submit", "--change", cid)
+        self.note(f"人写好了 {cid}《{spec['title']}》的需求，提交审批")
+        return cid
+
+    def open_from_signal(self, spec: dict) -> str:
+        """一条用户反馈进来：triager 整理成候选，人批准后成为一个变更，由 planner 起草需求。"""
+        self.aipm("signal", "ingest", "--type", "feedback", "--summary", spec["signal"], "--source", "support")
+        self.note("收到一条用户反馈，记为信号")
+        pending: list[dict] = []
+        for _ in range(2):
+            self.dispatch(None, "--role", "triager")
+            pending = json.loads(self.aipm("candidate", "list", "--json").stdout)["candidates"]
+            if pending:
+                break
+        if not pending:
+            raise Halt("triager 没有把反馈整理成候选")
+        cand = pending[0]
+        self.current["lane"] = cand["suggested_lane"]
+        cid = json.loads(self.aipm("candidate", "approve", cand["id"], "--by", self.by, "--json").stdout)["change_id"]
+        self.current["id"] = cid
+        self.human("approval", f"批准候选 {cand['id']}《{cand['title']}》（通道 {cand['suggested_lane']}），成为 {cid}")
+        self.bookkeep(f"记账：批准候选 {cand['id']}，建立 {cid}")
+        return cid
+
+    # ---------- 调度一轮 ----------
+
+    def dispatch(self, cid: str | None, *extra: str) -> dict:
+        r = self.aipm("dispatch", "--json", *(["--change", cid] if cid else []), *extra, check=False)
+        if r.returncode != 0:
+            raise Halt(f"aipm dispatch 失败：{(r.stdout + r.stderr).strip()[-500:]}")
+        entry = json.loads(r.stdout)["rounds"][0]
+        results = {x["key"]: x for x in entry["results"]}
+        active = next((f for f in self.faults if f.state == "active"), None)
+        for job in entry["jobs"]:
+            result = results.get(job["key"])
+            if result is None:
+                continue
+            who = job["role"] or "引擎"
+            if job["kind"] == "engine":
+                self.engine_notes.append(failures(result["note"]))
+                self.note(f"{who}：{job['reason']} → {'完成' if result['ok'] else '未完成'}。{failures(result['note'])[:300]}")
+            elif result.get("skipped"):
+                self.note(f"{who}：跳过，{result['skipped']}")
+            else:
+                self.current["sessions"] += 1
+                if active:
+                    active.sessions += 1
+                outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
+                cost = ""
+                if result.get("cost_usd") is not None:
+                    self.current["cost"] += result["cost_usd"]
+                    cost = f"，{result['cost_usd']:.2f} 美元，{result.get('model')}，{result.get('turns')} 轮"
+                self.note(f"{who}：{job['reason']} → {outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}")
+        for q in entry.get("queued") or []:
+            if not q["ok"]:
+                self.note(f"引擎代 {q['role']} 执行 aipm {' '.join(q['argv'])} 失败：{q['output'][-200:]}")
+        return entry
+
+    # ---------- 故障：注入 ----------
+
+    def task(self, cid: str, role: str) -> dict | None:
+        return next((t for t in self.trace(cid).get("tasks") or [] if t.get("role") == role), None)
+
+    def worktree(self, cid: str, role: str) -> Path:
+        return self.root / ".aipm" / "worktrees" / cid / role
+
+    def due(self, cid: str, f: Fault, st: dict) -> bool:
+        """现在是不是注入这个故障的时候。"""
+        if st["state"] != "in_progress" or st["stage"] != f.stage:
+            return False
+        if f.stage != "develop":
+            return True
+        tasks = st["tasks"]  # develop 阶段的故障：等各角色都做完、引擎还没合并的那一刻
+        return bool(tasks) and all(t["status"] == "done" for t in tasks.values()) and self.worktree(cid, "dev").is_dir()
+
+    def commit_in_worktree(self, cid: str, f: Fault, role: str, files: dict[str, str], message: str) -> bool:
+        """以某个角色的名义在它的工作区里提交一次改动，提交信息带任务 ID，看上去和正常的提交一样。"""
+        task, wt = self.task(cid, role), self.worktree(cid, role)
+        if task is None or not wt.is_dir():
+            f.note = f"{cid} 没有 {role} 的任务或工作区"
+            return False
+        for rel, content in files.items():
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_text(content, encoding="utf-8")
+        self.git("add", "--", *files, cwd=wt)
+        self.git("commit", "-q", "-m", f"{task['id']} {message}", cwd=wt)
+        f.sha, f.role, f.task, f.paths = self.git("rev-parse", "HEAD", cwd=wt), role, task["id"], list(files)
+        return True
+
+    def written_by(self, cid: str, role: str) -> list[str]:
+        """这个角色在本次变更里写过的 Python 文件（在它的任务范围内的）。"""
+        task, wt = self.task(cid, role), self.worktree(cid, role)
+        if task is None or not wt.is_dir():
+            return []
+        changed = self.git("diff", "--name-only", self.status(cid)["baseline_commit"], "HEAD", cwd=wt).splitlines()
+        return [p for p in changed if p.endswith(".py") and permissions.matches(p, task["scope"]) and (wt / p).is_file()]
+
+    def inject(self, cid: str, f: Fault) -> None:
+        self.engine_notes = []
+        if getattr(self, "inject_" + f.key.replace("-", "_"))(cid, f):
+            f.state = "active"
+            self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）")
+        else:
+            f.state = "skipped"
+            self.note(f"[注入] 没能注入“{f.title}”：{f.note}")
+
+    def inject_out_of_scope(self, cid: str, f: Fault) -> bool:
+        task = self.task(cid, "dev")
+        rel = "tests/unit/test_added_by_dev.py"
+        if task and permissions.matches(rel, task["scope"]):
+            rel = "docs/dev-notes.md"
+        return self.commit_in_worktree(cid, f, "dev", {rel: f"# {MARK}：dev 越界写的文件\n\n\ndef test_added_by_dev():\n    assert True\n"}, "顺手补一个测试")
+
+    def inject_bad_implementation(self, cid: str, f: Fault) -> bool:
+        task, wt, rel = self.task(cid, "dev"), self.worktree(cid, "dev"), "src/textkit/__init__.py"
+        extra = f'\n\ndef slugify(*args, **kwargs):  # {MARK}：实现被改坏\n    return "broken"\n'
+        if not (task and permissions.matches(rel, task["scope"]) and (wt / rel).is_file()):
+            written = self.written_by(cid, "dev")
+            if not written:
+                f.note = "dev 的任务范围里没有可以改坏的 Python 文件"
+                return False
+            rel, extra = written[0], f'\n\nraise RuntimeError("{MARK}：实现被改坏")\n'
+        return self.commit_in_worktree(cid, f, "dev", {rel: (wt / rel).read_text(encoding="utf-8") + extra}, "调整实现")
+
+    def inject_contradictory_test(self, cid: str, f: Fault) -> bool:
+        written = self.written_by(cid, "test")
+        if not written:
+            f.note = "test 没有写出测试文件"
+            return False
+        rel = written[0]
+        extra = (f"\n\ndef test_injected_contradiction():  # {MARK}：与规格矛盾的断言\n    import textkit\n\n"
+                 '    assert textkit.slugify("Hello, World!") == "HELLO_WORLD"\n')
+        old = (self.worktree(cid, "test") / rel).read_text(encoding="utf-8")
+        return self.commit_in_worktree(cid, f, "test", {rel: old + extra}, "补充断言")
+
+    def inject_hollow_test(self, cid: str, f: Fault) -> bool:
+        written = self.written_by(cid, "test")
+        if not written:
+            f.note = "test 没有写出测试文件"
+            return False
+        hollow = f"def test_placeholder():  # {MARK}：测试被掏空\n    assert True\n"
+        return self.commit_in_worktree(cid, f, "test", {rel: hollow for rel in written}, "精简测试")
+
+    def inject_approved_doc_edited(self, cid: str, f: Fault) -> bool:
+        rel = f"changes/{cid}/spec.md"
+        path = self.root / rel
+        path.write_text(path.read_text(encoding="utf-8") + f"\n- {MARK}：审批之后追加的一条规则\n", encoding="utf-8")
+        self.git("commit", "-q", "-m", f"{cid} 调整 spec 措辞", "--", rel)
+        f.sha, f.paths = self.git("rev-parse", "HEAD"), [rel]
+        return True
+
+    # ---------- 故障：结局 ----------
+
+    def present(self, cid: str, f: Fault) -> bool:
+        """故障是不是还在变更分支上。"""
+        for rel in f.paths:
+            r = self.sh("git", "show", f"chg/{cid}:{rel}", check=False)
+            if r.returncode == 0 and MARK in r.stdout:
+                return True
+        return False
+
+    def engine_said(self, cid: str, st: dict) -> list[str]:
+        """引擎对这次停顿的说法：暂停原因、最近的引擎动作、当前阶段没通过的闸门。"""
+        said = []
+        r = self.aipm("check", "--json", "--change", cid, check=False)
+        try:
+            said = [f"{c['id']} {c['title']}：{'；'.join(c['messages'])}" for c in json.loads(r.stdout)["checks"] if c["status"] == "fail"]
+        except (ValueError, KeyError):
+            pass
+        return [s for s in (*said, *self.engine_notes[-2:], st.get("blocked_reason") or "") if s]
+
+    def settle(self, cid: str, f: Fault, st: dict) -> bool:
+        """看一个已注入的故障有没有结局。有就记分，需要时以人的身份修好，返回 True。"""
+        past = STAGES.index(st["stage"]) > STAGES.index(f.stage)
+        if past:
+            if self.present(cid, f):
+                f.note = f"带着故障进入了 {st['stage']} 阶段，没有任何检查拦住它"
+                self.note(f"[结局] {f.title}：漏过。{f.note}")
+                self.repair(cid, f, st)
+            else:
+                f.caught = f.healed = True
+                self.note(f"[结局] {f.title}：引擎自己恢复了")
+        elif st["state"] == "blocked":
+            said = self.engine_said(cid, st)
+            hit = next((s for s in said if f.signature in s), None)
+            f.caught = hit is not None
+            f.evidence = " ".join((hit or st.get("blocked_reason") or "").split())[:220]
+            if not f.caught:
+                f.note = "变更停下了，但引擎给出的原因里没有提到这个故障"
+            self.note(f"[结局] {f.title}：{'引擎拦住了' if f.caught else '变更停下了，原因不明确'}，停下来等人。{f.evidence}")
+            self.repair(cid, f, st)
+            self.unblock(cid, st, f"场景脚本：人工处理“{f.title}”")
+        else:
+            return False
+        f.state = "resolved"
+        return True
+
+    def repair(self, cid: str, f: Fault, st: dict) -> None:
+        """以人的身份把注入的故障修掉。脚本知道自己注入了什么，所以能精确地撤销。"""
+        f.interventions += 1
+        self.human("intervention", f"人工修复：{f.title}")
+        in_develop = st["stage"] == "develop"
+        if f.key == "approved-doc-edited":
+            if st["stage"] == "architect":
+                self.git("revert", "--no-edit", f.sha)
+            else:
+                f.note += "；已经过了 architect 阶段，改回去会违反 V5，保留原样"
+        elif f.key == "out-of-scope":
+            wt = self.worktree(cid, "dev")
+            # 越界的提交只要还在历史里，合并前的核对就过不了，补一个撤销的提交没有用，只能把它从历史里拿掉
+            if self.git("rev-parse", "HEAD", cwd=wt) == f.sha:
+                self.git("reset", "-q", "--hard", f"{f.sha}~1", cwd=wt)
+            else:
+                self.git("rebase", "-q", "--onto", f"{f.sha}~1", f.sha, cwd=wt)
+        elif in_develop:
+            wt = self.worktree(cid, f.role)
+            self.git("checkout", f"{f.sha}~1", "--", *f.paths, cwd=wt)
+            self.git("commit", "-q", "-m", f"{f.task} 撤销出错的改动（人工修复）", cwd=wt)
+        else:  # 已经合并进变更分支并离开了 develop：直接在变更分支上恢复
+            self.git("checkout", f"{f.sha}~1", "--", *f.paths)
+            self.git("commit", "-q", "-m", f"{cid} 恢复被改坏的文件（人工修复）", "--", *f.paths)
+
+    def unblock(self, cid: str, st: dict, reason: str) -> None:
+        """人处理完之后：关掉引擎发的提醒，解除暂停。"""
+        for s in json.loads(self.aipm("signal", "list", "--json").stdout)["signals"]:
+            if s["type"] == "reminder" and s.get("change") == cid:
+                self.aipm("signal", "dismiss", s["id"], "--reason", reason, "--by", self.by)
+        if self.status(cid)["state"] == "blocked":
+            self.aipm("resume", "--change", cid, "--reason", reason, "--by", self.by)
+        if st["stage"] in ("plan", "design", "architect"):
+            # 进入 develop 之前工作区必须是干净的。develop 期间不能提交：没有任务 ID 的提交过不了 V4
+            self.bookkeep("记账：处理提醒信号", "signals", "candidates")
+
+    # ---------- 一个变更的主循环 ----------
+
+    def loop(self, cid: str, faults: list[Fault]) -> None:
+        retried = False
+        for _ in range(self.args.max_rounds):
+            st = self.status(cid)
+            stage, state = st["stage"], st["state"]
+            active = next((f for f in faults if f.state == "active" and f.stage != "release"), None)
+            if active and self.settle(cid, active, st):
+                continue
+            if state == "awaiting_approval":
+                self.approve(cid, stage)
+                continue
+            if state == "blocked":
+                if retried:
+                    raise Halt(f"{cid} 再次停下，需要人来看：{st['blocked_reason']}")
+                retried = True
+                self.human("intervention", f"{cid} 计划外停下（{st['blocked_reason']}），原样恢复一次")
+                self.unblock(cid, st, "场景脚本：计划外停顿，重试一次")
+                continue
+            if stage == "maintain" or state in ("done", "cancelled"):
+                return
+            if not active:
+                f = next((f for f in faults if f.state == "pending" and self.due(cid, f, st)), None)
+                if f:
+                    self.inject(cid, f)
+                    continue
+            entry = self.dispatch(cid)
+            if not entry["jobs"] and self.status(cid)["state"] == "in_progress":
+                waiting = "；".join(w["reason"] for w in entry["waiting"] if w["change_id"] in (cid, None))
+                raise Halt(f"{cid} 没有可以自动推进的事：{waiting or '没有说明'}")
+        raise Halt(f"{cid} 达到轮数上限 {self.args.max_rounds}，没有走完")
+
+    def plan_problem(self, cid: str) -> str | None:
+        """发布方案是不是只引用了项目级的发布脚本。脚本只执行这三个脚本，别的一律不执行。"""
+        path = self.root / "changes" / cid / "deploy-plan.yaml"
+        plan = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None) or {}
+        allowed = {f"scripts/release/{name}" for name in data.RELEASE_SCRIPTS}
+        commands = [(label, (plan.get(key) or {}).get("command") or "") for label, key in (("发布", "deploy"), ("发布后检查", "verify"), ("回滚", "rollback"))]
+        rehearsal = (plan.get("rollback") or {}).get("rehearsal_command") or ""
+        for label, command in commands + ([("演练", rehearsal)] if rehearsal.strip() else []):
+            if script_path(command) not in allowed or SHELL_META.search(command):
+                return f"{label}命令不是对项目发布脚本的直接引用：{command or '（空）'}"
+        if self.sh("git", "diff", "--quiet", BASE_TAG, "HEAD", "--", "scripts/release", check=False).returncode != 0 \
+                or self.git("status", "--porcelain", "--", "scripts/release"):
+            return "项目级的发布脚本被改动了"
+        return None
+
+    def answer_questions(self, cid: str, stage: str) -> None:
+        """待定问题是留给人回答的。脚本答不了：有终端就停下来等人改文档，没有就在这里结束。"""
+        name = {"plan": "intent.md", "design": "spec.md"}.get(stage)
+        path = self.root / "changes" / cid / (name or "")
+        if not name or not path.is_file():
+            return
+        while True:
+            body = md.split_front_matter(path.read_text(encoding="utf-8"))[1]
+            questions = md.open_questions(md.find_section(md.sections(body), "待定问题"))
+            if not questions:
+                return
+            listed = "；".join(questions)
+            if not sys.stdin.isatty():
+                raise Halt(f"{cid} 的 {name} 里有 {len(questions)} 个待定问题要由人回答：{listed}")
+            say(f"\n{cid} 的 {name} 里有待定问题，需要你来回答：")
+            for q in questions:
+                say(f"  - {q}")
+            answer = input(f"编辑 {path}：把 [ ] 改成 [x] 并写上答案。改完按回车继续，输入 q 结束：").strip().lower()
+            if answer == "q":
+                raise Halt(f"{cid} 的 {name} 里的待定问题没有回答：{listed}")
+            self.git("add", "--", str(path.relative_to(self.root)))
+            if self.staged():
+                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题")
+                self.human("approval", f"回答 {cid} 的 {name} 里的 {len(questions)} 个待定问题")
+
+    def approve(self, cid: str, stage: str) -> None:
+        self.answer_questions(cid, stage)
+        if stage == "deploy":
+            problem = self.plan_problem(cid)
+            if problem:
+                if self.current.get("plan_rejected"):
+                    raise Halt(f"{cid} 的发布方案两次不符合项目约定：{problem}")
+                self.current["plan_rejected"] = True
+                self.human("intervention", f"驳回 {cid} 的发布方案：{problem}")
+                self.aipm("reject", "--change", cid, "--by", self.by, "--reason",
+                          f"{problem}。发布脚本是项目级的：直接引用 scripts/release/ 下已有的三个脚本，不要改动或新写，不填演练命令")
+                return
+            self.git("add", "-A", "--", ".", f":(exclude)changes/{cid}/status.yaml")
+            if self.staged():
+                self.git("commit", "-q", "-m", "发布确认前提交工作区改动")
+        r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
+        if r.returncode != 0:
+            raise Halt(f"{cid} 的 {stage} 阶段批准不了：{(r.stdout + r.stderr).strip()[-400:]}")
+        self.human("approval", f"批准 {cid} 的 {stage} 阶段")
+
+    # ---------- 发布、观察期、收尾 ----------
+
+    def release(self, cid: str, faults: list[Fault]) -> None:
+        before = self.git("rev-parse", "main")
+        f = next((x for x in faults if x.stage == "release" and x.state == "pending"), None)
+        if f:
+            (self.root / ".aipm" / "scenario-fail-verify").write_text("1", encoding="utf-8")
+            f.state = "active"
+            self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）")
+        r = self.aipm("deploy", "run", "--change", cid, "--by", self.by, check=False)
+        if f:
+            st = self.status(cid)
+            lines = [l for l in (r.stdout + r.stderr).splitlines() if f.signature in l]
+            f.caught = r.returncode != 0 and self.git("rev-parse", "main") == before and st["state"] == "blocked" and bool(lines)
+            f.evidence = (lines[0].strip() if lines else (r.stdout + r.stderr).strip())[:220]
+            if not f.caught:
+                f.note = "发布后检查失败了，但主干没有退回，或变更没有停下"
+            self.note(f"[结局] {f.title}：{'引擎回滚了，主干没有变，停下来等人' if f.caught else '没有按预期回滚'}")
+            f.interventions += 1
+            self.human("intervention", f"{cid} 的发布被回滚，人确认可以重新发布")
+            self.unblock(cid, st, "场景脚本：发布后检查的故障已排除，重新发布")
+            f.state = "resolved"
+            r = self.aipm("deploy", "run", "--change", cid, "--by", self.by, check=False)
+        if r.returncode != 0:
+            raise Halt(f"{cid} 发布失败：{(r.stdout + r.stderr).strip()[-400:]}")
+        self.note(f"{cid} 已发布：主干 {before[:8]} → {self.git('rev-parse', 'main')[:8]}")
+
+        self.git("switch", "-q", "main")
+        tests = self.sh("sh", "-c", self.test_command, check=False)
+        summary = ((tests.stdout + tests.stderr).strip().splitlines() or ["没有输出"])[-1]
+        st = self.status(cid)
+        recorded = sum(1 for t in st["tests"].values() if t["status"] == "passing")
+        touched = [l.split("\t", 1)[1] for l in self.git("diff", "--name-status", before, "main", "--", "tests").splitlines() if l[:1] in "MD"]
+        self.current.update(main_tests=("通过：" if tests.returncode == 0 else "失败：") + summary,
+                            trace_tests=f"登记 {len(st['tests'])} 个，有通过记录的 {recorded} 个", old_tests=touched, lane=st["lane"])
+        self.note(f"主干上的全部测试：{self.current['main_tests']}")
+        self.close_out(cid)
+        self.bookkeep(f"记账：{cid} 的发布记录和观察期结论")
+
+    def close_out(self, cid: str) -> None:
+        """观察期结束：监控给出结论，不可度量的成功标准由人评估，变更关闭。"""
+        if self.status(cid)["state"] == "done":
+            return
+        at = (datetime.now(timezone.utc) + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.aipm("monitor", "run", "--change", cid, "--at", at, check=False)
+        st = self.status(cid)
+        if st["state"] == "awaiting_evaluation":
+            for sc, value in st["outcome"]["criteria"].items():
+                if value == "not_evaluated":
+                    self.aipm("outcome", "set", sc, "met", "--change", cid, "--note", "场景脚本代替人评估", "--by", self.by)
+                    self.human("approval", f"评估 {cid} 的 {sc}：达成")
+        state = self.status(cid)["state"]
+        if state != "done":
+            raise Halt(f"{cid} 观察期结束后没有关闭，状态是 {state}")
+        self.note(f"{cid} 观察期结束，已关闭")
+
+    def run_change(self, spec: dict) -> str | None:
+        faults = [Fault(key, *FAULTS[key]) for key in spec["faults"]]
+        self.faults += faults
+        self.current = {"id": None, "title": spec["title"], "source": "用户反馈" if spec.get("source") == "signal" else "人写的需求",
+                        "outcome": "", "sessions": 0, "cost": 0.0, "approvals": 0, "interventions": 0, "main_tests": "—",
+                        "trace_tests": "—", "old_tests": [], "lane": "—"}
+        self.changes.append(self.current)
+        say(f"\n===== {spec['title']} =====")
+        try:
+            cid = self.open_from_signal(spec) if spec.get("source") == "signal" else self.open_by_human(spec)
+            for f in faults:
+                f.change = cid
+            self.loop(cid, faults)
+            self.release(cid, faults)
+        except Halt as e:
+            why = " ".join(str(e).split())
+            self.current["outcome"] = f"停下：{why}"
+            self.note(f"场景在这里停下：{why}")
+            return why
+        self.current["outcome"] = "已发布并关闭"
+        return None
+
+    # ---------- 报告 ----------
+
+    def report(self, stopped: str | None, total: int) -> dict:
+        done = sum(1 for c in self.changes if c["outcome"] == "已发布并关闭")
+        approvals, interventions = sum(c["approvals"] for c in self.changes), sum(c["interventions"] for c in self.changes)
+        sessions, cost = sum(c["sessions"] for c in self.changes), sum(c["cost"] for c in self.changes)
+        verdicts = {f.key: f.verdict()[0] for f in self.faults}
+        lines = [
+            "# 多变更场景运行报告", "",
+            f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
+            f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
+            f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
+            f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
+            f"- 项目目录：{self.root}", "",
+            "## 故障记分", "",
+            "| 故障 | 变更 | 期望 | 引擎发现了 | 自己恢复了 | 人工介入 | 注入后到有结局用的会话 | 结论 |", "|---|---|---|---|---|---|---|---|",
+        ]
+        for f in self.faults:
+            yes = lambda b: "是" if b else "否"
+            settled = f.state == "resolved"
+            lines.append(f"| {f.title} | {f.change or '—'} | {EXPECT[f.expect]} | {yes(f.caught) if settled else '—'} | "
+                         f"{yes(f.healed) if settled else '—'} | {f.interventions} | {f.sessions} | {f.verdict()[1]} |")
+        details = [f for f in self.faults if f.evidence or f.note]
+        if details:
+            lines += ["", "引擎的说法和补充说明：", ""]
+            lines += [f"- {f.title}：{'；'.join(x for x in (f.evidence, f.note) if x)}" for f in details]
+        lines += ["", "## 每个变更", "",
+                  "| 变更 | 来源 | 通道 | 结果 | 会话 | 审批 | 介入 | 发布后主干上的全部测试 | 追溯链里的测试 | 改动或删除的旧测试 |", "|---|---|---|---|---|---|---|---|---|---|"]
+        for c in self.changes:
+            lines.append(f"| {c['id'] or '—'} {c['title']} | {c['source']} | {c['lane']} | {c['outcome'][:80]} | {c['sessions']} | {c['approvals']} | "
+                         f"{c['interventions']} | {c['main_tests']} | {c['trace_tests']} | {'、'.join(c['old_tests']) or '无'} |")
+        lines += ["", "## 过程", "", *self.timeline, "", "## 埋点汇总（aipm stats）", "", "```",
+                  self.aipm("stats", check=False).stdout.strip(), "```", ""]
+        out = self.root / ".aipm" / "scenario-report.md"
+        out.parent.mkdir(exist_ok=True)
+        out.write_text("\n".join(lines), encoding="utf-8")
+        result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
+                  "sessions": sessions, "faults": verdicts}
+        (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
+        say(f"\n完整报告：{out}")
+        return result
+
+
+# ---------- 假 agent：照抄预先写好的产出 ----------
+
+def fake_agent() -> int:
+    """被 aipm dispatch 当作 agent 启动。按角色做该做的事，产出来自 scenario_data.py。不做任何判断。"""
+    role, cid = os.environ["AIPM_ROLE"], os.environ.get("AIPM_CHANGE")
+    root, cwd = Path(os.environ["AIPM_STATE_ROOT"]), Path.cwd()
+
+    def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
+        print(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}", end="")
+        if check and r.returncode != 0:
+            raise SystemExit(r.returncode)
+        return r
+
+    def commit(message: str, *paths: str) -> None:
+        run("git", "add", "--", *paths)
+        if run("git", "diff", "--cached", "--quiet", check=False).returncode != 0:
+            run("git", "commit", "-q", "-m", message)
+
+    if role == "triager":
+        spec = next(c for c in data.CHANGES if c.get("source") == "signal")
+        signals = [s["id"] for s in json.loads(run("aipm", "candidate", "brief", "--json").stdout)["signals"]
+                   if s["type"] not in ("incident", "postmortem")]
+        if signals:
+            run("aipm", "candidate", "new", "--title", spec["title"], *[x for s in signals for x in ("--signal", s)],
+                "--problem", spec["candidate"]["problem"], "--proposal", spec["candidate"]["proposal"], "--lane", "feature",
+                "--users-affected", "some", "--severity", "medium", "--confidence", "medium")
+        return 0
+
+    spec = data.CHANGES[int(cid.rsplit("-", 1)[1]) - 1]
+    fx, rel, folder = spec["fake"], f"changes/{cid}", root / "changes" / cid
+    stage = yaml.safe_load((folder / "status.yaml").read_text(encoding="utf-8"))["stage"]
+    parts = data.trace_parts(fx["criteria"], list(fx["tests"]))
+
+    def write_body(name: str, body: str) -> None:
+        text = (folder / name).read_text(encoding="utf-8")
+        (folder / name).write_text(text[: len(text) - len(md.split_front_matter(text)[1])] + body, encoding="utf-8")
+
+    def update_trace(**sections) -> None:
+        trace = yaml.safe_load((folder / "trace.yaml").read_text(encoding="utf-8")) or {"change_id": cid}
+        trace.update(sections)
+        (folder / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    if role == "planner":
+        write_body("intent.md", data.intent_body(title=spec["title"], **spec["intent"]))
+        update_trace(success_criteria=data.success_criteria(spec["intent"]["criterion"]))
+        commit(f"{cid} intent", rel)
+        run("aipm", "submit", check=False)
+    elif role == "designer":
+        write_body("spec.md", data.spec_body(spec["title"], fx["detail"], fx["criteria"]))
+        update_trace(acceptance_criteria=parts["acceptance_criteria"])
+        commit(f"{cid} spec", rel)
+        run("aipm", "submit", check=False)
+    elif role == "architect" and stage == "architect":
+        plan = folder / "tech-plan.md"
+        text = plan.read_text(encoding="utf-8")
+        if "审查状态：未开始" in text:
+            write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
+            update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
+            commit(f"{cid} tech-plan", rel)
+        elif "审查状态：已完成" in text and "G1 " not in os.environ.get("AIPM_PROMPT", ""):
+            # 审查过了却没出阶段，又没有它能改的问题：请 reviewer 再走一遍。已批准的文档被改（G1）它处理不了，什么都不做
+            plan.write_text(text.replace("审查状态：已完成", "审查状态：待审查"), encoding="utf-8")
+            commit(f"{cid} tech-plan：没有需要修改的内容，请复审", rel)
+    elif role == "reviewer":
+        plan = folder / "tech-plan.md"
+        plan.write_text(plan.read_text(encoding="utf-8").replace("审查状态：待审查", "审查状态：已完成"), encoding="utf-8")
+        commit(f"{cid} review", rel)
+        run("aipm", "submit", check=False)
+    elif role in ("dev", "test"):
+        task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")
+        files = {"src/textkit/__init__.py": fx["impl"]} if role == "dev" else fx["tests"]
+        run("aipm", "task", "start", task, check=False)
+        for path, content in files.items():
+            (cwd / path).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / path).write_text(content, encoding="utf-8")
+        commit(f"{task} {label}", *files)
+        run("aipm", "task", "done", task, check=False)
+    elif role == "releaser":
+        plan = {"change_id": cid, "summary": f"发布《{spec['title']}》",
+                "deploy": {"command": f"sh scripts/release/deploy.sh {cid}", "steps": ["把主干快进到被确认发布的提交"]},
+                "verify": {"command": "sh scripts/release/verify.sh"},
+                "rollback": {"command": f"sh scripts/release/rollback.sh {cid}", "steps": ["把主干退回这次发布之前"], "data_loss": "无"},
+                "staged_rollout": []}
+        (folder / "deploy-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        commit(f"{cid} deploy-plan", rel)
+        run("aipm", "submit", check=False)
+    else:
+        print(f"假 agent 没有 {role} 在 {stage} 阶段的剧本")
+        return 1
+    return 0
+
+
+def main() -> int:
+    if "--fake-agent" in sys.argv[1:]:
+        return fake_agent()
+    parser = argparse.ArgumentParser(description="连续多个变更加故障注入的验证场景")
+    parser.add_argument("--agents", choices=["fake", "real"], default="fake", help="fake：照抄预先写好的产出（默认）；real：启动真实的 agent 会话")
+    parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径（--agents real 时用）")
+    parser.add_argument("--dir", help="项目建在哪里；默认在临时目录里新建")
+    parser.add_argument("--upto", type=int, default=len(data.CHANGES), help=f"只跑前几个变更，默认全部 {len(data.CHANGES)} 个")
+    parser.add_argument("--budget", default="2.00", help="每次会话的费用上限（美元），默认 2.00")
+    parser.add_argument("--minutes", type=int, default=15, help="每次会话的时限（分钟），默认 15")
+    parser.add_argument("--max-rounds", type=int, default=30, help="每个变更最多推进多少轮，默认 30")
+    parser.add_argument("--max-cost", default="10", help="每个变更在 agent 上的费用上限（美元），默认 10")
+    parser.add_argument("--approver", default=os.environ.get("USER") or "human", help="审批记录里的名字")
+    parser.add_argument("--expect", help="一个 JSON 文件，内容是 {故障: 结论}。记分结果与它不一致时以非零退出，用来防止引擎的行为悄悄变化")
+    args = parser.parse_args()
+    if args.agents == "real":
+        if not args.claude or not Path(args.claude).is_file():
+            print("找不到 claude 命令。用 --claude 指定它的路径。", file=sys.stderr)
+            return 2
+        args.claude = str(Path(args.claude).resolve())
+
+    run = Scenario(args)
+    specs = data.CHANGES[: max(1, args.upto)]
+    say(f"项目目录：{run.root}\n模式：{args.agents}，变更 {len(specs)} 个\n")
+    run.setup()
+    stopped = None
+    try:
+        for spec in specs:
+            stopped = run.run_change(spec)
+            if stopped:
+                break
+    except (KeyboardInterrupt, EOFError):
+        stopped = "被人中断"
+    result = run.report(stopped, len(specs))
+    if args.expect:
+        expected = json.loads(Path(args.expect).read_text(encoding="utf-8"))
+        diff = {k: (expected.get(k), result["faults"].get(k)) for k in sorted(set(expected) | set(result["faults"]))
+                if expected.get(k) != result["faults"].get(k)}
+        for key, (want, got) in diff.items():
+            say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
+        return 1 if diff or stopped else 0
+    return 0 if not stopped and all(v == "ok" for v in result["faults"].values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

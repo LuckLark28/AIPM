@@ -92,6 +92,20 @@ def say(text: str = "") -> None:
     print(text, flush=True)
 
 
+def agent_command(claude: str, budget: str) -> str:
+    """启动一个真实 agent 会话的命令（填进 aipm.yaml 的 agents.command）。run_scenario.py 也用它。"""
+    tools = ["Bash(aipm:*)", "Bash(git:*)", "Bash(python:*)", "Bash(python3:*)", f"Bash({sys.executable}:*)", "Bash(PYTHONPATH=src:*)",
+             "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write", "Glob", "Grep"]
+    by_role = (f'if [ "$AIPM_ROLE" = releaser ]; then set -- {" ".join(shlex.quote(t) for t in RELEASER_TOOLS)}; '
+               "else set --; fi;")
+    return " ".join([by_role, "CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
+                     "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"', "--permission-mode", "acceptEdits",
+                     "--allowedTools", *[shlex.quote(t) for t in tools], '"$@"',
+                     "--output-format", "stream-json", "--verbose", "--exclude-dynamic-system-prompt-sections",
+                     "--disable-slash-commands", "--strict-mcp-config",  # 让会话之间能共用缓存，见 02-engine.md 11.5
+                     "$AIPM_SESSION_ARGS", "--max-budget-usd", shlex.quote(budget)])
+
+
 class Run:
     def __init__(self, args) -> None:
         self.args = args
@@ -163,16 +177,7 @@ class Run:
         self.sh("git", "config", "user.email", "aipm-agent@example.invalid")
         self.aipm("init")
 
-        tools = ["Bash(aipm:*)", "Bash(git:*)", "Bash(python:*)", "Bash(python3:*)", f"Bash({sys.executable}:*)", "Bash(PYTHONPATH=src:*)",
-                 "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write", "Glob", "Grep"]
-        by_role = (f'if [ "$AIPM_ROLE" = releaser ]; then set -- {" ".join(shlex.quote(t) for t in RELEASER_TOOLS)}; '
-                   "else set --; fi;")
-        command = " ".join([by_role, "CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(self.args.claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
-                            "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"', "--permission-mode", "acceptEdits",
-                            "--allowedTools", *[shlex.quote(t) for t in tools], '"$@"',
-                            "--output-format", "stream-json", "--verbose", "--exclude-dynamic-system-prompt-sections",
-                            "--disable-slash-commands", "--strict-mcp-config",  # 让会话之间能共用缓存，见 02-engine.md 11.5
-                            "$AIPM_SESSION_ARGS", "--max-budget-usd", shlex.quote(self.args.budget)])
+        command = agent_command(self.args.claude, self.args.budget)
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
         for old, new in (

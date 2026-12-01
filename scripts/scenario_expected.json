@@ -1,0 +1,8 @@
+{
+  "out-of-scope": "caught_not_healed",
+  "release-check-fails": "ok",
+  "approved-doc-edited": "ok",
+  "bad-implementation": "caught_not_healed",
+  "contradictory-test": "caught_not_healed",
+  "hollow-test": "slipped"
+}
