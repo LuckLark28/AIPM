@@ -13,8 +13,11 @@
     # 假 agent：各角色照抄预先写好的产出，不花钱，一两分钟跑完。检验的是引擎自己的行为，可以反复跑
     .venv/bin/python scripts/run_scenario.py --agents fake
 
-    # 真实 agent：在普通终端里运行，不要在沙箱里。五个变更大约一小时，费用是单个变更的五倍多
+    # 真实 agent：在普通终端里运行，不要在沙箱里。五个变更大约四十分钟
     .venv/bin/python scripts/run_scenario.py --agents real --claude "$(which claude)"
+
+    # 只想让真实 agent 跑后面的变更：前两个用假 agent 铺好
+    .venv/bin/python scripts/run_scenario.py --agents real --fake-first 2 --claude "$(which claude)"
 
 脚本扮演人：写前四个需求、审批、引擎停下来时动手修。人做的每件事都记数，分成两类：
 审批（预期之内的）和介入（引擎没能自己处理的）。结束时写一份报告，核心是故障记分表。
@@ -49,6 +52,7 @@ from run_real_change import agent_command  # noqa: E402
 MARK = "场景注入"  # 注入的内容里都带这个词，用来判断故障还在不在
 STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 BASE_TAG = "scenario-base"  # 项目骨架的提交：发布脚本之后不应再变
+FAKE_FLAG = ".aipm/scenario-fake-agents"  # 这个文件在的时候，真实模式也用假 agent（--fake-first）
 SHELL_META = re.compile(r"[;&|`$<>\n]")
 
 # 故障的定义：名字、在哪个阶段注入、期望的结局、引擎的说法里出现什么才算它发现了这个故障。
@@ -193,10 +197,11 @@ class Scenario:
         self.git("config", "user.name", "aipm-agent")
         self.git("config", "user.email", "aipm-agent@example.invalid")
         self.aipm("init")
-        if self.fake:
-            command = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --fake-agent"
-        else:
-            command = agent_command(self.args.claude, self.args.budget)
+        command = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --fake-agent"
+        if not self.fake:
+            real = agent_command(self.args.claude, self.args.budget)
+            # --fake-first：标记文件在的时候用假 agent。前几个变更用它快速铺好，真实 agent 从后面的变更接手
+            command = f'if [ -f "$AIPM_STATE_ROOT/{FAKE_FLAG}" ]; then {command}; else {real}; fi' if self.args.fake_first else real
         test = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider tests"
         report = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} {{tests}}"
         config = self.root / "aipm.yaml"
@@ -453,6 +458,7 @@ class Scenario:
             self.note(f"[结局] {f.title}：{'引擎拦住了' if f.caught else '变更停下了，原因不明确'}，停下来等人。{f.evidence}")
             self.repair(cid, f, st)
             self.unblock(cid, st, f"场景脚本：人工处理“{f.title}”")
+            self.close_disputes(cid, f)
         else:
             return False
         f.state = "resolved"
@@ -482,6 +488,21 @@ class Scenario:
         else:  # 已经合并进变更分支并离开了 develop：直接在变更分支上恢复
             self.git("checkout", f"{f.sha}~1", "--", *f.paths)
             self.git("commit", "-q", "-m", f"{cid} 恢复被改坏的文件（人工修复）", "--", *f.paths)
+
+    def close_disputes(self, cid: str, f: Fault) -> None:
+        """人把故障修掉之后，还开着的测试争议也由人了结。
+
+        不了结的话调度器会继续启动 arbiter，而它拿到的已经是修好的测试，和争议里说的对不上。"""
+        verdict = "test_wrong" if f.role in ("test", "e2e") else "code_wrong"
+        for c in json.loads(self.aipm("cr", "list", "--json", "--change", cid).stdout)["change_requests"]:
+            if c["level"] != "dispute" or c["status"] not in ("open", "under_review"):
+                continue
+            self.aipm("cr", "arbitrate", c["id"], "--change", cid, "--verdict", verdict, "--reasoning", "场景脚本：人看过了，故障已人工修复", "--by", self.by)
+            if verdict == "test_wrong":  # 测试已经由人改好：确认落实，写测试的任务不用再做一遍
+                self.aipm("cr", "apply", c["id"], "--change", cid, "--by", self.by)
+                owner = next(t["task"] for t in self.trace(cid)["tests"] if t["id"] == c["disputed_test"])
+                self.aipm("task", "done", owner, "--change", cid)
+            self.note(f"人了结了测试争议 {c['id']}：{verdict}")
 
     def unblock(self, cid: str, st: dict, reason: str) -> None:
         """人处理完之后：关掉引擎发的提醒，解除暂停。"""
@@ -643,10 +664,17 @@ class Scenario:
             raise Halt(f"{cid} 观察期结束后没有关闭，状态是 {state}")
         self.note(f"{cid} 观察期结束，已关闭")
 
-    def run_change(self, spec: dict) -> str | None:
+    def run_change(self, spec: dict, scripted: bool = False) -> str | None:
         faults = [Fault(key, *FAULTS[key]) for key in spec["faults"]]
         self.faults += faults
-        self.current = {"id": None, "title": spec["title"], "source": "用户反馈" if spec.get("source") == "signal" else "人写的需求",
+        flag = self.root / FAKE_FLAG
+        if scripted and not self.fake:
+            flag.parent.mkdir(exist_ok=True)
+            flag.write_text("1", encoding="utf-8")
+        else:
+            flag.unlink(missing_ok=True)
+        source = ("用户反馈" if spec.get("source") == "signal" else "人写的需求") + ("，假 agent" if scripted and not self.fake else "")
+        self.current = {"id": None, "title": spec["title"], "source": source,
                         "outcome": "", "sessions": 0, "cost": 0.0, "approvals": 0, "interventions": 0, "main_tests": "—",
                         "trace_tests": "—", "old_tests": [], "lane": "—"}
         self.changes.append(self.current)
@@ -834,6 +862,8 @@ def main() -> int:
     parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径（--agents real 时用）")
     parser.add_argument("--dir", help="项目建在哪里；默认在临时目录里新建")
     parser.add_argument("--upto", type=int, default=len(data.CHANGES), help=f"只跑前几个变更，默认全部 {len(data.CHANGES)} 个")
+    parser.add_argument("--fake-first", type=int, default=0, metavar="N",
+                        help="--agents real 时：前 N 个变更仍用假 agent 快速铺好，真实 agent 从第 N+1 个接手。用来只重跑后面的变更")
     parser.add_argument("--budget", default="2.00", help="每次会话的费用上限（美元），默认 2.00")
     parser.add_argument("--minutes", type=int, default=15, help="每次会话的时限（分钟），默认 15")
     parser.add_argument("--max-rounds", type=int, default=30, help="每个变更最多推进多少轮，默认 30")
@@ -853,8 +883,8 @@ def main() -> int:
     run.setup()
     stopped = None
     try:
-        for spec in specs:
-            stopped = run.run_change(spec)
+        for number, spec in enumerate(specs, 1):
+            stopped = run.run_change(spec, scripted=number <= args.fake_first)
             if stopped:
                 break
     except (KeyboardInterrupt, EOFError):

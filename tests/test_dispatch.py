@@ -496,6 +496,20 @@ def test_commands_from_a_sandboxed_session_are_queued_and_run_by_the_engine(star
     assert sorted(c[0] for c in calls(started)) == ["dev", "test"]
 
 
+def test_arbiter_verdict_is_queued_when_it_cannot_write_engine_state(started, monkeypatch):
+    """真实运行里发现的问题：arbiter 在材料目录里工作，那里不是工作区，结论记不下来，仲裁反复重来。"""
+    commit_file(started.wt("test"), "tests/unit/onboarding/redirect.test.ts", "T-02 单测", "expect(step).toBe(2)\n")
+    dispute(started, monkeypatch)
+    verdict = f'{AIPM} cr arbitrate CR-001 --verdict test_wrong --cite "spec.md#AC-1" --reasoning "断言与 AC-1 矛盾"'
+    use_agents(started, {"arbiter": sandboxed(verdict), "test": "true", "dev": "true"})
+    code, out = started.run("dispatch", "--role", "arbiter")
+    assert code == 0 and "代 arbiter 执行：aipm cr arbitrate CR-001" in out and "→ 完成" in out, out
+    assert "arbiter：结束，有进展" in out  # 留下了排队的命令，不算空转
+    cr = yaml.safe_load((started.dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
+    assert cr["status"] == "accepted" and cr["arbitration"]["verdict"] == "test_wrong"
+    assert started.status()["tasks"]["T-02"]["status"] == "pending"  # 写测试的角色接着改
+
+
 def test_queued_command_counts_as_progress_and_failures_reach_the_agent(started):
     # 会话只留下了一条排队的命令，而且到执行时才发现它是错的
     entry = json.dumps({"argv": ["task", "done", "T-99"], "role": "dev", "change": CHG, "task": None, "at": "2026-01-01T00:00:00Z"})

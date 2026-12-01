@@ -21,10 +21,11 @@ from pathlib import Path
 
 from . import cr as crs
 from . import develop, gates, maintain, md
-from .repo import AipmError, Change, Project, git, now, resource_root
+from .repo import AipmError, Change, Project, find_work_root, git, now, resource_root
 
 STATE_DIR = ".aipm/agents"
-OUTBOX = ".aipm/outbox.jsonl"  # 相对工作区。会话写不了主检出时，改变状态的命令先记在这里
+OUTBOX = ".aipm/outbox.jsonl"  # 相对会话自己的目录。会话写不了主检出时，改变状态的命令先记在这里
+ARBITRATION = ".aipm/arbitration"  # 仲裁材料目录，相对主检出：<变更>/<变更请求>/
 GATED_STAGES = ("plan", "design", "architect", "deploy")  # 这些阶段把未通过的闸门写进任务说明
 
 
@@ -448,6 +449,22 @@ def over_budget(project: Project, change_id: str | None) -> float | None:
 
 # ---------- 待办箱：会话写不了主检出时的出路 ----------
 
+def session_dir(state_root: Path) -> Path | None:
+    """这个会话自己能写的目录：角色的工作区，或仲裁的材料目录。会话就在主检出里时返回 None。"""
+    state_root = state_root.resolve()
+    try:
+        inside = Path.cwd().resolve().relative_to(state_root / ARBITRATION).parts
+    except ValueError:
+        inside = ()
+    if len(inside) >= 2:  # arbiter 在材料目录里工作，那里没有 aipm.yaml，往上找会找到主检出
+        return state_root / ARBITRATION / inside[0] / inside[1]
+    try:
+        work_root = find_work_root()
+    except AipmError:
+        return None
+    return None if work_root == state_root else work_root
+
+
 def enqueue(work_root: Path, argv: list[str]) -> Path:
     path = work_root / OUTBOX
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,10 +475,10 @@ def enqueue(work_root: Path, argv: list[str]) -> Path:
 
 
 def drain(project: Project, run_command) -> list[dict]:
-    """执行各工作区待办箱里的命令。由调度器调用，它不受会话沙箱的限制。run_command(argv) 返回 (退出码, 输出)。"""
+    """执行各工作区和仲裁材料目录的待办箱里的命令。由调度器调用，它不受会话沙箱的限制。run_command(argv) 返回 (退出码, 输出)。"""
     done = []
-    base = project.root / project.config.get("worktrees_dir", ".aipm/worktrees")
-    for path in sorted(base.glob(f"*/*/{OUTBOX}")) if base.is_dir() else []:
+    bases = (project.root / project.config.get("worktrees_dir", ".aipm/worktrees"), project.root / ARBITRATION)
+    for path in sorted(p for base in bases if base.is_dir() for p in base.glob(f"*/*/{OUTBOX}")):
         entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         path.unlink()
         for e in entries:

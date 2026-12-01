@@ -1576,16 +1576,13 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as e:
         if e.errno not in (errno.EPERM, errno.EACCES, errno.EROFS) or not os.environ.get("AIPM_STATE_ROOT"):
             raise
-        # 会话的沙箱只允许它写自己的工作区，写不了主检出里的状态。
-        # 把命令记进工作区的待办箱，调度器在会话结束后替它执行。
-        try:
-            work_root = find_work_root()
-        except AipmError:
-            work_root = None
-        if work_root is None or work_root == Path(os.environ["AIPM_STATE_ROOT"]).resolve():
+        # 会话的沙箱只允许它写自己的目录（角色的工作区，或仲裁的材料目录），写不了主检出里的状态。
+        # 把命令记进那个目录的待办箱，调度器在会话结束后替它执行。
+        own = agents.session_dir(Path(os.environ["AIPM_STATE_ROOT"]))
+        if own is None:
             print(f"错误：无法写入引擎状态（{e}）。", file=sys.stderr)
             return 2
-        agents.enqueue(work_root, argv)
+        agents.enqueue(own, argv)
         print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
         return 0
 
