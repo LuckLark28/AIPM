@@ -142,10 +142,11 @@ agents:
   # 一个变更在 agent 上最多花多少钱（美元）。超过后变更暂停，等人决定。需要启动命令带 --output-format json 才能统计
   max_cost_usd_per_change: 20
   # 订阅额度的占用达到这个百分比时，暂不启动新会话，等额度重置后继续（变更不会被暂停，不需要人处理）。
-  # five_hour 是 5 小时窗口，seven_day 是每周窗口。额度是整个账号共用的，留出余量给你自己用。不想限制就删掉对应的行
+  # five_hour 是 5 小时窗口，seven_day 是每周窗口。默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。
+  # 额度是整个账号共用的，想给自己留余量就调低（例如 80）。删掉对应的行就完全不看这个窗口
   quota_pause_percent:
-    five_hour: 80
-    seven_day: 90
+    five_hour: 100
+    seven_day: 100
 
 # 以下数值都是起步值，按实际数据调整
 thresholds:

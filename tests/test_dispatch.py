@@ -711,12 +711,16 @@ def test_quota_use_is_recorded_per_session_and_per_change(started):
     assert data["quota_used"] == {CHG: {"five_hour": 4.0, "seven_day": 1.0}}  # 两个会话合计，不重复算
 
 
-def test_sessions_wait_when_quota_is_nearly_used_up(started):
-    use_agents(started, {"dev": stream_agent(0.85, 0.20), "test": stream_agent(0.85, 0.20)})
+def test_sessions_wait_only_when_quota_is_used_up(started):
+    use_agents(started, {"dev": stream_agent(0.95, 0.20), "test": stream_agent(0.95, 0.20)})
     dispatch(started)
     before = len(calls(started))
+    for role in ("dev", "test"):
+        (started.root / ".aipm" / "fake" / f"{role}.sh").write_text(RECORD + stream_agent(1.0, 0.20) + "\n", encoding="utf-8")
+    assert "暂不启动会话" not in started.run("dispatch")[1] and len(calls(started)) > before  # 95% 还没用完，照常启动
+    before = len(calls(started))
     code, out = started.run("dispatch")
-    assert code == 0 and "暂不启动会话：5 小时额度已用 85%，达到 80% 的暂缓线" in out
+    assert code == 0 and "暂不启动会话：5 小时额度已用 100%，达到 100% 的暂缓线" in out
     assert len(calls(started)) == before and started.status()["state"] == "in_progress"  # 没启动会话，变更也没被暂停
 
     # 重置时间过了：照常启动
