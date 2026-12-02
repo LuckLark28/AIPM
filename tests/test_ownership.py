@@ -49,7 +49,8 @@ def undeclared(owners_table: dict) -> list[str]:
 
 def test_every_gate_declares_an_owner():
     assert undeclared(gates.OWNERS) == []
-    assert set(gates.OWNERS) == set(gates.all_gate_ids())  # 也没有声明了却不存在的闸门
+    # 也没有声明了却不存在的闸门。Q*：可配置的检查（Q 加数字）共用的一条声明，每一项的归属写在 aipm.yaml 里（第 22 节）
+    assert set(gates.OWNERS) == set(gates.all_gate_ids()) | {"Q*"}
     bad = {g: spec for g, spec in gates.OWNERS.items() if not owners.valid(spec)}
     assert bad == {}
     assert {"G0", "G1", "G2", "G3"} <= set(gates.OWNERS)
@@ -82,6 +83,7 @@ def _design_open_question(ws, request):
     ws.to_design()
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]\n", "- [ ] 引导要不要支持跳过？\n"))
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # 只差待定问题：独立审查已经做过（审查报告 C2；只差审查时引擎请 reviewer，见 test_quality_review.py）
     return ws
 
 
@@ -206,6 +208,7 @@ def test_review_rounds_are_not_counted_as_rework(ws):
         assert ws.run("review", "request")[0] == 0
         restore = (restore(), ws.as_role_env("reviewer"))[1]
         ws.run("review", "comment", "--level", "阻断", "再想想")
+        assert ws.run("review", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0  # 逐条给结论（审查报告 C2）
         assert ws.run("review", "done")[0] == 0
         restore()
         dispatch(ws)

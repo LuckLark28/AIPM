@@ -275,7 +275,12 @@ def test_full_develop_flow_to_deploy(started, monkeypatch):
     assert not (started.root / "src/onboarding/impl.txt").exists()  # 主检出不动
 
     checks = started.check()
-    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip", "V9": "pass"}
+    # 其余闸门都通过了，只差独立的代码审查（V10，审查报告 C1）：没审过出不了 develop
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip",
+                                                                                "V9": "pass", "V10": "fail"}
+    assert started.run("submit")[0] == 1
+    started.review_pass("code")
+    assert started.check()["V10"]["status"] == "pass"
     code, out = started.run("submit")
     assert code == 0, out
     assert (started.status()["stage"], started.status()["state"]) == ("deploy", "in_progress")

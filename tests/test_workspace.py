@@ -61,7 +61,9 @@ def test_main_checkout_is_untouched_from_creation_to_close(tmp_path, monkeypatch
     ws.commit_all("上游文档")
     assert ws.run("submit")[0] == 0 and ws.run("develop", "start")[0] == 0
     ws.finish_all_work(monkeypatch)
-    assert ws.run("develop", "merge")[0] == 0 and ws.run("submit")[0] == 0
+    assert ws.run("develop", "merge")[0] == 0
+    ws.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
+    assert ws.run("submit")[0] == 0
     ff_release_plan(ws)
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     assert main_checkout(tmp_path) == before  # 到发布之前，主检出的分支、提交和未提交的改动都没被动过
@@ -90,7 +92,8 @@ def test_main_checkout_is_untouched_from_creation_to_close(tmp_path, monkeypatch
 
 # ---------- 多个变更并行 ----------
 
-REVIEW = f"{AIPM} review done && {AIPM} submit"  # reviewer 审完、没有意见，提交出阶段
+# reviewer 逐条给“满足”（审查报告 C1、C2：技术方案、代码都按所在的阶段），审完、没有意见，提交出阶段
+REVIEW = f"{AIPM} review verdict AC-1 pass --evidence trace.yaml && {AIPM} review done && {AIPM} submit"
 
 
 def second_change_in_review(a, monkeypatch) -> DevWorkspace:
@@ -155,8 +158,11 @@ def test_two_changes_advance_in_the_same_round_without_affecting_each_other(star
     # 下一轮：引擎合并 a 的产出、为 b 建工作区，各在各的工作区里
     second = dispatch(a)[0]
     assert sorted((j["change_id"], j["action"]) for j in second["jobs"]) == [(CHG, "merge_submit"), (OTHER, "start")]
-    assert all(r["ok"] for r in second["results"])
+    assert all(r["ok"] or r.get("handed_off") for r in second["results"])
     assert (a.work / "src/onboarding/impl.txt").is_file() and not (b.work / "src/onboarding/impl.txt").exists()
+    # a 的其余闸门都通过了：引擎请独立的代码审查（审查报告 C1），reviewer 在 a 的工作区里审；
+    # 它审完运行的 aipm submit 重新过 develop 的全部闸门，出阶段
+    assert [(j["role"], j["cwd"]) for j in dispatch(a, "--change", CHG)[0]["jobs"]] == [("reviewer", str(a.work))]
     assert a.status()["stage"] == "deploy" and set(a.status()["merged"]) == {"dev", "test"} and "merged" not in b.status()
     assert b.status()["baseline_commit"] == git(b.work, "rev-parse", "HEAD") != git(a.work, "rev-parse", "HEAD")
     assert b.wt("dev").is_dir() and git(a.root, "branch", "--show-current") == "main"
@@ -180,7 +186,9 @@ def hotfix_released_first(a, monkeypatch, files: dict[str, str]) -> DevWorkspace
         b.as_role(monkeypatch, role)
         assert b.run("task", "done", task)[0] == 0
     b.as_role(monkeypatch, None)
-    assert b.run("develop", "merge", *hot)[0] == 0 and b.run("submit", *hot)[0] == 0
+    assert b.run("develop", "merge", *hot)[0] == 0
+    b.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
+    assert b.run("submit", *hot)[0] == 0
     ff_release_plan(b)
     assert b.run("submit", *hot)[0] == 0 and b.run("approve", *hot, "--by", "alice")[0] == 0
     code, out = b.run("deploy", "run", *hot, "--by", "alice")

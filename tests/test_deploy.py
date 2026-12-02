@@ -181,6 +181,7 @@ def deploying(started, monkeypatch):
     def build():
         started.finish_all_work(monkeypatch)
         assert started.run("develop", "merge")[0] == 0
+        started.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
         code, out = started.run("submit")
         assert code == 0, out
         assert started.status()["stage"] == "deploy"

@@ -205,6 +205,7 @@ def test_a_change_started_on_one_machine_continues_on_another(tmp_path, monkeypa
     b.write_trace(acceptance_criteria=__import__("conftest").TRACE_AC)
     git(b.work, "add", "-A")
     git(b.work, "commit", "-q", "-m", "B 写的 spec")
+    b.review_pass("spec")  # design 出口的独立审查（审查报告 C2）：记录在状态分支上，随状态推送
     assert b.run("submit", "--change", CHG)[0] == 0
     b_tip = git(b.work, "rev-parse", "HEAD")
     assert git(bare, "rev-parse", f"chg/{CHG}") == b_tip

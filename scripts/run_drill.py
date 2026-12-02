@@ -177,8 +177,11 @@ class Drill(Scenario):
         reasons = ("  # 这台机器不能绑定 unix 域套接字：tests/test_functional.py 会卡住，test_server.py 的 TestUnixWSGIServer 报 PermissionError。\n"
                    "  # 这是运行环境的限制，不是项目的问题，所以 test 排除了它们（--ignore、--deselect）；能绑定的机器上去掉排除。\n"
                    "  # pyproject.toml 的 addopts 带 --cov（没装 pytest-cov），用 -o addopts= 盖掉；导入路径用 -o pythonpath=src\n")
+        checks = play.check_config(sys.executable)  # 项目级的变异检查（C3）和可配置的检查（C7），脚本在 ops/ 下
         pairs = [
             ('  test: ""', reasons + f"  test: {json.dumps(self.commands['test'])}"),
+            ('  mutation: ""', f"  mutation: {json.dumps(checks['mutation'])}"),
+            ("quality_gates: []", "quality_gates:\n" + "".join(f"  - {json.dumps(g, ensure_ascii=False)}\n" for g in checks["quality_gates"])),
             ('  test_report: ""', f"  test_report: {json.dumps(self.commands['test_report'])}"),
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/**"]'),
@@ -297,8 +300,8 @@ class Drill(Scenario):
         by = defaultdict(list)
         for g in gates:
             by[g["gate"]].append(g)
-        order = ["G0", "G1", "G3", "G2", "P1", "P2", "P3", "D1", "D2", "D3", "A1", "A2", "A3", "A4", "A5", "A6",
-                 "V1", "V3", "V4", "V5", "V6", "V2", "V7", "V8", "V9", "R5", "R2", "R3", "R4", "R1"]
+        order = ["G0", "G1", "G3", "G2", "P1", "P2", "P3", "D1", "D2", "D3", "D4", "A1", "A2", "A3", "A4", "A5", "A6",
+                 "V1", "V3", "V4", "V5", "V6", "V2", "V7", "V8", "V9", "Q1", "Q2", "V10", "R5", "R2", "R3", "R4", "R1"]
         for gid in sorted(by, key=lambda x: order.index(x) if x in order else 99):
             items = by[gid]
             lines.append(f"| {gid} | {len(items)} | {sum(1 for x in items if x['reused'])} | {secs(sum(x['seconds'] for x in items))} | "

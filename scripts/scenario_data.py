@@ -341,8 +341,33 @@ def claude_md(python: str) -> str:
         """)
 
 
+# 项目级的检查脚本（不属于引擎）：变异检查（commands.mutation，审查报告 C3）和依赖检查（quality_gates，C7）。
+# 和 waitress 演练共用同一份，建项目时写进项目里；agent 的任务范围不含它们，改不了
+MUTATE_SCRIPT = (Path(__file__).with_name("project_mutate.py")).read_text(encoding="utf-8")
+CHECK_DEPS_SCRIPT = (Path(__file__).with_name("project_check_deps.py")).read_text(encoding="utf-8")
+CHECK_DIR = "scripts"
+
+
+def check_config(python: str, check_dir: str = CHECK_DIR, pytest_args: str = "") -> dict:
+    """aipm.yaml 里检查相关的配置：变异检查的命令和可配置的检查（两项，都在 develop 的出口，失败归 dev）。"""
+    extra = f" --pytest-args {json_quote(pytest_args)}" if pytest_args else ""
+    return {"mutation": f"{python} {check_dir}/mutate.py --sources {{sources}} --tests {{tests}} --lines {{lines}} --report {{report}}{extra}",
+            "quality_gates": [
+                {"id": "Q1", "title": "构建（字节码编译）", "command": f"{python} -m compileall -q src", "stage": "develop",
+                 "owner": "role:dev", "timeout_seconds": 300},
+                {"id": "Q2", "title": "依赖检查（不引入第三方包）", "command": f"{python} {check_dir}/check_deps.py src", "stage": "develop",
+                 "owner": "role:dev", "timeout_seconds": 120}]}
+
+
+def json_quote(text: str) -> str:
+    import shlex
+    return shlex.quote(text)
+
+
 def project_files(python: str) -> dict[str, str]:
     files = {
+        f"{CHECK_DIR}/mutate.py": MUTATE_SCRIPT,
+        f"{CHECK_DIR}/check_deps.py": CHECK_DEPS_SCRIPT,
         "src/textkit/__init__.py": module(WORD_COUNT),
         "tests/unit/test_word_count.py": TEST_WORD_COUNT,
         "CLAUDE.md": claude_md(python),

@@ -7,10 +7,16 @@
 2. 在“没有这次改动的代码”上（测试用现在的，实现退回到进入 develop 时）：验证新行为的测试应当失败，
    保护已有行为的测试（登记为 baseline: pass）应当通过。改动前后结果一样的测试，没有验证到这次改动。
 
-能查出的是测试不存在、没运行、与这次改动无关。断言写得对不对，这里判断不了。
+3. 测试检验了行为（审查报告 C3）：“改动之前失败”不够，导入失败、函数不存在也会失败，恒真的断言在新增函数的变更里也是这样。
+   配置了 commands.mutation（项目自己的变异检查）时，验证新行为的每个测试都要在“这次改动过的实现被改坏（变异）”之后失败至少一次：
+   恒真的断言（assert True、和自己比较、放在不执行的分支里、吞掉异常）在每个变异体上都照样通过，拦得住。
+   没有配置时，改动之前“跑不起来”（结果里没有它的用例）的测试不能当作证据，除非 test_evidence.mutation 写明 off。
+
+能查出的是测试不存在、没运行、与这次改动无关、没有检验改动过的实现的行为。断言检验的是不是 spec 要的行为，这里判断不了（第 22 节）。
 """
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import tempfile
@@ -198,11 +204,14 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
             befores, error = repeat(change, tree, paths, times(change), where="改动之前的代码")
         if befores is None:
             return "fail", ["在改动之前的代码上运行测试：" + error]
+        candidates, absent = [], []  # 改动之前确实失败了、要再核对“检验了行为”的测试；其中改动之前根本没有用例（跑不起来）的
         for t in tests:
             cases = mine.get(t["id"])
             if not cases:
                 continue
             names = "、".join(k.split("::", 1)[1] for k in cases[:5])
+            if expectation(t, trace) == "fail" and all(not any(k in before for k in cases) for before in befores):
+                absent.append(t["id"])
             # 一次运行里“没有全部通过”就算这次失败了（和以前一样：导入失败、用例不见了也算）
             bad, good = outcomes(befores, cases, lambda before, ks: not all(before.get(k) == "passed" for k in ks))
             expected = expectation(t, trace)
@@ -218,9 +227,93 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
                               "断言要能区分改动前后。只有当它本来就是为了保护已有行为时，才在 trace.yaml 里登记 baseline: pass")
             elif expected == "pass" and not good:
                 errors.append(f"{t['id']}：登记为保护已有行为（baseline: pass），但在改动之前的代码上没有通过（{names}）")
+            elif expected == "fail":
+                candidates.append(t)
+        if candidates:
+            errors += behaviour(change, candidates, absent)
     if errors:
         return "fail", errors
     return "pass", [f"{len(tests)} 个登记的测试都有通过的用例，并且验证到了这次改动"]
+
+
+# ---------- 测试检验了行为：变异检查（审查报告 C3） ----------
+
+def mutation_settings(change: Change) -> tuple[str, float, str]:
+    """（命令，时限，没配置命令时的做法：required | off）。"""
+    config = change.project.config
+    commands = config.get("commands") or {}
+    raw = (config.get("test_evidence") or {}).get("mutation", "required")
+    mode = "off" if raw is False or str(raw).strip().lower() in ("off", "false", "no") else "required"  # YAML 把 off 读成 false
+    return str(commands.get("mutation") or "").strip(), float(commands.get("mutation_timeout_seconds") or 900), mode
+
+
+def changed_sources(change: Change) -> dict[str, list[int]]:
+    """这次变更动过的实现文件（paths.src，现在还在的）和它们在现在的版本里改过的行号。只删了内容的文件，行号是空的。"""
+    root, base = change.workspace, change.status["baseline_commit"]
+    src = permissions.named(change.project.config, "src")
+    names = [f for f in (git(root, "diff", "--name-only", "-z", "--diff-filter=AMR", base, "HEAD") or "").split("\0")
+             if f and permissions.matches(f, src)]
+    out: dict[str, list[int]] = {}
+    for name in names:
+        lines: list[int] = []
+        for line in (git(root, "diff", "-U0", "--no-color", base, "HEAD", "--", name) or "").splitlines():
+            m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                lines += list(range(start, start + count))
+        out[name] = lines
+    return out
+
+
+def behaviour(change: Change, candidates: list[dict], absent: list[str]) -> list[str]:
+    """验证新行为的测试是不是检验了行为。返回失败的说明：针对某个测试的以它的编号开头（退回写它的角色），
+    检查本身出了问题的（超时、没有结果、没有变异体）不以编号开头（交给人：写测试的角色修不了它）。"""
+    command, timeout, mode = mutation_settings(change)
+    if not candidates:
+        return []
+    if not command:
+        if mode == "off" or not absent:
+            return []
+        return [f"{tid}：在改动之前的代码上跑不起来（结果里没有它的用例，例如导入不到新增的函数），这不能证明断言检验了行为："
+                "断言被换成恒真时也是这样。项目要配置 commands.mutation（变异检查），或在 test_evidence.mutation 写 off 明确放弃这一项核对"
+                for tid in absent]
+    return mutation_errors(change, candidates, command, timeout)
+
+
+def mutation_errors(change: Change, candidates: list[dict], command: str, timeout: float) -> list[str]:
+    """在“当前提交”的干净副本上运行项目的变异检查，只变异这次改动过的实现、只运行这次登记的测试文件，有时限。
+    每个候选的测试都要至少杀死一个变异体（在某个变异体上失败）。经过 checks.run：超时算失败，不算通过。"""
+    from . import checks  # 避免循环导入
+
+    sources = changed_sources(change)
+    if not sources:
+        return ["变异检查：这次变更没有改动 paths.src 里的实现文件，没有可以变异的地方，判定不了测试是否检验了行为"]
+    paths = list(dict.fromkeys(t["path"] for t in candidates))
+    with tempfile.TemporaryDirectory(prefix="aipm-mutation-") as tmp:
+        tree, lines = Path(tmp) / "tree", Path(tmp) / "lines.json"
+        if not checks.export(change.project, change.workspace, "HEAD", tree, change=change, purpose="变异检查的当前提交"):
+            return ["变异检查：导出不了变更工作区的当前提交"]
+        lines.write_text(json.dumps(sources, ensure_ascii=False), encoding="utf-8")
+        ran = checks.run(change.project, "mutation", command, cwd=tree, change=change, report=True, timeout=timeout, reuse=False,
+                         subs={"sources": " ".join(shlex.quote(p) for p in sources), "tests": " ".join(shlex.quote(p) for p in paths),
+                               "lines": shlex.quote(str(lines))}, where="变异检查")
+    if ran.timed_out:
+        return [f"变异检查：超过 {timeout:g} 秒没有结束，按失败处理（超时不算通过）：{ran.command}"]
+    try:
+        report = json.loads(ran.report or "")
+        mutants = [m for m in report.get("mutants") or [] if isinstance(m, dict)]
+    except (ValueError, AttributeError):
+        return [f"变异检查：没有生成可读的结果文件（{{report}}，JSON，退出码 {ran.returncode}）：{ran.command}\n{ran.tail(8)}"]
+    if not mutants:
+        return [f"变异检查：在这次改动过的实现（{'、'.join(sources)}）里没有产生任何变异体，判定不了测试是否检验了行为：{ran.tail(4)}"]
+    errors = []
+    for t in candidates:
+        pattern = case_pattern(t["id"])
+        killed = [m for m in mutants if m.get("status") == "killed" and any(pattern.search(str(k)) for k in m.get("killed_by") or [])]
+        if not killed:
+            errors.append(f"{t['id']}：没有检验到行为。把这次改动过的实现改坏 {len(mutants)} 处（变异检查），每一处它都照样通过"
+                          f"（{t['path']}）。断言要检验 spec 规定的结果：恒真的断言、和自己比较、放在不会执行的分支里、吞掉异常不断言，都检验不到")
+    return errors
 
 
 # ---------- 以前的变更交付的测试（闸门 V8） ----------

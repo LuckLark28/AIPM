@@ -36,6 +36,7 @@ def r5(ws) -> str:
 def test_deploy_stage_starts_with_an_empty_plan_that_blocks_release(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     assert started.run("develop", "merge")[0] == 0
+    started.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
     code, out = started.run("submit")
     assert code == 0 and "已创建 deploy-plan.yaml" in out
     assert "deploy/steps" in r5(started) or "不能为空" in r5(started)  # 模板没填

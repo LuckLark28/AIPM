@@ -311,6 +311,21 @@ def d3_no_open_questions(c: Context) -> Result:
     return _result("D3", "待定问题已清空", [f"有未回答的待定问题（{q}）" for q in open_questions(c.change)])
 
 
+def _review_result(c: Context, kind: str, gid: str, title: str) -> Result:
+    """独立审查的闸门（D4、A4、V10）：结论来自引擎记录的审查（aipm review），逐条、绑定到被审的内容；归属由审查记录分好。"""
+    from . import review  # 避免循环导入
+
+    errors, owned = review.gate(c.change, kind)
+    r = _result(gid, title, errors)
+    r.owned = owned or None
+    return r
+
+
+def d4_spec_review(c: Context) -> Result:
+    # 语义上的忠实（spec 是否忠实于 intent）确定性的检查做不了：独立的审查角色逐条给结论，结论走引擎的记录（审查报告 C2）
+    return _review_result(c, "spec", "D4", "spec 经独立审查：intent 的每条成功标准都有结论且满足")
+
+
 # ---------- architect ----------
 
 def _closure(tasks: list[dict]) -> tuple[dict[str, set[str]], list[str]]:
@@ -487,10 +502,9 @@ def a3_scopes_disjoint(c: Context) -> Result:
 
 
 def a4_review_clean(c: Context) -> Result:
-    from . import review  # 避免循环导入
-
-    # 审查结论是引擎状态（aipm review），不读 tech-plan.md 里的任何一节：architect 改不了它
-    return _result("A4", "审查已完成、没有未解决的阻断意见，且审查之后方案没有再改", review.a4_errors(c.change))
+    # 审查结论是引擎状态（aipm review），不读 tech-plan.md 里的任何一节：architect 改不了它。
+    # 逐条：spec 的每条验收标准（没有 spec 的通道是 intent 的每条成功标准）都要有满足的结论（审查报告 C2）
+    return _review_result(c, "plan", "A4", "技术方案经独立审查：逐条覆盖上游的每一条，没有未解决的阻断意见，审查之后没有再改")
 
 
 def a5_migration_plan(c: Context) -> Result:
@@ -601,6 +615,15 @@ def v8_delivered_tests(c: Context) -> Result:
     return Result("V8", "以前的变更交付的测试都还在", status, messages)
 
 
+def v10_code_review(c: Context) -> Result:
+    """develop 出口的独立代码审查（审查报告 C1）：在其余 develop 闸门之后。其余闸门没通过时不请审查（先修，审的才是要交付的代码）。"""
+    title = "代码经独立审查：spec 的每条验收标准都有结论且满足，结论针对的就是现在的提交"
+    earlier = [r.id for r in c.results.values() if r.status == "fail" and r.id != "V10"]
+    if earlier:
+        return Result("V10", title, "skip", [f"其余闸门没有通过（{'、'.join(earlier)}）：先修好，之后再请独立审查"])
+    return _review_result(c, "code", "V10", title)
+
+
 def v9_reproduction(c: Context) -> Result:
     """引擎为事故自动建立的修复：复现测试在出问题的提交上失败、修复后通过。其余变更不适用。"""
     from . import incident  # 避免循环导入
@@ -671,11 +694,11 @@ def r5_deploy_plan(c: Context) -> Result:
 
 STAGE_CHECKS = {
     "plan": [p1_intent_answers, p2_success_criteria, p3_assumptions_present],
-    "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions],
+    "design": [d1_sc_covered, d2_ac_decidable, d3_no_open_questions, d4_spec_review],
     "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan,
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
-                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests, v9_reproduction],
+                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests, v9_reproduction, v10_code_review],
     "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 COMMON = ("G0", "G1", "G2", "G3")  # 每个阶段都运行的通用闸门
@@ -695,8 +718,11 @@ OWNERS = {
     "P1": "role:planner", "P2": "role:planner", "P3": "role:planner",
     "D1": "role:designer", "D2": "role:designer",
     "D3": "approval",          # 待定问题：人回答
+    # 独立审查（D4、A4、V10）：没审、在等、内容变了、审查者漏了条目或结论含糊 → 引擎请 reviewer 审（review）；
+    # 不满足的条目、未解决的阻断意见 → 被审内容的作者；轮数用完、记录被绕过引擎改过 → 人。检查总在 Result.owned 里写明
+    "D4": "split:review",
     "A1": "role:architect", "A2": "role:architect", "A3": "role:architect",
-    "A4": "role:architect",    # 审查的来回由审查轮数限制（thresholds.max_review_rounds），不算返工；待审查时调度器启动 reviewer
+    "A4": "split:review",      # 同 D4。审查的来回由审查轮数限制（thresholds.max_review_rounds），不算返工；待审查时调度器启动 reviewer
     "A5": "role:architect", "A6": "role:architect",
     "V1": "split:tasks",       # 没做完的任务归任务的角色
     "V2": "split:suite",       # 稳定失败归 dev；这次变更自己的测试偶发归写它的角色；以前的测试偶发超过上限、分不清是哪个测试的归人
@@ -705,14 +731,34 @@ OWNERS = {
     "V7": "split:test_id",     # 按测试 ID 找到写它的角色
     "V8": "split:test_path",   # 按测试文件找到任务范围包含它的角色
     "V9": "split:test_id",
+    "V10": "split:review",     # 同 D4：不满足的条目和阻断意见按审查者写的归属退回 dev 或 test
     "R1": "split:suite",       # deploy 阶段没有写代码和测试的角色：稳定失败、这次的测试偶发都归人；以前的测试偶发放过或超过上限归人
     "R2": "human", "R3": "human", "R4": "human",  # 实现、AI 配置回归（要人或 CI 运行 aipm eval run）、已批准的方案：releaser 都改不了
     "R5": "role:releaser",
+    # 可配置的检查（审查报告 C7）：Q 加数字，归属写在 aipm.yaml 的 quality_gates 里每一项的 owner（没有默认值，写错了这项闸门失败、归人）
+    "Q*": "config",
 }
 
 
 def gate_id(check) -> str:
-    return check.__name__.split("_")[0].upper()
+    return getattr(check, "gate_id", None) or check.__name__.split("_")[0].upper()
+
+
+def owner_spec(gid: str) -> str | None:
+    """一个闸门声明的归属。可配置的检查（Q 加数字）共用一条声明，具体的归属在配置里。"""
+    from . import quality  # 避免循环导入
+    return OWNERS.get("Q*") if quality.ID.match(gid) else OWNERS.get(gid)
+
+
+def stage_checks(change: Change, stage: str) -> list:
+    """这个阶段的出口要运行的检查：引擎自己的，加上 aipm.yaml 里配置在这个阶段的（quality_gates）。
+    可配置的检查排在测试、证据之后，独立审查（V10）之前：审查最后做，审的是其余检查都通过了的代码。"""
+    from . import quality  # 避免循环导入
+    built = list(STAGE_CHECKS.get(stage, []))
+    extra = quality.checks_for(change.project, stage)
+    if built and built[-1] is v10_code_review:
+        return built[:-1] + extra + built[-1:]
+    return built + extra
 
 
 def all_gate_ids() -> list[str]:
@@ -761,7 +807,7 @@ def run(change: Change, stage: str) -> list[Result]:
     if isinstance(c, GitFailure):  # 连文档都读不出来（已关闭的变更从分支上读）：每个闸门都判定不了
         msg = f"判定不了，按失败处理：{c}"
         results = [Result(g, TITLES.get(g, g), "fail", [msg], owned={UNDETERMINED: [msg]})
-                   for g in [*COMMON, *(gate_id(x) for x in STAGE_CHECKS.get(stage, []))]]
+                   for g in [*COMMON, *(gate_id(x) for x in stage_checks(change, stage))]]
         _record(change, stage, results)
         return results
     # 闸门是只读检查，期间仓库不变：分叉点、改动的文件这些查询各项检查共用一份结果
@@ -772,7 +818,7 @@ def run(change: Change, stage: str) -> list[Result]:
             results.append(_timed(change, stage, "G3", g3_approvals_signed, c))
         if structure_ok:
             results.append(_timed(change, stage, "G2", g2_lane_fits, c))
-        for check in STAGE_CHECKS.get(stage, []):
+        for check in stage_checks(change, stage):
             if structure_ok:
                 results.append(_timed(change, stage, gate_id(check), check, c))
                 c.results[results[-1].id] = results[-1]
@@ -807,7 +853,7 @@ def run_stage(change: Change, stage: str) -> list[Result]:
         return results
     structure = _timed(change, stage, "G0", g0_structure, c)
     results = [structure] if structure.status == "fail" else []
-    for check in STAGE_CHECKS.get(stage, []) if structure.status != "fail" else []:
+    for check in stage_checks(change, stage) if structure.status != "fail" else []:
         results.append(_timed(change, stage, gate_id(check), check, c))
         c.results[results[-1].id] = results[-1]
     _record(change, stage, results)

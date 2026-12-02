@@ -32,6 +32,9 @@ def test_each_role_can_only_do_its_part(ws, monkeypatch):
     # 别的角色都不行
     for role in ("dev", "test", "planner", "designer", "releaser"):
         assert "当前会话的角色是" in as_(ws, monkeypatch, role, "done")[1]
+    # 逐条给结论之前结束不了这一轮（第 22 节）
+    assert "还有条目没有结论：AC-1" in as_(ws, monkeypatch, "reviewer", "done")[1]
+    assert as_(ws, monkeypatch, "reviewer", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0
     assert as_(ws, monkeypatch, "reviewer", "done")[0] == 0
     assert ws.run("review", "show")[1].count("R-1 [阻断][未解决]") == 1
 
@@ -61,6 +64,7 @@ def test_a_human_settles_a_review_only_with_a_signature(ws, monkeypatch):
     ws.to_architect_filled(reviewed=False)
     assert as_(ws, monkeypatch, "architect", "request")[0] == 0
     assert as_(ws, monkeypatch, "reviewer", "comment", "--level", "阻断", "需要人决定")[0] == 0
+    assert as_(ws, monkeypatch, "reviewer", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0
     assert as_(ws, monkeypatch, "reviewer", "done")[0] == 0
     monkeypatch.delenv("AIPM_ROLE")
     key = Path(__import__("os").environ["AIPM_SIGNING_KEY"])
@@ -80,6 +84,7 @@ def test_humans_see_review_comments_when_approving(ws, monkeypatch):
     ws.to_architect_filled(reviewed=False)
     assert as_(ws, monkeypatch, "architect", "request")[0] == 0
     assert as_(ws, monkeypatch, "reviewer", "comment", "--level", "建议", "可以补充埋点说明")[0] == 0
+    assert as_(ws, monkeypatch, "reviewer", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0
     assert as_(ws, monkeypatch, "reviewer", "done")[0] == 0
     monkeypatch.delenv("AIPM_ROLE")
     code, out = ws.run("submit")  # 不在 git 仓库里：方案按规则要人审批

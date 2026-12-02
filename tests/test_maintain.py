@@ -241,7 +241,9 @@ def release_hotfix(ws, monkeypatch) -> None:
         ws.as_role(monkeypatch, role)
         assert ws.run("task", "done", task)[0] == 0
     ws.as_role(monkeypatch, None)
-    assert ws.run("develop", "merge")[0] == 0 and ws.run("submit")[0] == 0
+    assert ws.run("develop", "merge")[0] == 0
+    ws.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
+    assert ws.run("submit")[0] == 0
     write_release_plan(ws)
     ws.commit_all("状态和发布方案")
     assert ws.run("submit")[0] == 0

@@ -1,8 +1,8 @@
 """项目的检查命令的唯一执行入口（审查报告 G4、G5；规则见 docs/design/02-engine.md 第 20 节）。
 
 检查命令 = 引擎为了下结论而运行的项目命令，执行的是 agent 写的代码：
-  test（V2、R1）、test_report（V7、V8、V9）、export_openapi 和 check_schema（R2）、发布方案的回滚演练（R5）、
-  AI 配置回归的 evals.test_command。
+  test（V2、R1）、test_report（V7、V8、V9）、mutation（V7 的变异检查）、export_openapi 和 check_schema（R2）、
+  发布方案的回滚演练（R5）、AI 配置回归的 evals.test_command、quality_gates 里配置的检查（Q 加数字的闸门）。
 它们都经过 run()，引擎的别处不直接运行它们（tests/test_checks.py 扫描源码核对）：
 
 - 在哪里执行：aipm.yaml 的 checks.wrapper（容器、远程执行、换一个解释器），默认本机直接运行。引擎只收结果：
@@ -34,7 +34,7 @@ from pathlib import Path
 from . import proc
 from .repo import Change, GitFailure, Project, git, git_run, now
 
-KINDS = ("test", "test_report", "export_openapi", "check_schema", "rehearsal", "eval_test")
+KINDS = ("test", "test_report", "export_openapi", "check_schema", "rehearsal", "eval_test", "mutation", "quality")
 # 运行所必需的几个；LC_* 也传。和 agent 会话的白名单（agents.SESSION_ENV）同一个思路，但不带任何 AIPM_*（下面单独给）
 BASE_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TERM", "TZ", "__CF_USER_TEXT_ENCODING")
 TIMINGS = ".aipm/timings.jsonl"

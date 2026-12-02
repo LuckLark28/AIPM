@@ -334,6 +334,9 @@ def test_hotfix_goes_straight_to_develop_with_a_generated_plan(hotfix, monkeypat
     assert hotfix.run("task", "done", "T-02")[0] == 0
     hotfix.as_role(monkeypatch, None)
     assert hotfix.run("develop", "merge")[0] == 0
+    # hotfix 也要经过独立的代码审查（审查报告 C1，第 22 节）：条目是任务覆盖的 AC-1（hotfix 没有单独写验收标准）
+    assert hotfix.check()["V10"]["status"] == "fail"
+    hotfix.review_pass("code")
     checks = hotfix.check()
     assert all(c["status"] == "pass" for k, c in checks.items() if k not in ("V7", "V8")), checks  # 这个夹具放弃了 V7
     assert hotfix.run("submit")[0] == 0 and hotfix.status()["stage"] == "deploy"

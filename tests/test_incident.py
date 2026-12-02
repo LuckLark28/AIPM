@@ -113,7 +113,11 @@ def scope_and_work(ws, monkeypatch, repro: str = GOOD_REPRO, fixed: bool = True)
 
 
 def merge(ws) -> dict:
+    """引擎合并、过 develop 闸门。其余闸门都通过时先请独立的代码审查（审查报告 C1）：扮演 reviewer 逐条给“满足”，再调度一轮。"""
     [result] = dispatch(ws, "--change", FIX)[0]["results"]
+    if not result["ok"] and "其余闸门都通过了" in result["note"]:
+        fix(ws).review_pass("code")
+        [result] = dispatch(ws, "--change", FIX)[0]["results"]
     return result
 
 
@@ -343,7 +347,9 @@ def test_a_failed_minor_release_is_not_done(minor, monkeypatch):
     assert minor.run("submit")[0] == 0 and minor.run("approve", "--by", "alice")[0] == 0
     assert minor.run("develop", "start")[0] == 0
     minor.finish_all_work(monkeypatch)
-    assert minor.run("develop", "merge")[0] == 0 and minor.run("submit")[0] == 0
+    assert minor.run("develop", "merge")[0] == 0
+    minor.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
+    assert minor.run("submit")[0] == 0
     write_release_plan(minor)
     minor.commit_all("发布方案")
     assert minor.run("submit")[0] == 0 and minor.run("approve", "--by", "alice")[0] == 0

@@ -14,7 +14,7 @@ from test_bash_guard import who
 from test_deploy import deploying, set_config  # noqa: F401
 from test_develop import CHG, dev, started  # noqa: F401
 from test_dispatch import calls, dispatch, use_agents
-from test_incident import FIX, followup, incident_and_rollback, outage, releaser, scope_and_work, status_of, urgent  # noqa: F401
+from test_incident import FIX, followup, incident_and_rollback, merge, outage, releaser, scope_and_work, status_of, urgent  # noqa: F401
 from test_maintain import live  # noqa: F401
 
 QUESTION = "引导要不要支持跳过？spec 没说，intent 的假设和最小场景互相矛盾。我倾向可以跳过"
@@ -177,6 +177,7 @@ def test_a_question_and_its_answer_are_not_approvals(ws, monkeypatch):
     # 等审批时上报：暂停；回答之后回到等审批，仍要人批准
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.status()["state"] == "awaiting_approval"
     assert escalate(ws, monkeypatch, "designer", "这个假设要不要人确认？")[0] == 0
     assert (ws.status()["state"], ws.status()["paused"]["from"]) == ("blocked", "awaiting_approval")
@@ -245,7 +246,7 @@ def test_escalating_an_incident_fix_hands_it_to_a_human(outage, monkeypatch):
     assert (r["outcome"], r["cause"]) == ("handed_to_human", "escalated")
     assert any(FIX in line for line in urgent(ws))  # 运行了 on_urgent
     assert answer(f, text="不用分开，按现在的范围修", change=FIX)[0] == 0
-    [result] = dispatch(ws, "--change", FIX)[0]["results"]  # 引擎合并、过 develop 闸门
+    result = merge(ws)  # 引擎合并、过 develop 闸门（含独立的代码审查）
     assert result["ok"], result["note"]
     code, out = releaser(ws, monkeypatch)
     assert code == 0 and "first_attempt" in out

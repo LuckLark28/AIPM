@@ -79,6 +79,7 @@ def test_approver_can_only_do_what_they_are_allowed(tmp_path, monkeypatch, capsy
     from conftest import SPEC_BODY, TRACE_AC
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0
     code, out = ws.run("approve")
     assert code == 2 and "没有被授权执行 approve" in out
@@ -227,6 +228,7 @@ def test_register_helper_keeps_two_names_on_one_key(ws):
 def test_engine_marked_records_can_only_supersede(ws):
     """不带签名、标成引擎写的批准不算数：via: engine 只能是“作废”。"""
     ws.to_design_filled()
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0
     from aipm.repo import sha256
     digest = sha256(ws.dir / "spec.md")

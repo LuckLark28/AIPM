@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, workspace
 from . import state as store
 from . import cr as crs
-from . import develop, gates, guard, lanes, md, permissions, review, signing
+from . import develop, gates, guard, lanes, md, permissions, quality, review, signing
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -346,8 +346,11 @@ def cmd_status(args) -> int:
             inc = s["incident"]
             line += (f"\n          事故 {inc['signal']} 的修复：出问题的是 {inc['responsible']['change']} 发布的 {inc['responsible']['commit'][:10]}，"
                      f"从{'主干' if inc['trunk_had_bad_commit'] else '出问题的提交'}切出")
+        viewer = os.environ.get("AIPM_ROLE")
         for role, entry in (s.get("rework") or {}).items():
             if not entry["attempts"]:  # 第一次启动（起草），还没有被退回过
+                continue
+            if viewer in ("test", "e2e") and role != viewer:  # 别的角色被退回的原因里可能有实现的内容（测试输出、审查意见）
                 continue
             first = (entry["reasons"] or [""])[0].splitlines()[0] if entry["reasons"] else ""
             line += f"\n          {role} 被退回返工 {entry['attempts']} 次：{first[:120]}"
@@ -374,6 +377,10 @@ def cmd_check(args) -> int:
     _require_m1_stage(stage)
     results = gates.run(change, stage)
     ok = gates.passed(results)
+    if os.environ.get("AIPM_ROLE") in ("test", "e2e"):  # 代码审查的说明里可能有实现的内容：test、e2e 只看到结论
+        for r in results:
+            if r.id == "V10" and r.status == "fail":
+                r.messages, r.owned = ["代码审查没有通过（说明对 test、e2e 不显示：里面可能有实现的内容）。要你做的事在任务说明里"], None
     emit(args, {"change_id": change.id, "stage": stage, "passed": ok, "checks": [r.as_dict() for r in results]},
          f"{change.id} · {stage} 阶段闸门\n{render_results(results)}\n结论：{'通过' if ok else '未通过'}")
     return 0 if ok else 1
@@ -423,8 +430,8 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         status["approval_reasons"] = reasons
         notes = [f"{stage} 阶段闸门通过，等待人工审批（aipm approve / aipm reject）"]
         notes += [f"需要审批的原因：{r}" for r in reasons]
-        if stage == "architect":  # 审批技术方案的人要看到审查意见和回应
-            notes += review.lines(change)
+        if stage in ("design", "architect"):  # 审批 spec、技术方案的人要看到独立审查的逐条结论、意见和回应
+            notes += review.lines(change, "spec" if stage == "design" else "plan")
         if questions:
             notes.append("回答待定问题：在文档里把 [ ] 改成 [x] 并写上答案，提交后再 aipm approve")
     else:
@@ -734,33 +741,50 @@ def cmd_guard_read(args) -> int:
 
 
 def review_lines(change: Change, status: dict) -> str:
-    return "".join(f"\n          {line}" for line in review.lines(change)) if status["stage"] == "architect" else ""
+    """aipm status 里的审查记录：当前阶段的那一种。代码审查对 test、e2e 不显示。"""
+    kind = {"design": "spec", "architect": "plan", "develop": "code"}.get(status["stage"])
+    return "".join(f"\n          {line}" for line in review.lines(change, kind, os.environ.get("AIPM_ROLE"))) if kind else ""
+
+
+def _review_kind(args, change: Change) -> str:
+    """不写 --kind 时按变更所在的阶段：design → spec，develop → code，其余 → plan（技术方案，原来唯一的一种）。"""
+    if getattr(args, "kind", None):
+        return args.kind
+    return {"design": "spec", "develop": "code"}.get(change.status["stage"], "plan")
 
 
 def cmd_review(args) -> int:
-    """技术方案的审查。意见、回应和结论都由引擎记录，谁能做什么由命令执行者的角色决定。"""
+    """独立审查。逐条的结论、意见、回应都由引擎记录，谁能做什么由命令执行者的角色决定（第 16、22 节）。"""
     change = Project(find_project_root()).resolve_change(args.change)
-    op = args.review_command
-    if op == "show":
-        data = review.load(change)
-        emit(args, {"change_id": change.id, **data, "stale": review.stale(change, data)},
-             "\n".join(review.lines(change)) or f"{change.id} 的技术方案还没有提交审查。")
-        return 0
+    op, kind = args.review_command, _review_kind(args, change)
     role = os.environ.get("AIPM_ROLE")
-    fields = {k: getattr(args, k, None) for k in ("id", "level", "text", "reason")}
-    by = role or signing.human(change.project, args, "review", {"change": change.id, "op": op, **fields})[0]
+    if kind == "code" and role in ("test", "e2e"):
+        # 代码审查的记录里有审查者对实现的意见：test、e2e 看不到实现，也看不到它（第 22 节）。要它做的事在任务说明里
+        raise AipmError(f"{role} 看不到代码审查的记录（里面可能有实现的内容）。审查要你补的测试已经写在你的任务说明里。")
+    if op == "show":
+        data = review.load(change, kind)
+        emit(args, {"change_id": change.id, "kind": kind, **data, "stale": review.stale(change, data, kind),
+                    "items": [{"id": i, "text": t} for i, t in review.items(change, kind)]},
+             "\n".join(review.lines(change, kind, role)) or f"{change.id} 还没有{review.KINDS[kind]['what']}的审查记录。")
+        return 0
+    fields = {k: getattr(args, k, None) for k in ("id", "level", "text", "reason", "verdict", "evidence", "note", "owner", "to")}
+    by = role or signing.human(change.project, args, "review", {"change": change.id, "op": op, "kind": kind, **fields})[0]
     if op == "request":
-        notes = review.request(change, role, by)
+        notes = review.request(change, role, by, kind)
     elif op == "comment":
-        notes = [f"已登记 {review.comment(change, role, by, args.level, args.text)['id']}"]
+        notes = [f"已登记 {review.comment(change, role, by, args.level, args.text, kind, getattr(args, 'to', None))['id']}"]
     elif op == "respond":
-        notes = [f"已回应 {review.respond(change, role, by, args.id, args.text)['id']}"]
+        notes = [f"已回应 {review.respond(change, role, by, args.id, args.text, kind)['id']}"]
     elif op in ("resolve", "reopen"):
-        item = review.resolve(change, role, by, args.id, args.reason, reopen=op == "reopen")
+        item = review.resolve(change, role, by, args.id, args.reason, reopen=op == "reopen", kind=kind)
         notes = [f"{item['id']} → {item['status']}"]
+    elif op == "verdict":
+        v = review.verdict(change, role, by, args.id, args.verdict, args.evidence, args.note or "", kind, args.owner)
+        notes = [f"{v['item']}：{review.VERDICTS[v['verdict']]}（依据 {v['evidence']}）"]
     else:
-        notes = review.done(change, role, by)
-    emit(args, {"change_id": change.id, "notes": notes, "review": review.load(change)}, f"{change.id}：" + "；".join(notes))
+        notes = review.done(change, role, by, kind)
+    emit(args, {"change_id": change.id, "kind": kind, "notes": notes, "review": review.load(change, kind)},
+         f"{change.id}：" + "；".join(notes))
     return 0
 
 
@@ -1753,6 +1777,11 @@ def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict
             with history.gate_purpose("handoff"):  # 据以交给人的那次闸门运行记进流转记录
                 history.gates(change, change.status["stage"], job.results)
             return {"key": job.key, **owners.hand_over(change, job.reason.split("：", 1)[0], job.failures or {}, job.titles)}
+        if job.action == "request_review":  # 只差独立审查：引擎请 reviewer 审（下一轮启动 reviewer）
+            with history.gate_purpose("review_request"):  # 据以请求审查的那次闸门运行记进流转记录
+                history.gates(change, change.status["stage"], job.results)
+            notes = review.request(change, None, "engine", job.task)
+            return {"key": job.key, "ok": True, "note": "；".join(notes)}
         if job.action == "submit":  # 这个阶段的闸门都通过了（或只剩归人回答的待定问题）：引擎自己提交出阶段
             if change.status["state"] != "in_progress":
                 return {"key": job.key, "ok": True, "note": f"已经是 {change.status['state']}，不用提交"}
@@ -1819,13 +1848,21 @@ def _merge_and_submit(change: Change) -> dict:
                                f"修复变更 {change.id} 的复现测试没法核对：{'；'.join(nobody['V9'])[:600]}", change.id)
         return owners.hand_over(change, "develop 阶段的闸门没有通过，而且不是哪个角色能修的", nobody, routed.titles,
                                 "；".join(notes) + "。" + text)
+    if not routed.roles() and routed.review:
+        # 其余 develop 闸门都通过了，只差独立的代码审查：引擎请 reviewer 审这个提交（下一轮启动 reviewer）。审查只能拦，不能放：
+        # 审查通过之后照样重新运行全部闸门
+        context = [f"{c['id']} {c['title']}：{MARK[c['status']]}" + (f"（{'；'.join(c['messages'])[:200]}）" if c["messages"] else "")
+                   for c in data["checks"] if c["id"] != "V10"]
+        asked = review.request(change, None, "engine", "code", context=context)
+        return {"ok": False, "handed_off": True, "note": "；".join(notes) + "。其余闸门都通过了：" + "；".join(asked)}
     sent = []
     for role, failed in sorted(routed.roles().items()):  # 同一个角色只退回一次，原因合在一起
         reasons = [m for ms in failed.values() for m in ms]
         flaky = any("时过时不过" in m for m in reasons)
-        if role == "dev" and "V2" in failed:
-            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
+        if role == "dev" and ("V2" in failed or "V10" in failed):
+            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试（和审查者看到的合并后的内容）才能修
         kind = ("reproduce" if "V9" in failed else "flaky" if flaky else "tests" if set(failed) == {"V2"} and role == "dev"
+                else "review" if set(failed) == {"V10"} else "quality" if all(quality.ID.match(g) for g in failed)
                 else "evidence")
         sent.append(owners.send_back(change, role, kind, reasons, gate="、".join(failed)))
     return {"ok": False, "handed_off": all(ok for ok, _ in sent),
@@ -1954,13 +1991,8 @@ def _dispatch(args, project: Project) -> int:
                          commands=[f"aipm stats --change {cid}", f"aipm resume --change {cid} --reason \"<为什么值得继续>\"（费用清零后继续）",
                                    f"aipm cancel --change {cid} --reason \"<理由>\""], states=("in_progress",))
             lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
-        stuck = {}
-        if not args.dry_run:
-            for cid in sorted({j.change_id for j in jobs if j.kind == "agent" and j.role == "architect" and j.change_id}):
-                found = agents.review_deadlock(project, cid)
-                if found:
-                    stuck[cid] = agents.escalate_review(project, cid, *found)
-                    lines.append(f"  {cid} 的技术方案审查了 {found[0]} 轮仍有 {len(found[1])} 条未解决的阻断意见：已暂停，交给人裁决（信号 {stuck[cid]}）")
+        # 审查谈不拢（轮数用完）由审查的闸门（D4、A4、V10）归给人，和别的闸门失败一样交给人（owners.hand_over）
+        stuck: dict = {}
         edited = {}
         if not args.dry_run:
             for cid in (c for c in project.change_ids() if args.change in (None, c)):
@@ -2407,24 +2439,36 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--path", help="直接指定路径，用于手动排查")
     s.set_defaults(func=cmd_guard_read)
 
-    rv = sub.add_parser("review", help="技术方案的审查：意见和结论由引擎记录").add_subparsers(dest="review_command", required=True)
-    rv.add_parser("show", parents=[common, target], help="查看审查状态、意见和回应").set_defaults(func=cmd_review)
-    for name, text in (("request", "提交审查（architect）"), ("done", "结束这一轮审查（reviewer）")):
-        s = rv.add_parser(name, parents=[common, target, signer], help=text)
+    rv = sub.add_parser("review", help="独立审查（spec、技术方案、代码）：结论和意见由引擎记录").add_subparsers(dest="review_command", required=True)
+    kinds = argparse.ArgumentParser(add_help=False)
+    kinds.add_argument("--kind", choices=list(review.KINDS), default=None,
+                       help="哪一种审查：spec（design 出口）、plan（architect 出口，默认）、code（develop 出口）。不写时按变更所在的阶段")
+    rv.add_parser("show", parents=[common, target, kinds], help="查看审查状态、逐条的结论、意见和回应").set_defaults(func=cmd_review)
+    for name, text in (("request", "请求审查（技术方案由 architect；spec 和代码由引擎自己请求）"), ("done", "结束这一轮审查（reviewer）")):
+        s = rv.add_parser(name, parents=[common, target, signer, kinds], help=text)
         s.add_argument("--by", help="人操作时：审批人的名字")
         s.set_defaults(func=cmd_review)
-    s = rv.add_parser("comment", parents=[common, target, signer], help="提一条审查意见（reviewer，或 architect 登记自己解决不了的问题）")
+    s = rv.add_parser("verdict", parents=[common, target, signer, kinds], help="对一条条目给出结论：pass（满足）或 fail（不满足），带依据（reviewer）")
+    s.add_argument("id", metavar="条目")
+    s.add_argument("verdict", choices=list(review.VERDICTS))
+    s.add_argument("--evidence", required=True, help="依据：文件和位置（src/x.py:12）、测试编号（TS-01）或条目编号")
+    s.add_argument("--note", default="", help="说明：不满足时写清楚哪里不满足（交给作者）")
+    s.add_argument("--owner", help="不满足时交给谁改（代码审查：dev 或 test；默认是被审内容的作者）")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_review)
+    s = rv.add_parser("comment", parents=[common, target, signer, kinds], help="提一条审查意见（reviewer，或 architect 登记自己解决不了的问题）")
     s.add_argument("--level", required=True, choices=list(review.LEVELS))
+    s.add_argument("--to", help="交给谁（代码审查：dev 或 test；默认是被审内容的作者）")
     s.add_argument("text")
     s.add_argument("--by")
     s.set_defaults(func=cmd_review)
-    s = rv.add_parser("respond", parents=[common, target, signer], help="回应一条意见：怎么改的，或为什么不改（architect）")
+    s = rv.add_parser("respond", parents=[common, target, signer, kinds], help="回应一条意见：怎么改的，或为什么不改（被审内容的作者）")
     s.add_argument("id", metavar="R-N")
     s.add_argument("text")
     s.add_argument("--by")
     s.set_defaults(func=cmd_review)
     for name, text in (("resolve", "确认一条意见已解决（reviewer 或人）"), ("reopen", "确认一条意见没有解决（reviewer 或人）")):
-        s = rv.add_parser(name, parents=[common, target, signer], help=text)
+        s = rv.add_parser(name, parents=[common, target, signer, kinds], help=text)
         s.add_argument("id", metavar="R-N")
         s.add_argument("--reason", required=True)
         s.add_argument("--by")

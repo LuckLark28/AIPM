@@ -104,7 +104,9 @@ def test_l1_change_request_end_to_end(started, monkeypatch):
     code, out = started.run("develop", "merge")
     assert code == 0, out
     checks = started.check()
-    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip", "V9": "pass"}
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip",
+                                                                                "V9": "pass", "V10": "fail"}
+    started.review_pass("code")  # 只差独立的代码审查（审查报告 C1）
     assert started.run("submit")[0] == 0 and started.status()["stage"] == "deploy"
 
 
@@ -232,6 +234,7 @@ def test_l3_request_pauses_change_and_sends_it_back_to_design(started, monkeypat
     assert started.check()["G1"]["status"] == "fail"
     git(started.work, "checkout", "--", f"changes/{CHG}/intent.md")
 
+    started.review_pass("spec")  # spec 改了：design 出口的独立审查重新做（审查报告 C2）
     assert started.run("submit")[0] == 0 and started.run("approve", "--by", "alice")[0] == 0
     started.commit_all("修改后的 spec")
     started.review_clean()  # spec 改了，方案要按新的 spec 重新审查

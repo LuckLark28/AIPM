@@ -525,9 +525,11 @@
               "evidence",
               "reproduce",
               "flaky",
-              "gates"
+              "gates",
+              "review",
+              "quality"
             ],
-            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动；reproduce：事故修复的复现测试在出问题的提交上没有失败；flaky：这次变更自己新写或改过的测试时过时不过；gates：plan、design、architect、deploy 阶段这个角色该修的闸门没有通过（第一次启动是起草，不算返工）"
+            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动；reproduce：事故修复的复现测试在出问题的提交上没有失败；flaky：这次变更自己新写或改过的测试时过时不过；gates：plan、design、architect、deploy 阶段这个角色该修的闸门没有通过（第一次启动是起草，不算返工）；review：独立的代码审查（V10）有不满足的条目或阻断意见；quality：可配置的检查（quality_gates，Q 加数字）没有通过"
           },
           "reasons": {
             "type": "array",

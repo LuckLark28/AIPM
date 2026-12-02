@@ -59,6 +59,18 @@ commands:
   export_openapi: ""
   # 核对实际的库结构是否符合 contracts/schema.sql，退出码为 0 即一致（闸门 R2）
   check_schema: ""
+  # 变异检查（闸门 V7 的一部分，审查报告 C3）：证明登记的测试检验了行为。“改动之前失败”不够：导入不到新增的函数也会失败，
+  # 断言被换成恒真时也是这样。引擎和语言无关，这里写项目自己的命令：把这次改动过的实现改坏若干处（每一处是一个变异体），
+  # 每一处运行登记的测试，结果写成 JSON 到 {report}：
+  #   {"mutants": [{"id": "m1", "file": "src/x.py", "line": 12, "status": "killed|survived|error|timeout",
+  #                 "killed_by": ["<classname>::<用例名>", ...]}]}     （killed_by：在这个变异体上失败、发现了它的用例）
+  # 占位：{sources} 这次改动过的实现文件（paths.src 里的），{tests} 登记的测试文件，{lines} 一个 JSON 文件
+  # {文件: [这次改过的行号]}（列表为空表示这个文件只删了内容），{report} 结果文件。
+  # 引擎在当前提交的干净副本里运行它（命令可以随便改那里的文件），只变异改过的实现、只运行登记的测试，时限 mutation_timeout_seconds。
+  # 验证新行为的每个测试都要至少发现一个变异体，否则退回写它的角色；超时、没有结果、没有产生变异体都算失败（交给人），不算通过。
+  # 例如 "python scripts/mutate.py --sources {sources} --tests {tests} --lines {lines} --report {report}"（项目自己的脚本）
+  mutation: ""
+  mutation_timeout_seconds: 900
   # test 也可以把逐个用例的结果写成 JUnit XML：命令里写 {report}，或写到环境变量 AIPM_TEST_REPORT 指的文件，
   # 例如 "pytest -q --junitxml={report}"。写了，测试偶发失败时引擎能分出是哪个测试（见下面的 flaky_tests）；
   # 不写也照样按退出码判定，只是偶发失败时分不清是哪个测试，一律交给人。
@@ -113,6 +125,25 @@ conformance:
 # 没配置 commands.test_report 时闸门会失败；确实没法核对的，在这里写明
 test_evidence:
   skip: false
+  # 没有配置 commands.mutation 时：改动之前“跑不起来”（结果里没有它的用例，例如导入不到新增的函数）的测试不能当作“检验了行为”的证据，
+  # V7 不通过。写 off 明确放弃这一项核对：那样的话，新增函数的变更里断言被换成恒真时拦不住（docs/design/02-engine.md 第 22 节）
+  mutation: required
+
+# 可配置的检查（审查报告 C7）：构建、静态检查、类型检查、依赖和安全扫描……每项是一个闸门，和引擎自己的闸门一样出现在
+# aipm check 的输出、流转记录、用时记录和合并请求的描述里，失败按归属路由。命令是检查命令（执行的是 agent 写的代码）：
+# 只经过 checks.run，在上面 checks 指定的环境里、带白名单环境变量执行，超时算失败。每一项：
+#   id               Q 加数字（Q1、Q2……），和引擎自己的闸门分开
+#   title            名字
+#   command          命令，在变更的工作区里运行，退出码 0 即通过
+#   stage            在哪个阶段的出口运行：plan、design、architect、develop、deploy
+#   owner            失败归谁：role:<这个阶段的角色>（develop：dev、test、e2e；deploy：releaser……）或 human。必须写，没有默认值
+#   timeout_seconds  时限，默认 600；超时算失败
+# 写错了的项（编号、阶段、归属、命令）在每个阶段都是一个失败的闸门，归人。develop 阶段的排在测试和证据之后、独立的代码审查之前。例如：
+#   - {id: Q1, title: 构建, command: "npm run build", stage: develop, owner: "role:dev", timeout_seconds: 600}
+#   - {id: Q2, title: 静态检查, command: "npx eslint src", stage: develop, owner: "role:dev"}
+#   - {id: Q3, title: 类型检查, command: "npx tsc --noEmit", stage: develop, owner: "role:dev"}
+#   - {id: Q4, title: 依赖漏洞扫描, command: "npm audit --audit-level=high", stage: deploy, owner: human}
+quality_gates: []
 
 # 项目的目录约定。下面的角色权限和通道规则都引用这里的名字。
 paths:
@@ -151,7 +182,8 @@ roles:
   architect:
     write: ["changes/*/tech-plan.md", "changes/*/trace.yaml", "@contracts"]
   reviewer:
-    write: []                    # 审查意见和结论用 aipm review 命令提交，由引擎记录，不写方案文件
+    write: []                    # 独立审查（spec、技术方案、代码）的逐条结论和意见用 aipm review 命令提交，由引擎记录，不写任何文件。
+                                 # 它也不运行 agents.bash 里的程序（被审的代码不在审查者的会话里运行），每次新开会话、不接续
   dev:
     write: ["@src"]
   test:
@@ -272,7 +304,7 @@ agents:
   # hook 里运行引擎用的命令。默认是调度器所在环境里 PATH 上 aipm 的绝对路径，找不到时用当前的 Python 运行 aipm 模块
   # aipm: /opt/aipm/bin/aipm
   # 这些角色的同一件事再次启动时，接着上一次的会话继续（例如 architect 按审查意见修改方案），不用重新读上游文档。
-  # 只列自己接自己的角色。reviewer、test、e2e、arbiter 的价值在于独立，不要列进来
+  # 只列自己接自己的角色。reviewer、test、e2e、arbiter 的价值在于独立，不要列进来（reviewer 列了引擎也不接续）
   resume_roles: [architect]
   # 用哪个模型。一个变更全程用同一种模型，会话之间才能共用缓存，所以按变更的通道来选，而不是按角色。
   # 取值的顺序：models 里单独列出的角色 > lane_models 里变更所在的通道 > models.default。
@@ -308,7 +340,7 @@ thresholds:
   test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
   max_rework_rounds: 3           # 同一个角色最多被退回返工几次：develop 合并前核对不过、合并后闸门不过；plan、design、architect、deploy
                                  # 的角色带着它该修的闸门失败被再次启动（第一次是起草，不算）。用完后变更暂停，交给人
-  max_review_rounds: 3           # 技术方案审查这么多轮后仍有未解决的阻断意见，就暂停并交给人裁决
+  max_review_rounds: 3           # 独立审查（spec、技术方案、代码）这么多轮后仍不通过（有不满足的条目或未解决的阻断意见），就暂停并交给人裁决
   max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
   l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断
   hotfix_postmortem_hours: 48    # hotfix 复盘的处理时限

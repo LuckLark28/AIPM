@@ -131,6 +131,11 @@ REWORK_ADVICE = {
                  "对照任务说明里事故的证据（探测失败的内容），断言故障表现出来的行为；只能依赖出问题的提交里已有的东西，"
                  "导入修复里才有的函数会让测试在那里跑不起来，不算复现。确实复现不了，不要硬写一个无关的测试：次数用完后引擎会交给人。"
                  "你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
+    "review": "怎么改：独立的代码审查认为上面这些验收标准没有满足（或有没解决的阻断意见）。对照 spec 的那几条改；"
+              "审查者的意见不一定对：确实满足的，在改动里写明依据，或用 aipm review respond --kind code <R-n> \"...\" 回应意见，"
+              "下一轮审查会看到。你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
+    "quality": "怎么改：上面是项目配置的检查（构建、静态检查、类型检查、依赖或安全扫描）的输出。按输出修，不要为了让检查通过而改检查的配置"
+               "（它在 aipm.yaml 里，你也改不了）。你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
     "flaky": "怎么改：你写的测试在同一份代码上时过时不过（上面写了失败和通过各几次）。这是这次变更的问题，引擎不会放过："
              "找出不稳定的原因（依赖当前时间、执行顺序、随机数、共享的全局状态、外部服务、没有等待完成的异步操作），"
              "改到每次运行结果都一样；断言的含义不要变。你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
@@ -248,8 +253,11 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
 
     if stage == "plan" and status["origin"]["type"] == "human":
         return [], [Waiting(cid, "plan 阶段需要和提需求的人对话，不自动启动")]
-    if stage == "architect" and _review_state(change)[0] == "待审查":
-        return [agent("reviewer", "审查技术方案", "review")], []
+    for kind in ("spec", "plan"):  # 等独立审查：启动 reviewer（每次新开会话，不接续）
+        if stage == review.KINDS[kind]["stage"] and review.state(change, kind)[0] == "待审查":
+            return [agent("reviewer", "审查技术方案" if kind == "plan" else f"独立审查：{review.KINDS[kind]['what']}",
+                          "review" if kind == "plan" else f"review-{kind}",
+                          details=review.task_lines(change, kind))], []
     if stage in GATED_STAGES:
         return _gated(change, stage, agent), []
     if stage == "maintain":
@@ -292,6 +300,9 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
             details += _rework_lines(project, change, role, open_tasks)
             jobs.append(agent(role, f"完成任务 {', '.join(sorted(open_tasks))}", "tasks", cwd=develop.wt_path(change, role), details=details))
     all_done = all(s["status"] == "done" for s in status["tasks"].values())
+    if all_done and not requests and review.state(change, "code")[0] == "待审查":
+        # 其余 develop 闸门都通过了，引擎请了独立的代码审查：启动 reviewer（在变更的工作区里，看得到 spec、方案、实现、测试）
+        return jobs + [agent("reviewer", "独立审查：实现对照 spec 的验收标准", "review-code", details=review.task_lines(change, "code"))], waiting
     if all_done and not requests:
         jobs.append(Job(f"{cid}:engine:merge", "engine", None, cid, root, "全部任务完成：合并各角色的产出并提交出阶段", action="merge_submit"))
     return jobs, waiting
@@ -321,12 +332,17 @@ def _gated(change: Change, stage: str, agent) -> list[Job]:
                     failures=routed.human, titles=routed.titles, findings=findings, results=results)]
     mine = routed.roles().get(role) or {}
     rejections = _rejections(status, stage)
+    kind = {"design": "spec", "architect": "plan"}.get(stage)
+    if routed.review and not mine and not rejections and kind:
+        # 只差独立审查（没审、内容变了、审查者漏了条目）：引擎请 reviewer 审，不再启动作者
+        return [Job(f"{cid}:engine:review-{kind}", "engine", None, cid, root, f"{stage} 阶段只差独立审查：请 reviewer 审查{review.KINDS[kind]['what']}",
+                    [f"{g}：{m}" for g, ms in routed.review.items() for m in ms], action="request_review", task=kind, findings=findings,
+                    results=results)]
     details = rejections + routed.lines(f"role:{role}") + [f"归人回答，提交时会转给人：{line}" for line in routed.lines("approval")]
-    if stage == "architect":
+    if stage == "architect":  # 不满足的条目由 A4 带着原话交给 architect（routed.lines）；未解决的阻断意见单独列在最前面
         state_, blockers = _review_state(change)
-        details = [f"未解决的阻断意见：{b}（改完用 aipm review respond 逐条回应）" for b in blockers] + details
-        if state_ == "已完成" and not blockers and review.stale(change):
-            details.append("审查之后方案又被修改过：确认改动无误后运行 aipm review request，请 reviewer 复审")
+        details = ([f"未解决的阻断意见：{b}（改完用 aipm review respond 逐条回应）" for b in blockers]
+                   + [d for d in details if "未解决的阻断意见 R-" not in d])
         reason = again_reason if state_ == "已完成" else first_reason
     else:
         reason = again_reason if (status.get("rework") or {}).get(role) else first_reason
@@ -509,7 +525,8 @@ def launch(project: Project, job: Job) -> dict:
         if job.action == "brief":  # 仲裁：先准备只含规格和测试的材料目录
             crs.brief(project.change(job.change_id), job.task)
         # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档
-        resumable = job.role in (conf.get("resume_roles") or [])
+        # 审查的价值在于独立：reviewer 每次新开会话，不接续上一次（配置里列了也不接续）
+        resumable = job.role in (conf.get("resume_roles") or []) and job.role != "reviewer"
         last = load_state(project).get(job.key) or {}
         previous = last.get("session") if resumable else None
         billed = last.get("session_cost_usd") if previous else None  # 这个会话到上次为止的累计费用
@@ -880,29 +897,6 @@ def stats(project: Project, change_id: str | None = None) -> dict:
             attention.append(f"{row['change']} 的技术方案审查了 {row['review_rounds']} 轮，每轮之后未解决的阻断数：{row['blockers_after_each_review']}")
     return {"by_model_role": by_model_role, "by_change": by_change, "attention": attention, "events": len(rows),
             "interventions": interventions, "flaky": len(flaky_rows)}
-
-
-def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] | None:
-    """技术方案审查了 thresholds.max_review_rounds 轮仍有未解决的阻断意见时，返回 (轮数, 阻断意见)。
-
-    architect 和 reviewer 每轮都会改文件，无进展检测发现不了它们谈不拢，所以单独数轮数。"""
-    change = project.change(change_id)
-    if change.status["stage"] != "architect" or change.status["state"] != "in_progress":
-        return None
-    state_, blockers = _review_state(change)
-    rounds = review.rounds(change)  # 引擎记录的审查轮数（aipm review done 的次数），人解除暂停后从头计
-    limit = (project.config.get("thresholds") or {}).get("max_review_rounds", 3)
-    return (rounds, blockers) if state_ == "已完成" and blockers and limit and rounds >= limit else None
-
-
-def escalate_review(project: Project, change_id: str, rounds: int, blockers: list[str]) -> str:
-    """审查谈不拢：暂停变更，把未解决的阻断意见交给人裁决。"""
-    why = f"技术方案审查了 {rounds} 轮仍有 {len(blockers)} 条未解决的阻断意见"
-    return pause(project, change_id, why, gate="A4", quote=blockers, states=("in_progress",),
-                 commands=[f"aipm review show --change {change_id}",
-                           f"aipm review resolve <R-n> --change {change_id} --reason \"<裁决>\"（要签名）",
-                           f"aipm resume --change {change_id} --reason \"<怎么裁决的>\"（审查轮数从头计）",
-                           f"aipm regress --change {change_id} --to design --reason \"<理由>\"（spec 要改时）"])
 
 
 pause = handoff.pause  # 交给人只有这一个函数（handoff.py）：暂停、记下闸门、原话和人能运行的命令、发提醒信号

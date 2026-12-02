@@ -34,6 +34,8 @@ def test_full_flow_plan_to_develop(ws):
 
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "注册后进入引导"}])
+    assert ws.run("submit")[0] == 1  # spec 没有经过独立审查（D4），出不了 design（审查报告 C2）
+    ws.review_pass("spec")
     assert ws.run("submit")[0] == 0
     assert ws.run("approve", "--by", "alice")[0] == 0
     assert ws.status()["stage"] == "architect"
@@ -176,7 +178,8 @@ def test_open_question_blocks_design_exit(ws):
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [ ] 引导是否需要支持多语言？"))
     assert "多语言" in failed(ws.check(), "D3")
 
-    # 待定问题归人回答：提交不退回给 designer，转给人；答完之前批准不了
+    # 待定问题归人回答：提交不退回给 designer，转给人；答完之前批准不了。spec 的独立审查在提交之前（D4）
+    ws.review_pass("spec")
     code, out = ws.run("submit")
     assert code == 0 and "待定问题要由人回答（spec.md：引导是否需要支持多语言？）" in out
     s = ws.status()
@@ -184,6 +187,7 @@ def test_open_question_blocks_design_exit(ws):
     code, out = ws.run("approve", "--by", "alice")
     assert code != 0 and "还有 1 个待定问题没有回答" in out and ws.status()["state"] == "awaiting_approval"
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [x] 引导是否需要支持多语言？不需要，只做中文"))
+    # 人在等审批时只回答了待定问题：审查不作废（角色在等审批时写不了文档）
     assert ws.run("approve", "--by", "alice")[0] == 0 and ws.status()["stage"] == "architect"
 
 
@@ -247,6 +251,7 @@ def test_review_must_be_done_and_clean(ws, monkeypatch):
     assert ws.run("review", "request")[0] == 0
     monkeypatch.setenv("AIPM_ROLE", "reviewer")
     assert ws.run("review", "comment", "--level", "阻断", "缺少埋点说明")[0] == 0
+    assert ws.run("review", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md T-01 TS-01")[0] == 0
     assert ws.run("review", "done")[0] == 0
     assert "未解决的阻断意见 R-1" in failed(ws.check(), "A4")
     monkeypatch.setenv("AIPM_ROLE", "architect")
@@ -255,6 +260,7 @@ def test_review_must_be_done_and_clean(ws, monkeypatch):
     assert ws.run("review", "request")[0] == 0
     monkeypatch.setenv("AIPM_ROLE", "reviewer")
     assert ws.run("review", "resolve", "R-1", "--reason", "已补")[0] == 0
+    assert ws.run("review", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md T-01 TS-01")[0] == 0
     assert ws.run("review", "done")[0] == 0
     assert ws.check()["A4"]["status"] == "pass"
 

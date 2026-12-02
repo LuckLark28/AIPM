@@ -6,6 +6,7 @@
 - 引擎：引擎自己做（升级通道、跟上主干）。
 - 人：暂停、带着原话交给人（handoff.pause），不启动任何角色，不等“连续没有进展”。
 - 审批：归人回答、走正常的审批（待定问题），由提交转给人。
+- 审查：要请独立的 reviewer 审（D4、A4、V10：没审、在等、内容变了、审查者漏了条目），引擎请求审查、调度器启动 reviewer。
 分不出归属的失败一律交给人。规则见 docs/design/02-engine.md 第 19 节。
 """
 from __future__ import annotations
@@ -19,8 +20,8 @@ from .repo import Change, Project
 STAGE_ROLES = {"plan": ("planner",), "design": ("designer",), "architect": ("architect", "reviewer"),
                "develop": ("dev", "test", "e2e", "architect"), "deploy": ("releaser",)}
 TRACE_WRITER = {"plan": "planner", "design": "designer", "architect": "architect"}
-# 有自己的上限、不算返工的闸门：审查的来回由审查轮数限制
-SELF_BOUNDED = {"A4"}
+# 有自己的上限、不算返工的闸门：审查的来回由审查轮数限制（thresholds.max_review_rounds，用完交给人）
+SELF_BOUNDED = {"A4", "D4"}
 
 
 @dataclass
@@ -47,6 +48,10 @@ class Routed:
     @property
     def approval(self) -> dict[str, list[str]]:
         return self.owned.get("approval") or {}
+
+    @property
+    def review(self) -> dict[str, list[str]]:
+        return self.owned.get("review") or {}
 
     def lines(self, owner: str) -> list[str]:
         """给角色看的原话：每条前面写上是哪个闸门。"""
@@ -133,7 +138,13 @@ def _by(found: tuple[dict[str, list[str]], list[str]]) -> dict[str, list[str]]:
     return out
 
 
+def _review(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """D4、A4、V10：审查记录总在 Result.owned 里分好（review.gate）。到这里说明没有分，分不出就交给人。"""
+    return {"human": list(messages)}
+
+
 SPLITS = {
+    "review": _review,
     "structure": _structure,
     "lane": _lane,
     "tasks": _tasks,
@@ -141,12 +152,12 @@ SPLITS = {
     "test_id": lambda change, stage, messages: _by(test_owners(change, messages)),
     "test_path": lambda change, stage, messages: _by(path_owners(change, messages)),
 }
-KINDS = ("human", "engine", "approval")
+KINDS = ("human", "engine", "approval", "review")
 
 
 def valid(spec: str) -> bool:
-    """一条归属声明写得对不对（tests/test_ownership.py 用）。"""
-    if spec in KINDS:
+    """一条归属声明写得对不对（tests/test_ownership.py 用）。config：可配置的检查（Q 加数字），每一项的归属写在 aipm.yaml 里（quality.py 核对）。"""
+    if spec in KINDS or spec == "config":
         return True
     kind, _, name = spec.partition(":")
     if kind == "role":
@@ -165,7 +176,7 @@ def route(change: Change, stage: str, results) -> Routed:
         if r.status != "fail":
             continue
         out.titles[r.id] = r.title
-        spec = gates.OWNERS.get(r.id, "human")
+        spec = gates.owner_spec(r.id) or "human"
         if r.owned:
             parts = r.owned
         elif spec.startswith("split:"):
@@ -193,8 +204,9 @@ def rework_limit(project: Project, change: Change, role: str) -> int:
 
 WHAT = {"merge": "提交仍不合规", "tests": "测试仍不通过", "evidence": "登记的测试仍然核对不上",
         "reproduce": "复现测试仍然没有在出问题的提交上复现故障", "flaky": "它写的测试仍然时过时不过",
-        "gates": "它该修的闸门仍然没有通过"}
-KIND_GATE = {"merge": handoff.MERGE, "tests": "V2", "evidence": "V7", "reproduce": "V9", "flaky": "V2"}
+        "gates": "它该修的闸门仍然没有通过", "review": "代码审查仍然不通过", "quality": "可配置的检查仍然不通过"}
+KIND_GATE = {"merge": handoff.MERGE, "tests": "V2", "evidence": "V7", "reproduce": "V9", "flaky": "V2", "review": "V10"}
+REVIEW_GATES = {"A4": "plan", "D4": "spec", "V10": "code"}
 
 
 def _exhausted(change: Change, role: str, kind: str, reasons: list[str], limit: int, gate: str | None) -> str:
@@ -267,6 +279,15 @@ def hand_over(change: Change, what: str, failed: dict[str, list[str]], titles: d
     """没有角色能修的失败：暂停变更，暂停原因里写明是哪一项、原话是什么，提醒里写明人能运行的命令。"""
     listed = "；".join(f"{k} {titles.get(k, '')}（{'；'.join(' '.join(m.split()) for m in v)[:300]}）" for k, v in failed.items())
     why = f"{what}：{listed}"[:900]
+    kinds = [REVIEW_GATES[g] for g in failed if g in REVIEW_GATES]
+    commands = None
+    if kinds:  # 独立审查谈不拢、或记录核对不过：人看记录、签名裁决，解除暂停后轮数从头计
+        commands = [*(f"aipm review show --kind {k} --change {change.id}" for k in kinds),
+                    *(f"aipm review resolve <R-n> --kind {k} --change {change.id} --reason \"<裁决>\"（要签名）" for k in kinds),
+                    *(f"aipm review request --kind {k} --change {change.id}，逐条 aipm review verdict <条目> pass|fail "
+                      f"--kind {k} --change {change.id} --evidence \"<依据>\"，再 aipm review done --kind {k} --change {change.id}"
+                      "（人推翻审查的结论，都要签名）" for k in kinds),
+                    *handoff.default_commands(change.id)]
     signal = handoff.pause(change.project, change.id, why, f"看 aipm check --change {change.id} 的完整结果",
-                           gate="、".join(failed) or "（未写明）", quote=[m for v in failed.values() for m in v])
+                           gate="、".join(failed) or "（未写明）", quote=[m for v in failed.values() for m in v], commands=commands)
     return {"ok": False, "handed_off": True, "paused": True, "note": (f"{note}\n" if note else "") + f"已暂停，交给人处理（信号 {signal}）：{why}"}

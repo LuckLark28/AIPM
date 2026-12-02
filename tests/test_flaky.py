@@ -80,7 +80,8 @@ def test_an_old_flaky_test_is_recorded_and_let_through(started, monkeypatch):
     work_done(started, monkeypatch)
     result = merge_round(started)
     assert result["ok"] is True, result["note"]
-    assert runs_so_far(plan) == 2
+    # 第一次合并的闸门运行：失败一次、重跑通过（偶发，放过）；独立的代码审查之后再过一次闸门（新的进程，不复用）：通过
+    assert runs_so_far(plan) == 3
     s = started.status()
     assert s["stage"] == "deploy" and "rework" not in s  # 不退回 dev，变更照常继续
     [f] = s["flaky"]
@@ -184,7 +185,8 @@ def test_a_test_that_flickers_on_the_old_code_is_not_evidence(checked, monkeypat
 
 
 def test_a_test_that_fails_every_time_on_the_old_code_is_evidence(checked, monkeypatch):
-    finish(checked, monkeypatch, "test_ts01_redirect seq=PFFF\n")
+    # 两次合并的闸门运行（独立的代码审查之前一次、之后一次，审查报告 C1）：每次都是当前代码上通过、改动之前三次都失败
+    finish(checked, monkeypatch, "test_ts01_redirect seq=PFFFPFFF\n")
     assert merge_round(checked)["ok"] is True and checked.status()["stage"] == "deploy"
 
 

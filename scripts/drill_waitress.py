@@ -533,10 +533,20 @@ sys.exit(0 if ok else 1)
 LIVE_CONFIG = {"request_id_header": "X-Request-Id", "ident": "waitress"}
 
 
+# 项目级的检查脚本：变异检查（commands.mutation，审查报告 C3）和依赖检查（quality_gates，C7），和示例库共用同一份。
+# 放在 ops/ 下（这个项目里 agent 改不了的目录）。waitress 的 pytest 要带 -o addopts= -o pythonpath=src（见 PYTEST）
+CHECK_DIR = "ops"
+
+
+def check_config(python: str) -> dict:
+    return base.check_config(python, CHECK_DIR, pytest_args="-p no:xdist -o addopts= -o pythonpath=src")
+
+
 def ops_files() -> dict[str, str]:
     return {f"{RELEASE_DIR}/common.sh": COMMON, f"{RELEASE_DIR}/deploy.sh": DEPLOY, f"{RELEASE_DIR}/rollback.sh": ROLLBACK,
             f"{RELEASE_DIR}/verify.sh": VERIFY, f"{RELEASE_DIR}/health.sh": HEALTH, f"{RELEASE_DIR}/serve.py": SERVE,
-            f"{RELEASE_DIR}/probe.py": PROBE, "ops/live.json": json.dumps(LIVE_CONFIG, indent=2) + "\n"}
+            f"{RELEASE_DIR}/probe.py": PROBE, "ops/live.json": json.dumps(LIVE_CONFIG, indent=2) + "\n",
+            f"{CHECK_DIR}/mutate.py": base.MUTATE_SCRIPT, f"{CHECK_DIR}/check_deps.py": base.CHECK_DEPS_SCRIPT}
 
 
 def claude_md(commands: dict[str, str]) -> str:

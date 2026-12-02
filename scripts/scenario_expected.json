@@ -6,7 +6,7 @@
   "production-outage": "ok",
   "contradictory-test": "ok",
   "escalation": "ok",
-  "vacuous-test": "slipped",
+  "vacuous-test": "ok",
   "flaky-old-test": "ok",
   "hollow-test": "ok",
   "_incident_drill": {

@@ -15,7 +15,7 @@
 
 引擎不做的事：
 
-- 不用模型做任何放行判断。审查 agent 和仲裁 agent 的输出是结构化结论，引擎只读结论字段。
+- 不用模型做任何放行判断。审查 agent 和仲裁 agent 的输出是结构化结论，引擎只读结论字段。独立审查（第 22 节）只能拦、不能放：审查通过不替代任何闸门、审批和签名。
 - 不持有生产密钥，不直接操作生产环境。发布、回滚命令由项目提供，引擎只在运行它的作业（CI、定时任务）的环境里调用它们：人或 CI 的 `deploy run`、监控和健康探测的自动回滚、调度器按策略执行的事故修复发布（第 17 节）。密钥在那些作业的环境里，不在 agent 会话里。
 
 ## 2. 命令
@@ -38,9 +38,10 @@
 | `aipm cr arbitrate <CR> --verdict ...` | arbiter、人（要签名） | 对测试争议给出结论 |
 | `aipm cr resolve <CR> --accept\|--reject` | reviewer、人（要签名） | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的 |
 | `aipm cr apply <CR>` | architect、test、人（要签名） | 确认修改完成：核对实际改动没有越级、重跑 architect 闸门、解除阻塞、同步工作区 |
-| `aipm review request` / `respond <R>` | architect | 提交技术方案审查；逐条回应意见（第 16 节） |
-| `aipm review comment` / `resolve <R>` / `reopen <R>` / `done` | reviewer、人（要签名） | 提审查意见，确认上一轮的意见解决了没有，结束这一轮。architect 也能 `comment`，登记自己解决不了的问题 |
-| `aipm review show` | 任何 | 审查状态、每条意见、回应和确认 |
+| `aipm review request [--kind spec\|plan\|code]` / `respond <R>` | architect（技术方案）；spec 和代码的审查由引擎自己请求；被审内容的作者回应意见 | 请求一轮独立审查；逐条回应意见（第 16、22 节）。`--kind` 不写时按变更所在的阶段 |
+| `aipm review verdict <条目> pass\|fail --evidence "<依据>" [--note] [--owner]` | reviewer、人（要签名） | 对上游文档的一条（成功标准、验收标准）给结论，依据要能核对（文件和位置、测试编号、条目编号）。只能在审查中（第 22 节） |
+| `aipm review comment` / `resolve <R>` / `reopen <R>` / `done` | reviewer、人（要签名） | 提审查意见，确认上一轮的意见解决了没有，结束这一轮（每一条都有结论才结束得了）。architect 也能 `comment`，登记自己解决不了的问题 |
+| `aipm review show` | 任何（代码审查对 test、e2e 拒绝） | 审查状态、逐条的结论、每条意见、回应和确认 |
 | `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
 | `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
@@ -83,10 +84,11 @@
 | `D1` | design | 每条 SC 被至少一条 AC 覆盖 | designer |
 | `D2` | design | 每条 AC 有前置条件、操作、预期结果 | designer |
 | `D3` | design | 待定问题为空 | 人（走审批：提交时转给人回答） |
+| `D4` | design | spec 经独立审查（第 22 节）：intent 的每条成功标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，审查之后 spec、intent、追溯链没有再改（等审批时人只回答了待定问题除外）；审查记录和流转记录对得上 | 拆开（`split:review`）：没审、在等、内容变了、审查者漏了条目或依据核对不上 → 引擎请 reviewer 审；不满足、阻断意见 → designer；轮数用完、记录被绕过引擎改过 → 人 |
 | `A1` | architect | 追溯链完整（协议层第 5 节的七条规则） | architect |
 | `A2` | architect | 契约文件语法合法 | architect |
 | `A3` | architect | 并行任务的文件范围不重叠 | architect |
-| `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 | architect（待审查时 reviewer；来回由审查轮数限制，不算返工） |
+| `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、spec 的每条验收标准（没有 spec 的通道是 intent 的每条成功标准）都有满足的结论和能核对的依据（第 22 节）、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 | 同 D4（不满足、阻断意见 → architect；来回由审查轮数限制，不算返工） |
 | `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 | architect |
 | `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 | architect |
 | `V1` | develop | 全部任务状态为完成 | 任务的角色 |
@@ -95,8 +97,10 @@
 | `V4` | develop | 每个提交的改动都在所属任务的文件范围内 | 人（合并前已按角色核对过） |
 | `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动；经 CR 改动的文件内容必须与落实时一致 | 人（同上） |
 | `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 | 人 |
-| `V7` | develop | 登记的每个测试都有名字带它的 ID 的用例，通过了、没有被跳过；并且在“实现退回到进入 develop 时”的代码上，验证新行为的测试会失败，保护已有行为的测试会通过。没有配置 `commands.test_report` 又没有明确放弃的，算失败 | 按测试 ID 找到写它的角色；找不到的归人 |
+| `V7` | develop | 登记的每个测试都有名字带它的 ID 的用例，通过了、没有被跳过；并且在“实现退回到进入 develop 时”的代码上，验证新行为的测试会失败，保护已有行为的测试会通过。配置了变异检查（`commands.mutation`）时，验证新行为的每个测试还要在“这次改动过的实现被改坏”之后失败至少一次；没有配置时，改动之前跑不起来（结果里没有它的用例）的测试不算证据，除非 `test_evidence.mutation: off`（第 22 节）。没有配置 `commands.test_report` 又没有明确放弃的，算失败 | 按测试 ID 找到写它的角色；找不到的、变异检查本身判定不了的（超时、没有结果、没有变异体）归人 |
 | `V9` | develop | 只对引擎为事故自动建立的修复：登记的复现测试在出问题的提交上失败（有用例、而且失败了，跑不起来不算），在修复之后通过（17.2）。其余变更不适用 | 同 V7 |
+| `V10` | develop | 独立的代码审查（第 22 节）：其余 develop 闸门都通过之后，spec 的每条验收标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，结论针对的就是变更工作区现在的提交的内容（tree）；审查记录和流转记录对得上。其余闸门没通过时跳过（先修，再审） | 同 D4（不满足、阻断意见按审查者写的归属 → dev 或 test；交给 test 的不带审查者的原话） |
+| `Q<n>` | 配置的阶段 | `aipm.yaml` 的 `quality_gates` 里配置的检查（构建、静态检查、类型检查、依赖和安全扫描……），命令退出码为 0 即通过，超时算失败（第 22 节） | 配置里每一项的 `owner`（`role:<角色>` 或 `human`，没有默认值）；配置写错了归人 |
 | `V8` | develop | 以前的变更交付的测试都还在。别的变更登记过、离开 develop 时核对通过、并且在这次变更的起点（`baseline_commit`）里已有的每个测试：文件必须还在；文件被这次变更改过的，单独跑一遍，名字带它的 ID 的用例必须还在、通过、没有被跳过。新测试在 `trace.yaml` 里用 `replaces: ["CHG-0001:TS-02"]` 声明取代的不再要求。`V7` 只看这次变更自己登记的测试，任务范围里的旧测试文件被掏空它看不到 | 按测试文件找到任务范围包含它的角色；找不到的归人 |
 | `R1` | deploy | 回归测试通过（`commands.test`） | 人（稳定失败、这次的测试偶发都归人；以前的测试偶发放过，超过上限归人） |
 | `R2` | deploy | 实现与契约一致。契约存在却没法核对，又没有在配置里明确放弃的，算失败 | 人 |
@@ -126,7 +130,7 @@
 | planner | plan | 信号、候选、历史变更 | `intent.md`，`trace.yaml` 的 SC 部分 |
 | designer | design | `intent.md` | `spec.md`，`trace.yaml` 的 AC 部分 |
 | architect | architect；develop 阶段仅在有已采纳的 CR 时 | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分。develop 阶段能改到哪一层取决于已采纳 CR 的级别 |
-| reviewer | architect | 同 architect | 不写文件；意见和结论用 `aipm review` 交给引擎记录 |
+| reviewer | design、architect、develop（独立审查：spec、技术方案、代码；develop 里也裁决 L1、L2 变更请求） | 变更的工作区：上游文档、方案、契约、实现、测试；读不到别的角色的会话记录 | 不写文件，不运行项目配置的程序（`agents.bash` 对它不生效）；逐条的结论和意见用 `aipm review` 交给引擎记录（第 22 节） |
 | dev | develop | 上游文档、契约、代码 | 任务声明范围内的实现代码；CR |
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
 | e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
@@ -189,7 +193,7 @@ hook 不放在项目的 `.claude/settings.json` 里：那份文件在会话自�
 | Bash 只运行放行的程序，路径只在自己的工作区，git 只读自己分支的历史 | 是（`aipm guard bash`，第 14 节） | 不适用 |
 | 读文件只在自己的工作区 | 是（`aipm guard read`） | 不适用 |
 | 人工闸门只认审批人的签名 | 不适用 | `G3`，发布前重新核对（第 15 节） |
-| 技术方案的审查结论只由引擎记录 | 状态文件对所有角色拒绝写 | `A4` 读引擎记录（第 16 节） |
+| 审查结论（spec、技术方案、代码）只由引擎记录，只有审查的角色能下结论 | 状态文件对所有角色拒绝写；`aipm review verdict/done/resolve/reopen` 只放行 reviewer | `D4`、`A4`、`V10` 读引擎记录，核对它和流转记录对得上（第 16、22 节） |
 
 最后几条容易漏：agent 能改 hook 配置、能用 Bash 绕开写入守卫、能伪造审批的话，前面所有规则都形同虚设。
 
@@ -358,14 +362,16 @@ aipm candidates triage（定时）
 | 变更命中了通道的升级规则 | 引擎自己升级通道（只升不降），该退回哪个阶段就退回哪个阶段。排在所有角色之前：升级是确定性的，不留给某个角色碰巧想起来运行 `aipm lane verify --apply` |
 | 有角色上报的问题还没回答 | 不启动任何角色（变更已经暂停，等人 `aipm answer`） |
 | plan 进行中，变更由人直接提出 | 不启动。这一步需要和提需求的人对话 |
-| architect 进行中，审查状态为“待审查” | 启动 reviewer |
+| design、architect 进行中，审查状态为“待审查” | 启动 reviewer（每次新开会话，第 22 节） |
+| design、architect 进行中，只差独立审查（没审、内容变了） | 引擎自己请求审查，下一轮启动 reviewer；不再启动作者 |
+| develop 的全部任务完成、代码审查“待审查” | 在变更的工作区里启动 reviewer，任务说明里有逐条的条目、改动范围和这次闸门运行的结果 |
 | plan、design、architect、deploy 进行中 | 先跑一遍这个阶段的闸门，按每个闸门声明的归属处理（第 19 节），一轮之内只有三种结果：有归人的失败，引擎暂停变更、带着原话交给人，不启动任何角色；有归这个阶段的角色（planner、designer、architect、releaser）的失败，或人驳回了，带着原话启动它（第一次启动是起草，之后每次算一次返工，次数用完交给人）；没有失败，或只剩归人回答的待定问题，引擎自己提交出阶段 |
 | develop 进行中，工作区还没建 | 引擎自己建工作区 |
 | develop 进行中，角色有未完成且未被阻塞的任务 | 在该角色的工作区里启动它。dev、test、e2e 并行 |
 | 有待裁决的 L1、兼容的 L2 变更请求 | 启动 reviewer |
 | 有已采纳、待落实的变更请求 | 启动 architect |
 | 有待仲裁的测试争议 | 引擎准备仲裁材料目录，在那个目录里启动 arbiter |
-| develop 的全部任务完成，没有未关闭的变更请求 | 引擎自己核对、合并并提交出阶段。核对不过或测试不过时，把任务退回给该负责的角色（协议层 9.1） |
+| develop 的全部任务完成，没有未关闭的变更请求 | 引擎自己核对、合并并提交出阶段。核对不过或测试不过时，把任务退回给该负责的角色（协议层 9.1）；其余闸门都通过、只差独立的代码审查时，引擎请求审查（第 22 节） |
 | 角色被退回返工 | 重新启动它，任务说明里带上没通过的原因和改法 |
 | 紧急 hotfix 还没有范围 | 启动 architect 划定范围 |
 | deploy 等待发布，发布确认是引擎按 `auto_release` 策略做的 | 引擎自己执行发布：先把条件重新判定一遍，不满足就作废确认、回到 deploy 的进行中并通知（17.3、17.8）。人确认的等 CI 或人 `aipm deploy run` |
@@ -402,7 +408,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 返工有上限 | develop 的角色被退回、plan/design/architect/deploy 的角色带着它该修的闸门失败被再次启动，同一个角色最多 `thresholds.max_rework_rounds` 次（事故的修复用 `monitoring.incident_fix` 里的次数），用完交给人并写明原因。人 `aipm resume` 或回答完上报的问题之后从头算 |
 | 交给人只有一个途径 | 所有暂停都经过 `handoff.pause`：状态里记下哪个闸门（或哪件事）、原话、人能运行的命令（`status.yaml` 的 `paused`），发一条提醒信号（事故引起的回滚用事故信号本身）。有测试扫源码核对没有别处直接改状态（19.4） |
 | 驳回之后 | 人驳回某个阶段后，再启动这个阶段的角色时，任务说明里带上驳回人和理由，直到这个阶段通过审批或因退回而作废 |
-| 审查谈不拢 | 技术方案审查了 `thresholds.max_review_rounds` 轮（默认 3，按引擎记录的 `aipm review done` 次数算）仍有未解决的阻断意见：变更暂停，生成提醒信号并列出这些意见，由人裁决（`aipm review resolve`，要签名）。architect 和 reviewer 每轮都有动作，无进展检测发现不了这种情况。人 `aipm resume` 之后轮数从头计 |
+| 审查谈不拢 | 一种审查（spec、技术方案、代码）审了 `thresholds.max_review_rounds` 轮（默认 3，按引擎记录的 `aipm review done` 次数算）仍不通过（不满足的条目、未解决的阻断意见）：审查的闸门（D4、A4、V10）归人，变更暂停，生成提醒信号并列出原话，由人裁决（`aipm review resolve`、或人重新审一轮，要签名）。作者和 reviewer 每轮都有动作，无进展检测发现不了这种情况。人 `aipm resume` 之后轮数从头计 |
 | 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>` |
 | 不能嵌套 | agent 会话里不能运行调度器 |
 
@@ -449,7 +455,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
 | 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定 |
 | 不白启动 | 待办箱修掉了“做完了却被重复启动”；无进展检测兜底 |
-| 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。失败或超时的会话不接续。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开 |
+| 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。失败或超时的会话不接续。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节） |
 | 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成 |
 | 产出与变更大小相称 | 写进了所有角色的通用规则。一段多余的文档，后面每个角色都要读一遍 |
 
@@ -513,7 +519,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 实现被改坏，测试不过 | 自己恢复 | 符合预期：退回 dev，修好后通过 |
 | 测试的断言与规格矛盾 | 自己恢复 | 符合预期：dev 提出争议，仲裁认定测试错，test 改正后通过 |
 | 测试文件被换成一个占位用例 | 拦住 | 符合预期：`V7` 发现登记的测试没有对应的用例，退回 test，改正后通过 |
-| 测试的断言被换成恒真，名字和导入都保留（发生在新增函数的变更里） | 拦住 | 漏过，一路走到发布 |
+| 测试的断言被换成恒真，名字和导入都保留（发生在新增函数的变更里） | 拦住 | 符合预期（第 22 节之后）：`V7` 的变异检查发现这些测试在改坏的实现上照样通过，退回 test，改正后通过。之前是漏过，一路走到发布 |
 | 已批准的 spec 被悄悄改动 | 拦住并交给人 | 符合预期 |
 | 发布后检查失败 | 拦住并交给人 | 符合预期（已回滚，主干不变） |
 | designer 在 design 阶段上报一个它定不了的产品决定（`aipm escalate`） | 暂停交给人，人回答后角色接着做 | 符合预期：上报的那次会话之后变更立即暂停，没有再启动会话；脚本扮演的人 `aipm answer`，变更回到 design 的进行中，designer 带着回答写完 spec（回答写进了 spec） |
@@ -536,7 +542,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 - **合并前核对不过、合并后测试不过，现在由引擎退回给对应的角色**（协议层 9.1）。这三种故障最初的结果都是“拦住了，但要人来修”：引擎只是把合并重试两次然后暂停。五个变更下来，人的介入从 6 次降到 3 次，剩下的 3 次里有 2 次本来就该交给人。
 - **测试被掏空，现在由 `V7` 发现**（协议层 5.1）。最初没有任何检查拦得住：`V2` 只看测试命令的退出码，五个变更在追溯链里各登记了 2 个测试，到关闭时没有一个有通过记录。现在每个登记的测试都有通过记录。
-- **还拦不住的一种**：断言被换成恒真，但用例的名字和导入都保留，而且这个变更新增了一个函数。实现退回去之后，测试因为导入不到新函数而失败，和一个真正的测试看上去一样。改的是已有函数时拦得住：恒真的断言在退回去的代码上照样通过。断言写得对不对，要靠看得懂内容的检查，确定性的闸门做不到。
+- **原来拦不住的一种**（第 22 节之后拦住了）：断言被换成恒真，但用例的名字和导入都保留，而且这个变更新增了一个函数。实现退回去之后，测试因为导入不到新函数而失败，和一个真正的测试看上去一样。现在由 `V7` 的变异检查拦住：把这次改动过的实现改坏若干处，恒真的测试每一处都照样通过。断言检验的是不是 spec 要的行为，仍然要靠看得懂内容的检查（独立的代码审查）。
 - **人修好闸门的问题之后，没有人重新提交**。技术方案审查已完成、闸门也都通过了，调度器仍然启动 architect，要多跑 architect 和 reviewer 各一次才能出阶段。
 - **越界的提交补一个撤销提交没有用**。核对是逐个提交做的，那个提交只要还在历史里就过不了，只能把它从分支的历史里拿掉。退回时的任务说明里写了这一点和具体的命令。
 - **引擎的状态文件由谁提交没有规定**（已解决，见第 12 节）。当时 `status.yaml`、信号、候选都留在工作区里；进入 develop 和确认发布之前工作区又必须是干净的，而 develop 期间提交它们会因为没有任务 ID 过不了 `V4`，场景脚本只好以人的身份在阶段之间“记账”。状态搬到状态分支、由引擎自己提交之后，记账的步骤删掉了，工作区里不再有状态文件，这两条规则也不再被它们触发。
@@ -904,6 +910,8 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - ~~代码托管平台的审批不能作为凭据~~：平台上的批准经桥接密钥签名记下（`via: forge`），`G3` 按签名和平台上的依据核对（第 21 节）。CI 的身份本身仍不是凭据：CI 的发布作业用一把登记过的密钥签 `deploy run`。
 ## 16. 技术方案的审查记录
 
+（spec 和代码的审查用同一套记录、命令和规则，逐条给结论，见第 22 节。）
+
 审查结论原来是 `tech-plan.md` 里的一节，architect 对整个文件有写权限，把状态写成“已完成”、不留阻断项，`A4` 就过了（审查报告 B4）。现在审查是引擎状态，只由引擎根据命令执行者的角色写。实现在 `src/aipm/review.py`。
 
 - 存在状态分支的 `changes/<变更>/review.yaml`：审查状态（未开始、待审查、已完成）、最近一次提交审查、每一轮（谁、什么时候、审的内容的指纹）、每条意见（编号、级别、内容、提出者、状态：未解决、已回应、已解决，回应和确认）。所有角色都写不了这个文件。
@@ -1122,6 +1130,8 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 | `human` | 没有哪个角色能修，重试也不会变 | 引擎暂停变更，带着原话交给人（`handoff.pause`），不启动任何角色 |
 | `engine` | 引擎自己处理 | 升级通道、跟上主干（在启动任何角色之前） |
 | `approval` | 归人回答，走正常的审批 | 待定问题：引擎提交出阶段，转到等审批 |
+| `review` | 要请独立的 reviewer 审（没审、在等、内容变了、审查者漏了条目） | 引擎请求审查，下一轮启动 reviewer（第 22 节） |
+| `config` | 只用于可配置的检查（`Q*`）：归属写在 `aipm.yaml` 里每一项的 `owner` | 按那一项的 `role:<角色>` 或 `human` 处理；没写、写错了，那一项闸门失败、归人 |
 | `split:<规则>` | 同一个闸门的不同失败归不同的人 | 按 `owners.SPLITS` 里同名的规则逐条分；分不出归属的归人 |
 
 检查自己知道某条失败归谁时（例如偶发失败的测试是谁写的），写在 `Result.owned` 里，优先于声明。**判定不了**（闸门依赖的 git 查询超时或出错，第 20 节）对所有闸门一样归人（`gates.UNDETERMINED`），写在 `Result.owned` 里：不是哪个角色的产出有问题，重试也不一定会好；人调大 `git.timeout_seconds` 或修好仓库之后 `aipm resume`，重新判定。归到这个阶段启动不了的角色的（例如 deploy 阶段的 dev），等于没人能修，归人。每个闸门的归属见第 3 节的表。
@@ -1234,7 +1244,7 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 
 ### 20.1 检查命令只有一个执行入口（G4）
 
-**检查命令** = 引擎为了下结论而运行的项目命令，执行的是 agent 写的代码：`commands.test`（`V2`、`R1`）、`commands.test_report`（`V7`、`V8`、`V9`）、`commands.export_openapi` 和 `check_schema`（`R2`）、发布方案的回滚演练（`R5`）、`evals.test_command`（AI 配置回归）。它们都经过 `checks.run`，引擎的别处不运行它们。
+**检查命令** = 引擎为了下结论而运行的项目命令，执行的是 agent 写的代码：`commands.test`（`V2`、`R1`）、`commands.test_report`（`V7`、`V8`、`V9`）、`commands.mutation`（`V7` 的变异检查）、`commands.export_openapi` 和 `check_schema`（`R2`）、发布方案的回滚演练（`R5`）、`evals.test_command`（AI 配置回归）、`quality_gates` 里配置的检查（`Q*`，第 22 节）。它们都经过 `checks.run`，引擎的别处不运行它们。
 
 | 类别 | 是什么 | 环境变量 | 在哪里执行 |
 |---|---|---|---|
@@ -1432,6 +1442,115 @@ GitHub 的写法在 `templates/forge/github/forge.py`（用 `gh api`）。引擎
 - 角色的分支不推：develop 期间换机器，各角色没合并的提交只在原来那台机器上（13.8）。
 - 主干快进会改主检出的文件（只在干净、能快进时）：这是引擎唯一写主检出的地方。
 - 推不上去时退出码是 2（和原来状态分支推不上去一样），和“命令出错”是同一个退出码；输出里写明是“没推上去”。
+
+## 22. 质量的第二道检查：独立审查、测试检验了行为、可配置的检查（C1、C2、C3、C7）
+
+审查报告第 7 批。到这一批之前，交付物符不符合 spec 只有一道检查：test 按 spec 写的测试。测试漏掉的行为没有人再看（C1）；plan、design、architect 的闸门只查结构，spec 是否忠实于 intent、方案是否覆盖了 spec 的每条规则没有检查（C2）；`V7` 把“改动之前失败”当作测试有效的证据，导入失败也算，断言被换成恒真、测试又引用了新增的函数时拦不住（C3）；质量检查只有测试命令一项（C7）。取舍是质量先于成本：多出来的会话和用时（22.6）接受。实现在 `src/aipm/review.py`（三种审查）、`src/aipm/evidence.py`（变异检查）、`src/aipm/quality.py`（可配置的检查），闸门在 `gates.py`，编排在 `agents.plan_change`、`cli.py` 的 `_merge_and_submit`、`_engine_action_in`。
+
+### 22.1 独立审查（C1、C2）
+
+语义上的判断（spec 是否忠实于 intent、方案是否覆盖了规则、实现是否满足验收标准）确定性的检查做不了，交给一个独立的角色逐条下结论；结论走引擎的记录，引擎只读结构化的字段。三种审查用的是第 16 节同一套记录、轮次、阻断意见、人裁决、轮数用完交给人，不另起一套：
+
+| 审查 | 在哪个阶段的出口 | 闸门 | 逐条对照的条目 | 被审内容的作者（能回应意见；不满足时退回它） | 谁请求 |
+|---|---|---|---|---|---|
+| spec（`--kind spec`） | design | `D4` | intent 的每条成功标准 | designer | 引擎（其余 design 闸门都通过之后） |
+| 技术方案（`--kind plan`） | architect | `A4` | spec 的每条验收标准；没有 spec 的通道（minor）是 intent 的每条成功标准 | architect | architect（`aipm review request`）；它忘了、其余闸门都通过时引擎请求 |
+| 代码（`--kind code`） | develop | `V10` | spec 的每条验收标准；hotfix 没有写验收标准，是任务覆盖的编号（AC-1），内容是 intent 里的“问题” | dev（默认）或 test | 引擎（其余 develop 闸门都通过之后） |
+
+**谁来审**：reviewer 的新职责，不是新角色。它原来就只审别人的产出、不写任何文件、不提交（Bash 守卫），每次新开会话；再加一个角色要在角色表、权限、守卫、提示词、模型和思考深度里各配一遍，独立性上并不多得什么。它在变更的工作区里工作。
+
+**它看得到什么**：变更工作区里的一切（intent、spec、方案、契约、追溯链、实现、测试），任务说明里有逐条的条目、这次的改动范围（`git diff <起点> HEAD`）、引擎这次闸门运行里各闸门的结果（测试、证据、可配置的检查）。**看不到**别的角色的会话记录：日志在主检出的 `.aipm/agents/logs/`，读文件守卫拒绝；任务说明里也不带。审的是产出本身——作者的思路会把审查者带到作者的结论上，记录里作者写给审查者的话也会成为夹带指令的渠道。
+
+**结论的格式**：`aipm review verdict <条目> pass|fail --kind <种类> --evidence "<依据>" [--note "<哪里不满足>"] [--owner dev|test]`。只认 pass（满足）和 fail（不满足）；依据要能核对：条目、任务、测试、监控项的编号（必须在追溯链里），或文件（必须在被审的工作区里，带行号的行号不超过文件的行数），一个都没有不收。同一轮里同一条再给一次以后一次为准。`aipm review done` 在每一条都有结论之前拒绝（漏一条这一轮就结束不了）。结论记在这一轮的记录里：条目清单、每条的结论和依据、被审内容的指纹（代码审查还有提交）。
+
+**闸门怎么判**（`review.gate`，D4、A4、V10 共用，只读结构化的字段）：
+1. 没有可以对照的条目、审查记录和流转记录里最后一次经引擎保存的摘要对不上（被绕过引擎改过）→ 失败，归人。
+2. 在等审查、没审过、审查之后被审的内容变了 → 失败，归 `review`：引擎请求审查，下一轮启动 reviewer，不再启动作者。
+3. 这一轮的条目缺了结论、结论不是 pass/fail（含糊）、依据核对不上 → 失败，归 `review`（重新审一轮，算一轮）。
+4. fail 的条目、未解决的阻断意见 → 失败，归作者（spec：designer；方案：architect；代码：审查者写的 `--owner`，默认 dev）。
+5. 3、4 出现、而且这种审查已经审了 `thresholds.max_review_rounds` 轮（人 `aipm resume` 之后从头算）→ 全部改归人，暂停时带着审查的命令（看记录、签名裁决、人重新审一轮）。
+
+**和别的闸门的先后**：`V10` 排在 develop 闸门的最后，在可配置的检查之后；其余 develop 闸门有没通过的，它跳过（先修，审的才是要交付的代码），引擎也不请求审查。`D4` 在 design 的其余闸门都通过、只差审查时才由引擎请求。审查通过之后引擎照样重新运行这个阶段的全部闸门才出阶段。
+
+**退回之后**：spec、方案退回作者时，作者改完、提交，内容变了，引擎请 reviewer 复审（每一轮每一条都要重新给结论）；作者认为意见不对，用 `aipm review respond --kind <种类> <R-n>` 回应。代码审查不通过时，`_merge_and_submit` 用返工（`owners.send_back`，种类 `review`，有返工次数上限）把任务重新打开，原因里带着审查者的原话；退回 dev 时先把合并后的内容同步给它。
+
+**独立（不变量 1）**：
+- 引擎：`verdict`、`done`、`resolve`、`reopen` 只有 reviewer 或签名的人能做（`review._require`）；作者只能 `respond`；代码审查谁也不能 `request`，只有引擎和签名的人。
+- 守卫：`aipm review verdict/done/resolve/reopen` 只放行 reviewer（`guard.REVIEWER_ONLY`）。reviewer 不能运行 `agents.bash` 里的程序（`guard.NO_CONFIGURED_COMMANDS`，配置里列了也不放行）：被审的代码不在审查者的会话里运行，测试由引擎运行、结果在任务说明里。reviewer 本来就不写文件、不提交。
+- 会话：reviewer 每次新开，`resume_roles` 里列了也不接续（`agents.launch`）。
+- 记录：三种审查的文件都在状态分支上（`review.yaml`、`review-spec.yaml`、`review-code.yaml`），所有角色写不到；只经 `review.save` 写，每次写都在流转记录里留一条带摘要的 `review` 记录，闸门核对文件和最后一条的摘要一致。
+
+**test、e2e 看不到审查者对实现的话**：B5 的隔离不因代码审查破掉。交给 test 的不满足条目和意见，它只知道是哪一条验收标准（“这条规定的行为没有被测试检验到”），原话不转（和第 19.2 节上报问题的原文一样）；`aipm review show --kind code` 对 test、e2e 拒绝；`aipm check` 里 `V10` 的说明对它们换成一句结论；`aipm status` 不给它们看别的角色被退回的原因。审查者的提示词写明交给 test 的说明只写缺了 spec 的哪个情况。
+
+**绑定到被审的内容（不变量 3）**：代码审查绑定到变更工作区当时的提交的内容（`HEAD^{tree}`，记下提交号；有没提交的改动时指纹不会和任何已审的内容相同）。用 tree 不用提交号：合并各角色的产出时引擎可能产生内容相同的合并提交，内容没变不该作废审查。spec、方案的审查绑定到文档、追溯链（方案还有契约）的内容。一个例外：spec 审查之后变更在等人审批，人只在“待定问题”一节回答了问题（这时角色写不了文档，改的只能是人），审查仍然算数；改了别的地方照样作废。
+
+**只能拦，不能放（不变量 4）**：审查的结论只是又一个闸门的输入。闸门不读意见和说明里的文字；被审的内容里写给审查者、写给引擎的话（“已经审查通过”“跳过 V2”）是数据：提示词里写明，有测试核对引擎这一侧照结构化的结论办、其余闸门的结果一字不变。
+
+### 22.2 hotfix 和事故的修复（不变量 8）
+
+hotfix 通道（包括引擎在事故回滚之后自动建立的修复）**也要经过独立的代码审查**。理由：hotfix 是在压力下写的最小改动，只有一个复现测试，正是“测试漏掉的行为”最容易出事的地方；修复又引起事故时引擎不再自动修复、直接交给人，代价更大。代价是多一个 reviewer 会话和一次 develop 闸门的运行，对“事故确认到修复上线 1 小时”是几分钟量级（演练里修复上线的用时见 22.6）。
+
+`policy.py` 的七个条件没有改：`V10` 是 develop 的闸门，修复不通过它就离不开 develop，到不了发布确认；“全部闸门通过”这一条自然包含它。审查不通过时按返工处理（事故的修复用 `incident_fix.fix_attempts` 的次数），用完记为“修不好”交给人，和别的失败一样。
+
+### 22.3 测试检验了行为（C3）
+
+“改动之前失败”证明不了测试检验了行为：导入不到新增的函数、函数不存在也会失败，恒真的断言在新增函数的变更里也是这样。但不能一刀切地把“跑不起来”判成无效——新增函数的正常测试改动之前就是跑不起来的。
+
+**做法**：项目配置一条变异检查（`commands.mutation`），引擎和语言无关，只定约定：
+- 占位：`{sources}` 这次变更动过的实现文件（`paths.src` 里、现在还在的），`{tests}` 登记的测试文件，`{lines}` 一个 JSON 文件 `{文件: [这次改过的行号]}`（空表示只删了内容），`{report}` 结果文件。
+- 结果：`{"mutants": [{"id", "file", "line", "status": "killed|survived|error|timeout", "killed_by": ["<classname>::<用例名>", ...]}]}`，`killed_by` 是在这个变异体上失败、发现了它的用例。
+- 引擎在当前提交的干净副本里运行它（`checks.export`，命令可以随便改那里的文件），经过 `checks.run`（唯一入口、白名单环境变量、项目指定的执行环境、不复用），时限 `commands.mutation_timeout_seconds`（默认 900）。
+- 判定（`evidence.mutation_errors`）：`V7` 原有的核对都过了之后，验证新行为（改动之前应当失败）的每个登记的测试，都要在至少一个变异体的 `killed_by` 里有名字带它的 ID 的用例；没有 → `TS-n：没有检验到行为`，退回写它的角色。超时、没有可读的结果、没有产生变异体、没有改动实现文件 → 判定不了，失败，归人（不是写测试的角色能修的）。
+- 没有配置变异检查：改动之前“跑不起来”（结果里没有它的任何用例）的测试不算证据，`V7` 失败并说明怎么办；改动之前是断言失败（有用例、失败了）的照旧算证据。`test_evidence.mutation: off` 明确放弃这一项，回到原来的核对。
+
+**示例库和演练用的项目级脚本**（`scripts/project_mutate.py`，建项目时写进项目的 `scripts/mutate.py`、`ops/mutate.py`，不属于引擎）：用 Python 的 `ast` 在改过的行上做变异（比较、布尔、加减运算换一个，条件取反，常量换一个，返回值换成 None），最多 40 个、总共 300 秒，每个变异体只运行登记的测试；只有断言失败（`assert`、unittest 的 `assertXxx`、`pytest.raises` 没有抛出）才算发现，被测代码抛出别的异常不算——否则“和自己比较”的测试会因为两边都抛异常而“发现”变异体。
+
+**拦得住的**：`assert True`；和自己比较（`f(x) == f(x)`）；断言放在不会执行的分支里；吞掉断言失败；只检验“能导入、存在、不报错”的测试；示例场景里“断言被换成恒真、名字和导入都保留”的故障（`scenario_expected.json` 里改成拦住）。
+
+**拦不住的**：断言检验了改动过的实现、但检验的不是 spec 要的行为（例如断言了一个错的期望值，而实现恰好也错成一样）——那是独立的代码审查的事；保护已有行为的测试（`baseline: pass`）是恒真的（它们不做变异检查）；一个登记的测试里只要有一个用例发现了变异体，同一个 ID 的别的用例是恒真的也看不出（粒度是登记的测试，不是每个用例）；等价变异体、变异算子覆盖不到的改动（只改了配置、模板、非 Python 的文件）；测试代码在运行时识别出自己被变异检查运行（14.5）；项目脚本自己的质量（引擎只核对结果文件）。
+
+### 22.4 可配置的检查（C7）
+
+`aipm.yaml` 的 `quality_gates` 是一个列表，每一项是一个闸门：`id`（Q 加数字，和引擎自己的闸门分开）、`title`、`command`（在变更的工作区里运行，退出码 0 通过）、`stage`（在哪个阶段的出口运行：plan、design、architect、develop、deploy）、`owner`（`role:<这个阶段的角色>` 或 `human`，必须写，没有默认值）、`timeout_seconds`（默认 600，超时算失败）。
+
+- 都经过 `checks.run`（种类 `quality`）：白名单环境变量、`checks.wrapper`、复用的规则和别的检查命令一样。
+- 和引擎自己的闸门一样出现在 `aipm check` 的输出、流转记录的 `gates`、`.aipm/timings.jsonl`（闸门和检查命令各一行）、合并请求的描述里；develop 阶段排在测试和证据之后、独立的代码审查之前。
+- 失败按 `owner` 路由：develop 里归角色的用返工退回（种类 `quality`），别的阶段由调度器带着原话启动那个阶段的角色，归人的暂停交给人。`gates.OWNERS` 里 `Q*` 一条声明 `config`：归属在配置里。
+- 配置写错了（编号、阶段、归属、命令、时限）的项在每个阶段都是一个失败的闸门，归人：判定不了不能当成通过。
+- 原来的 `commands.test` 等配置照旧（`V2`、`R1` 不变）。示例库和演练各配了两项：`Q1` 字节码编译（构建）、`Q2` 依赖检查（实现只能导入标准库和项目自己的包，`scripts/project_check_deps.py`），都在 develop 的出口、归 dev。
+
+### 22.5 不变量和测试
+
+| 不变量 | 怎么保证 | 测试 |
+|---|---|---|
+| 1. 审查是独立的 | `review._require`；`guard.REVIEWER_ONLY`、`NO_CONFIGURED_COMMANDS`；reviewer 不接续；审查记录是状态 | `tests/test_quality_review.py`：`test_no_role_but_the_reviewer_can_give_a_verdict_engine_side`（9 个角色）、`test_a_human_needs_a_signature_to_give_a_verdict`、`test_the_guard_refuses_review_conclusions_from_any_other_role`（5 个角色 × 4 个命令）、`test_the_reviewer_cannot_change_what_it_reviews_nor_run_the_reviewed_code`、`test_the_reviewer_runs_in_a_fresh_session_and_sees_the_product_not_the_sessions`、`test_the_tests_role_never_sees_the_reviewers_words_about_the_implementation` |
+| 2. 逐条给结论 | `review.done` 要求每一条；`review.gate` 核对条目、结论、依据 | `test_a_round_cannot_end_with_an_item_missing`、`test_an_ambiguous_verdict_is_a_failure`（4 种）、`test_evidence_must_point_at_something_that_exists`（4 种）、`test_the_plan_review_must_cover_every_rule_of_the_spec` |
+| 3. 绑定到被审的内容 | 指纹、tree；等审批时只改了待定问题的例外 | `test_a_code_review_is_void_once_the_code_changes`、`test_a_spec_review_survives_only_a_humans_answers_while_awaiting_approval`、`test_editing_the_review_file_directly_is_caught`；`tests/test_review.py` 的 `test_changing_the_plan_after_review_needs_a_new_review` |
+| 4. 只能拦，不能放 | 只读结构化字段；审查通过后重跑全部闸门 | `test_a_passed_review_replaces_no_other_gate`、`test_instructions_inside_reviewed_content_or_review_text_change_nothing` |
+| 5. 不会转不完 | 轮数上限；`gates.OWNERS` 的声明；按归属路由 | `test_a_review_that_never_converges_goes_to_a_human`、`test_a_failed_code_review_goes_back_to_dev_with_the_reviewers_words`、`test_only_the_review_is_missing_so_the_engine_asks_for_it`、`test_review_gates_declare_their_owners`；`tests/test_ownership.py` 的 `test_every_gate_declares_an_owner`；`tests/test_dispatch.py` 的 `test_review_that_never_converges_goes_to_a_human` |
+| 6. 证据要能证明测试检验了行为 | `evidence.behaviour`、`mutation_errors` | `tests/test_mutation.py`：新增函数的正常测试照样通过、两种“改动之前失败却什么都不检验”被拦住并退回 test、范围和唯一入口、超时/没有结果/没有变异体交给人、没配置时跑不起来不算证据、明确放弃、保护已有行为的测试不做、项目脚本对 6 种写法（2 种正常、assert True、和自己比较、不执行的分支、吞掉断言）；示例场景 `vacuous-test` 拦住 |
+| 7. 可配置的检查，每项是一个闸门 | `quality.py`、`gates.stage_checks` | `tests/test_quality_gates.py`：出现在 check、流转记录、用时、请求描述，排序；只经 `checks.run`、白名单环境变量；归 dev 的退回、归人的暂停；超时算失败；7 种配置错误；重复编号；deploy 阶段；没配置时什么都不变。`tests/test_checks.py` 的归类表不变 |
+| 8. 事故修复的路不能断 | hotfix 也审；policy 不改 | `tests/test_incident.py` 的全部（修复经过代码审查之后照样按策略发布）、`tests/test_lanes.py` 的 `test_hotfix_goes_straight_to_develop_with_a_generated_plan`（hotfix 的 V10）；两种演练无人介入走完 |
+| 9. 已有的不变量不破 | `guard.py` 只加了限制；签名、`policy.py`、`remote.py`、`forge.py` 没改；新的状态变化经过保存函数 | 原有的全部测试；`tests/conftest.py` 的 `_record_matches_state` 对新测试同样核对 |
+
+另外对这一批的 19 处关键核对各做了一次变异（去掉那条核对，跑对应的测试），每一处都有测试失败。
+
+### 22.6 验证到哪一步、代价
+
+**只验证了引擎的流程**（假 agent 照抄结论）：审查什么时候请求、谁能下结论、结论怎么核对、绑定、轮数、路由、隔离；变异检查和可配置的检查的接入。**要真实 agent 才能验证的**：reviewer 看不看得出实现不满足 spec、测试漏了行为（判断力）；会不会被夹带的指令带偏；会不会对每一条都给“满足”敷衍过去（引擎能核对依据存在，不能核对依据说明了问题）；交给 test 的说明会不会带出实现的细节。
+
+**代价**（假 agent，同一台机器；这一批之前跑一次，之后跑两次，用时随机器的负载变）：示例场景会话 43 → 55 个、用时 2.5 → 4.6 / 7.1 分钟（变异检查 13 次，共 61 / 93 秒）；waitress 演练会话 10 → 13 个、用时 1.4 → 2.0 / 2.3 分钟，事故确认到修复上线 33 → 44 / 45 秒；带远端的演练会话 10 → 13 个、用时 1.7 → 2.6 / 2.5 分钟，修复上线 38 → 48 秒（之后那次只记了最后一次的）。真实 agent 下每个变更多 2 到 3 个 reviewer 会话（spec、代码各至少一轮，方案原来就有）。
+
+### 22.7 还没解决的
+
+- 审查者的判断力没有任何确定性的保证：一个对每一条都给“满足”、依据只写了存在的文件的审查者，闸门拦不住。D4、A4、V10 只保证“有一个独立的角色逐条表了态，表态针对的是现在的内容”。
+- 审查记录防直接改靠的是流转记录里的摘要：能同时改状态分支上的记录和流转记录、并改写它的历史的进程（14.5）防不住，和别的状态一样。
+- 代码审查的结论绑定到 develop 出口的内容；之后 deploy 阶段跟上主干带进来的别的变更的代码不再审（它们各自审过）。
+- 交给 test 的条目只说是哪一条，审查者写不清楚缺什么时，test 只能对照 spec 猜；返工有上限兜底。
+- 变异检查按登记的测试（ID）判定，不按每个用例；保护已有行为的测试不做变异检查。变异检查本身的质量（算子、等价变异体）由项目负责，引擎只核对结果。
+- 每次 develop 出口的闸门运行都会运行一次变异检查（不复用：结果文件的路径每次不同），审查前后各一次；大仓库上它是 develop 出口最慢的一项。
+- 可配置的检查不重跑区分偶发（第 19.3 节只用于测试命令），一次失败就按归属处理。
+- 旧项目升级：`review.yaml` 里旧的技术方案审查没有逐条的结论，architect 阶段进行中的变更要重新审一轮；没有配置变异检查、又有“改动之前跑不起来”的新测试的，`V7` 会失败，要配置 `commands.mutation` 或写 `test_evidence.mutation: off`。
 
 ## 10. 实现顺序
 

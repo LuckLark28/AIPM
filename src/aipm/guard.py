@@ -35,11 +35,15 @@ AGENT_AIPM = {
     ("status",), ("check",), ("submit",), ("stats",), ("task", "start"), ("task", "done"), ("test", "result"),
     ("cr", "new"), ("cr", "list"), ("cr", "show"), ("cr", "arbitrate"), ("cr", "resolve"), ("cr", "apply"),
     ("review", "show"), ("review", "request"), ("review", "comment"), ("review", "respond"), ("review", "resolve"),
-    ("review", "reopen"), ("review", "done"),
+    ("review", "reopen"), ("review", "done"), ("review", "verdict"),
     ("candidate", "brief"), ("candidate", "new"), ("candidate", "list"), ("candidate", "show"), ("candidate", "merge"),
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
     ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",),
 }
+# 只有审查的角色能运行的：给结论、结束一轮、确认意见解决没有。角色不能给自己的产出下审查结论（引擎这边 review.py 也核对）
+REVIEWER_ONLY = {("review", "verdict"), ("review", "done"), ("review", "resolve"), ("review", "reopen")}
+# 审查的角色不运行项目配置的程序（agents.bash）：那些程序执行被审的代码，被审的代码不该在审查者的会话里运行（第 22 节）
+NO_CONFIGURED_COMMANDS = {"reviewer"}
 # ---------- git：每个子命令一份参数白名单 ----------
 # 参数的形态：flags 不带值；stuck 的值只能贴着写（--x=值、-x值），不会吃掉下一个词；value 必须带值，可以是下一个词。
 # 值的类型：int 只能是数字，plain 不核对，rev 是提交（按版本规则核对），path 是工作区里的文件。
@@ -334,6 +338,8 @@ def _allowed_text(who: Who) -> str:
 
 
 def configured(project: Project, role: str) -> list[str]:
+    if role in NO_CONFIGURED_COMMANDS:
+        return []
     table = (project.config.get("agents") or {}).get("bash") or {}
     return [str(x) for x in (table.get(role) or [])] + [str(x) for x in (table.get("all") or [])]
 
@@ -413,6 +419,9 @@ def _aipm(who: Who, args: list[str]) -> None:
         raise Refused(f"aipm {name} 不是 agent 能运行的命令：审批、驳回、恢复、退回、取消、指定通道、发布、回滚、评估成功标准、"
                       "批准或否决候选、调度这些只能由人执行（要用审批人的密钥签名）。需要人决定的事，写进你的产出或提审查意见、变更请求。"
                       + _allowed_text(who))
+    if head in REVIEWER_ONLY and who.role != "reviewer":
+        raise Refused(f"aipm {' '.join(head)} 只有审查的角色（reviewer）能运行：{who.role} 不能给审查下结论、结束审查或确认意见解决了没有，"
+                      "更不能给自己的产出下结论。对审查意见有不同看法，用 aipm review respond 回应。")
     for i, a in enumerate(args):
         name = a.split("=", 1)[0]
         if name.startswith("--") and len(name) > 2 and "--change".startswith(name) and name != "--change":

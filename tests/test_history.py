@@ -94,6 +94,7 @@ def test_signal_to_candidate_to_change_to_release_from_the_record_alone(git_proj
     assert ws.run("submit")[0] == 0 and ws.run("develop", "start")[0] == 0
     ws.finish_all_work(monkeypatch)
     assert ws.run("develop", "merge")[0] == 0
+    ws.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
     code, out = ws.run("submit")
     assert code == 0 and ws.status()["stage"] == "deploy", out
     write_release_plan(ws)

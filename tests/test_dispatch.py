@@ -52,7 +52,12 @@ def waiting(ws) -> str:
 
 # architect 每次都回应说改好了并请求复审，reviewer 每次都说没有解决
 ARGUING = {"architect": f"{AIPM} review respond R-1 '改好了'; {AIPM} review request",
-           "reviewer": f"{AIPM} review reopen R-1 --reason '没改好' || {AIPM} review comment --level 阻断 '可以补充埋点说明'; {AIPM} review done"}
+           "reviewer": f"{AIPM} review reopen R-1 --reason '没改好' || {AIPM} review comment --level 阻断 '可以补充埋点说明'; "
+                       f"{AIPM} review verdict AC-1 pass --evidence tech-plan.md; {AIPM} review done"}
+
+
+# develop 出口的独立代码审查（审查报告 C1）：reviewer 逐条给“满足”
+CODE_REVIEWER = f"{AIPM} review verdict AC-1 pass --kind code --evidence 'TS-01 trace.yaml'; {AIPM} review done --kind code"
 
 
 def review_round(ws, blocker: str | None = None) -> None:
@@ -62,6 +67,7 @@ def review_round(ws, blocker: str | None = None) -> None:
     restore = (restore(), ws.as_role_env("reviewer"))[1]
     if blocker:
         assert ws.run("review", "comment", "--level", "阻断", blocker)[0] == 0
+    assert ws.run("review", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0  # 逐条给结论（审查报告 C2）
     assert ws.run("review", "done")[0] == 0
     restore()
 
@@ -87,6 +93,7 @@ def test_plan_through_architect(ws):
 
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     assert planned(ws) == [(CHG, "architect", "编写技术方案、契约和追溯链")]
 
@@ -98,6 +105,7 @@ def test_plan_through_architect(ws):
     assert planned(ws) == [(CHG, "reviewer", "审查技术方案")]
     restore = ws.as_role_env("reviewer")
     assert ws.run("review", "comment", "--level", "阻断", "可以补充埋点说明")[0] == 0
+    assert ws.run("review", "verdict", "AC-1", "pass", "--evidence", "tech-plan.md")[0] == 0  # 逐条给结论（审查报告 C2）
     assert ws.run("review", "done")[0] == 0
     restore()
     job = dispatch(ws, "--dry-run")[0]["jobs"][0]
@@ -110,6 +118,7 @@ def test_edited_approved_doc_goes_straight_to_a_human(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     use_agents(ws, {"architect": "echo x >> note.txt", "reviewer": "echo x >> note.txt"})
     spec = ws.root / "changes" / CHG / "spec.md"
@@ -218,7 +227,9 @@ def test_deploy_and_urgent_hotfix_jobs(live):
 def test_releaser_gets_the_failing_release_gates(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     assert planned(started) == [(CHG, None, "全部任务完成：合并各角色的产出并提交出阶段")]
-    assert started.run("develop", "merge")[0] == 0 and started.run("submit")[0] == 0
+    assert started.run("develop", "merge")[0] == 0
+    started.review_pass("code")  # develop 出口的独立代码审查（审查报告 C1）
+    assert started.run("submit")[0] == 0
     job = dispatch(started, "--dry-run")[0]["jobs"][0]
     assert job["role"] == "releaser" and any(d.startswith("R5") for d in job["details"])
 
@@ -234,6 +245,7 @@ def test_rejection_reason_reaches_the_agent_until_the_stage_passes(ws):
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
     assert rejection_lines(ws) == []
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0
     assert ws.run("reject", "--by", "alice", "--reason", "缺少空输入的验收标准")[0] == 0
     [line] = rejection_lines(ws)
@@ -267,8 +279,9 @@ def worker(task: str, rel: str) -> str:
 
 
 def test_parallel_sessions_then_engine_merges_and_advances(started):
-    use_agents(started, {"dev": worker("T-01", "src/onboarding/impl.txt"), "test": worker("T-02", "tests/unit/onboarding/case.txt")})
-    rounds = dispatch(started, "--rounds", "2")
+    use_agents(started, {"dev": worker("T-01", "src/onboarding/impl.txt"), "test": worker("T-02", "tests/unit/onboarding/case.txt"),
+                         "reviewer": CODE_REVIEWER})
+    rounds = dispatch(started, "--rounds", "4")
 
     first = {r["role"]: r for r in rounds[0]["results"]}
     assert set(first) == {"dev", "test"} and all(r["ok"] and r["progressed"] for r in first.values())
@@ -279,9 +292,13 @@ def test_parallel_sessions_then_engine_merges_and_advances(started):
     assert prompt.startswith("# dev：按技术方案实现") and "要做的事：完成任务 T-01。" in prompt and "T-01：允许修改 src/onboarding/**" in prompt
     assert Path(first["dev"]["log"]).is_file()
 
-    # 第二轮不需要 agent：引擎自己合并并提交出阶段
+    # 第二轮不需要 agent：引擎自己合并、过闸门；其余闸门都通过了，请独立的代码审查（审查报告 C1）
     assert [(j["kind"], j["action"]) for j in rounds[1]["jobs"]] == [("engine", "merge_submit")]
-    assert rounds[1]["results"][0]["ok"] is True
+    assert rounds[1]["results"][0]["ok"] is False and "其余闸门都通过了" in rounds[1]["results"][0]["note"]
+    # 第三轮 reviewer 在变更的工作区里逐条审，第四轮引擎重新过全部闸门、提交出阶段
+    assert [(j["role"], j["cwd"]) for j in rounds[2]["jobs"]] == [("reviewer", str(started.work))]
+    assert [(j["kind"], j["action"]) for j in rounds[3]["jobs"]] == [("engine", "merge_submit")]
+    assert rounds[3]["results"][0]["ok"] is True
     s = started.status()
     assert (s["stage"], s["state"]) == ("deploy", "in_progress")
     assert (started.work / "src/onboarding/impl.txt").is_file() and (started.work / "tests/unit/onboarding/case.txt").is_file()
@@ -327,9 +344,13 @@ def done(ws, monkeypatch, role: str, task: str) -> None:
     ws.as_role(monkeypatch, None)
 
 
-def merge_round(ws) -> dict:
-    """各角色都做完之后的那一轮：引擎合并并提交出阶段。"""
+def merge_round(ws, review: bool = True) -> dict:
+    """各角色都做完之后的那一轮：引擎合并并提交出阶段。
+    其余闸门都通过时引擎先请独立的代码审查（审查报告 C1）：review 为真时扮演 reviewer 逐条给“满足”，再调度一轮，返回那一轮的结果。"""
     [result] = dispatch(ws)[0]["results"]
+    if review and not result["ok"] and "其余闸门都通过了" in result["note"]:
+        ws.review_pass("code")
+        [result] = dispatch(ws)[0]["results"]
     return result
 
 
@@ -584,7 +605,7 @@ def sandboxed(body: str) -> str:
 def test_commands_from_a_sandboxed_session_are_queued_and_run_by_the_engine(started):
     """真实运行里发现的问题：工作区里的会话写不了主检出，任务做完了状态却更新不了。"""
     use_agents(started, {"dev": sandboxed(worker("T-01", "src/onboarding/impl.txt")),
-                         "test": sandboxed(worker("T-02", "tests/unit/onboarding/case.txt"))})
+                         "test": sandboxed(worker("T-02", "tests/unit/onboarding/case.txt")), "reviewer": CODE_REVIEWER})
     # 两个角色分开跑：模拟用的是改目录权限，并行时会互相干扰
     code, out = started.run("dispatch", "--role", "dev")
     assert code == 0 and "代 dev 执行：aipm task done T-01 → 完成" in out, out
@@ -595,11 +616,11 @@ def test_commands_from_a_sandboxed_session_are_queued_and_run_by_the_engine(star
 
     code, out = started.run("dispatch", "--role", "test")
     assert "代 test 执行：aipm task done T-02 → 完成" in out, out
-    # 任务状态都已更新：引擎直接合并并出阶段，不再启动 dev 和 test
-    started.run("dispatch")
+    # 任务状态都已更新：引擎直接合并、请独立的代码审查、出阶段，不再启动 dev 和 test
+    started.run("dispatch", "--rounds", "3")
     s = started.status()
     assert (s["stage"], s["state"]) == ("deploy", "in_progress")
-    assert sorted(c[0] for c in calls(started)) == ["dev", "test"]
+    assert sorted(c[0] for c in calls(started)) == ["dev", "reviewer", "test"]
 
 
 def test_arbiter_verdict_is_queued_when_it_cannot_write_engine_state(started, monkeypatch):
@@ -702,6 +723,7 @@ def test_architect_revision_continues_its_previous_session(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     record = 'echo "$AIPM_ROLE $AIPM_SESSION_ARGS" >> "$AIPM_STATE_ROOT/.aipm/fake/sessions.log"\ncp "$AIPM_PROMPT_FILE" "$AIPM_STATE_ROOT/.aipm/fake/$AIPM_ROLE.prompt"\n'
     use_agents(ws, {"architect": record + 'echo x >> "$AIPM_STATE_ROOT/changes/' + CHG + '/notes.md"', "reviewer": record})
@@ -733,6 +755,7 @@ def test_resumed_session_is_charged_only_for_its_own_run(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     use_agents(ws, {"architect": 'echo x >> "$AIPM_STATE_ROOT/changes/' + CHG + '/notes.md"\nsh "$AIPM_STATE_ROOT/.aipm/fake/report.sh"'})
 
@@ -742,7 +765,8 @@ def test_resumed_session_is_charged_only_for_its_own_run(ws):
 
     first = run(0.2904)
     ws.write_trace(**TRACE_REST)
-    ws.write_body("tech-plan.md", PLAN_BODY)
+    # 留一个 architect 该修的问题（A6 没填），让它被再次启动：只差独立审查时引擎自己请 reviewer，不再启动 architect
+    ws.write_body("tech-plan.md", PLAN_BODY.replace("- 新增外部依赖或服务：无", ""))
     second, third = run(0.4344), run(0.50)
     costs = [d["rounds"][0]["results"][0]["cost_usd"] for d in (first, second, third)]
     assert costs == pytest.approx([0.2904, 0.1440, 0.0656])
@@ -761,6 +785,7 @@ def test_failed_session_is_not_continued(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     use_agents(ws, {"architect": 'echo "$AIPM_SESSION_ARGS" >> "$AIPM_STATE_ROOT/.aipm/fake/sessions.log"\nexit 1'})
     dispatch(ws)
@@ -774,6 +799,7 @@ def test_review_that_never_converges_goes_to_a_human(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_trace(**TRACE_REST)
     ws.write_body("tech-plan.md", PLAN_BODY)
@@ -893,6 +919,7 @@ def test_stats_show_how_the_review_went(ws):
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_body("spec.md", SPEC_BODY)
     ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")  # design 出口的独立审查（审查报告 C2）
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_trace(**TRACE_REST)
     ws.write_body("tech-plan.md", PLAN_BODY)

@@ -251,8 +251,11 @@ class Scenario:
         report = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} {{tests}}"
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
+        checks = self.data.check_config(sys.executable)  # 项目级的变异检查（C3）和可配置的检查（C7），脚本写在项目里
         for old, new in (
             ('  test_report: ""', f"  test_report: {json.dumps(report)}"),
+            ('  mutation: ""', f"  mutation: {json.dumps(checks['mutation'])}"),
+            ("quality_gates: []", "quality_gates:\n" + "".join(f"  - {json.dumps(g, ensure_ascii=False)}\n" for g in checks["quality_gates"])),
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
             ('  test: ""', f"  test: {json.dumps(engine_test)}"),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
@@ -940,12 +943,31 @@ class Scenario:
         events = len((self.root / STATE / "agents" / "events.jsonl").read_text(encoding="utf-8").splitlines())
         return {"problems": problems, "events": events, "changes": len(changes), "checked": verify.get("history_checked") or ""}
 
+    def quality_summary(self) -> dict:
+        """独立审查（C1、C2）每种走了几轮、其中几轮不通过；变异检查（C3）和可配置的检查（C7）真的运行了几次。"""
+        files = {"spec": "review-spec.yaml", "plan": "review.yaml", "code": "review-code.yaml"}
+        reviews = {k: {"rounds": 0, "failed": 0} for k in files}
+        for folder in sorted((self.root / STATE / "changes").glob("CHG-*")):
+            for kind, name in files.items():
+                path = folder / name
+                data = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None) or {}
+                for r in data.get("rounds") or []:
+                    reviews[kind]["rounds"] += 1
+                    reviews[kind]["failed"] += any(v.get("verdict") != "pass" for v in (r.get("verdicts") or {}).values())
+        timings = self.root / ".aipm" / "timings.jsonl"
+        rows = [json.loads(l) for l in timings.read_text(encoding="utf-8").splitlines() if l.strip()] if timings.is_file() else []
+        runs = lambda kind: [r for r in rows if r.get("kind") == "check" and r.get("check") == kind and not r.get("reused")]
+        return {"reviews": reviews, "mutation_runs": len(runs("mutation")), "mutation_seconds": round(sum(r["seconds"] for r in runs("mutation")), 1),
+                "quality_runs": len(runs("quality")), "quality_failed": sum(1 for r in runs("quality") if r.get("code") != 0)}
+
     def report(self, stopped: str | None, total: int) -> dict:
         done = sum(1 for c in self.changes if c["outcome"] == "已发布并关闭")
         approvals, interventions = sum(c["approvals"] for c in self.changes), sum(c["interventions"] for c in self.changes)
         sessions, cost = sum(c["sessions"] for c in self.changes), sum(c["cost"] for c in self.changes)
         verdicts = {f.key: f.verdict()[0] for f in self.faults}
         record = self.record_check()
+        quality = self.quality_summary()
+        rv = quality["reviews"]
         stats = json.loads(self.aipm("stats", "--json", check=False).stdout or "{}")
         asked = (stats.get("interventions") or {})
         lines = [
@@ -956,6 +978,11 @@ class Scenario:
             f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
             f"- 角色上报问题 {asked.get('escalations', 0)} 次（人回答 {asked.get('answers', 0)} 次，算在介入里），引擎交给人（暂停）"
             f"{asked.get('handoffs', 0)} 次；测试偶发失败的判定 {stats.get('flaky', 0)} 次",
+            f"- 独立审查（审查报告 C1、C2）：spec {rv['spec']['rounds']} 轮、技术方案 {rv['plan']['rounds']} 轮、代码 {rv['code']['rounds']} 轮"
+            f"（有不满足的轮次：{rv['spec']['failed']}、{rv['plan']['failed']}、{rv['code']['failed']}）；"
+            f"变异检查（C3）真的运行 {quality['mutation_runs']} 次，共 {quality['mutation_seconds']} 秒；"
+            f"可配置的检查（C7）真的运行 {quality['quality_runs']} 次，没通过 {quality['quality_failed']} 次。"
+            "假 agent 的审查者照抄“满足”：验证的是引擎的流程，不是审查者的判断力",
             f"- 项目目录：{self.root}",
             f"- 流转记录：{record['events']} 条，{record['changes']} 个变更；{record['checked']}；"
             + ("每个变更从记录重放的流转和 status.yaml 一致" if not record["problems"] else "有问题：" + "；".join(record["problems"][:5])), "",
@@ -1004,6 +1031,7 @@ class Scenario:
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
                   **self.extra_result(),
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
+                  "quality": quality,
                   "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
@@ -1094,8 +1122,7 @@ def fake_agent(data=data) -> int:
             # 审查过了却没出阶段，又没有它能改的问题：请 reviewer 再走一遍。已批准的文档被改（G1）它处理不了，什么都不做
             run("aipm", "review", "request")
     elif role == "reviewer":
-        run("aipm", "review", "done")
-        run("aipm", "submit", check=False)
+        fake_review(run, cid, stage)
     elif role in ("dev", "test"):
         task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")
         files = data.dev_files(fx, cwd) if role == "dev" else data.test_files(fx, cwd)
@@ -1131,6 +1158,35 @@ def fake_agent(data=data) -> int:
     return 0
 
 
+def fake_review(run, cid: str, stage: str) -> int:
+    """独立审查（审查报告 C1、C2）的剧本：对每一条都给“满足”，依据是追溯链里覆盖它的验收标准、任务和测试，然后结束这一轮。
+    假 agent 不做判断（照抄）：它验证的是引擎的流程，不是审查者的判断力。"""
+    kind = {"design": "spec", "architect": "plan", "develop": "code"}.get(stage)
+    if kind is None:
+        print(f"假 agent 的 reviewer 没有 {stage} 阶段的剧本")
+        return 1
+    shown = json.loads(run("aipm", "review", "show", "--kind", kind, "--json").stdout)
+    if shown["status"] != "待审查":  # develop 阶段裁决变更请求之类：这个剧本没有
+        print(f"{kind} 审查不在等审查（{shown['status']}），没有要做的")
+        return 0
+    trace = yaml.safe_load((Path.cwd() / "changes" / cid / "trace.yaml").read_text(encoding="utf-8")) or {}
+    for item in shown["items"]:
+        i = item["id"]
+        if kind == "spec":
+            refs = [a["id"] for a in trace.get("acceptance_criteria") or [] if i in (a.get("satisfies") or [])] + [f"changes/{cid}/spec.md"]
+        elif kind == "plan":
+            refs = [t["id"] for t in trace.get("tasks") or [] if i in (t.get("covers") or [])]
+            refs += [t["id"] for t in trace.get("tests") or [] if i in (t.get("verifies") or [])] + [f"changes/{cid}/tech-plan.md"]
+        else:
+            tests = [t for t in trace.get("tests") or [] if i in (t.get("verifies") or [])]
+            refs = [x for t in tests for x in (t["id"], t["path"])] or [f"changes/{cid}/trace.yaml"]
+        run("aipm", "review", "verdict", i, "pass", "--kind", kind, "--evidence", " ".join(dict.fromkeys(refs)))
+    run("aipm", "review", "done", "--kind", kind)
+    if kind != "code":
+        run("aipm", "submit", check=False)
+    return 0
+
+
 def fake_fix(role: str, cid: str, status: dict, run, commit, data=data) -> int:
     """事故修复变更里各角色的剧本。证据在任务说明里（真实 agent 据此判断）；假 agent 只照抄剧本里的 FIX：
     architect 划定范围，test 写复现测试，dev 去掉问题，releaser 写发布方案。不做任何判断。"""
@@ -1156,6 +1212,8 @@ def fake_fix(role: str, cid: str, status: dict, run, commit, data=data) -> int:
                                                     encoding="utf-8")
         commit(f"{cid} deploy-plan", rel)
         run("aipm", "submit", check=False)
+    elif role == "reviewer":  # 修复的代码同样要经过独立的代码审查（审查报告 C1）
+        return fake_review(run, cid, status["stage"])
     else:
         print(f"假 agent 没有 {role} 在事故修复里的剧本")
         return 1

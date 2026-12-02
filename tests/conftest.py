@@ -294,6 +294,7 @@ class Workspace:
 
     def to_architect(self):
         self.to_design_filled()
+        self.review_pass("spec")  # design 出口的独立审查（spec 对照 intent，审查报告 C2）
         assert self.run("submit")[0] == 0
         assert self.run("approve", "--by", "alice")[0] == 0
 
@@ -312,14 +313,34 @@ class Workspace:
         return lambda: os.environ.pop("AIPM_ROLE", None) if before is None else os.environ.__setitem__("AIPM_ROLE", before)
 
     def review_clean(self):
-        """architect 提交审查，reviewer 审完、没有意见。"""
-        for role, op in (("architect", "request"), ("reviewer", "done")):
-            restore = self.as_role_env(role)
-            try:
-                code, out = self.run("review", op, "--change", self.change)
-            finally:
-                restore()
+        """architect 提交审查，reviewer 逐条给出“满足”、没有意见。"""
+        self.review_pass("plan")
+
+    def run_as(self, role: str | None, *argv: str) -> tuple[int, str]:
+        restore = self.as_role_env(role)
+        try:
+            return self.run(*argv)
+        finally:
+            restore()
+
+    def review_pass(self, kind: str = "plan", evidence: str | None = None):
+        """独立审查走一轮、每一条都满足（审查报告 C1、C2）。请求：技术方案由 architect、spec 由 designer、代码由引擎（测试里直接调用）。"""
+        from aipm import review
+        from aipm.repo import Project
+        change = Project(self.root).change(self.change)
+        if review.load(change, kind)["status"] != "待审查":
+            if kind == "code":
+                review.request(change, None, "engine", "code")
+            else:
+                code, out = self.run_as("architect" if kind == "plan" else "designer", "review", "request", "--kind", kind,
+                                         "--change", self.change)
+                assert code == 0, out
+        ref = evidence or {"spec": "spec.md", "plan": "tech-plan.md", "code": "trace.yaml"}[kind]
+        for item, _ in review.items(change, kind):
+            code, out = self.run_as("reviewer", "review", "verdict", item, "pass", "--kind", kind, "--evidence", ref, "--change", self.change)
             assert code == 0, out
+        code, out = self.run_as("reviewer", "review", "done", "--kind", kind, "--change", self.change)
+        assert code == 0, out
 
     def to_develop(self):
         self.to_architect_filled()
