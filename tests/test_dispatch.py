@@ -133,7 +133,7 @@ def test_tech_plan_under_an_accepted_change_request_is_not_treated_as_edited(sta
 
 def test_change_started_from_a_candidate_gets_a_planner(ws):
     new_candidate(ws, ingest(ws, "引导太长", type="metrics"))
-    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")[0] == 0
+    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
     assert ("CHG-0002", "planner", "根据来源信号和候选起草 intent") in planned(ws)
     assert planned(ws, "--change", "CHG-0002", "--role", "planner") == [("CHG-0002", "planner", "根据来源信号和候选起草 intent")]
 
@@ -180,7 +180,7 @@ def test_dispute_goes_to_an_arbiter_in_an_isolated_directory(started, monkeypatc
     use_agents(started, {"arbiter": verdict, "test": "true", "dev": "true"})
     dispatch(started, "--role", "arbiter")
     assert ["arbiter", CHG, str(bundle.resolve()), str(started.root)] in [[c[0], c[1], str(Path(c[2]).resolve()), c[3]] for c in calls(started)]
-    assert sorted(p.name for p in bundle.iterdir()) == ["CR-001.yaml", "README.md", "contracts", "disputed-test", "spec.md"]
+    assert sorted(p.name for p in bundle.iterdir()) == ["CR-001.yaml", "README.md", "disputed-test", "spec.md"]  # 这个变更没有契约文件
     cr = yaml.safe_load((started.state_dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
     assert cr["status"] == "rejected" and cr["arbitration"]["verdict"] == "code_wrong"
 
@@ -262,7 +262,8 @@ def test_parallel_sessions_then_engine_merges_and_advances(started):
     assert rounds[1]["results"][0]["ok"] is True
     s = started.status()
     assert (s["stage"], s["state"]) == ("deploy", "in_progress")
-    assert (started.root / "src/onboarding/impl.txt").is_file() and (started.root / "tests/unit/onboarding/case.txt").is_file()
+    assert (started.work / "src/onboarding/impl.txt").is_file() and (started.work / "tests/unit/onboarding/case.txt").is_file()
+    assert not (started.root / "src/onboarding/impl.txt").exists()  # 合并在变更的工作区里，主检出不动
 
 
 def test_engine_merge_failure_is_reported_not_hidden(started, monkeypatch):
@@ -276,7 +277,7 @@ def test_engine_merge_failure_is_reported_not_hidden(started, monkeypatch):
 def test_failure_nobody_can_fix_goes_to_a_human_at_once_with_the_reason(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     assert started.run("develop", "merge")[0] == 0
-    commit_file(started.root, "src/billing/invoice.txt", "顺手改一下")  # 直接提交在变更分支上：不属于任何角色
+    commit_file(started.work, "src/billing/invoice.txt", "顺手改一下")  # 直接提交在变更分支上：不属于任何角色
     code, out = started.run("dispatch", "--rounds", "5")
     assert code == 0 and "引擎：已暂停，交给人" in out and out.count("第 ") == 2  # 第二轮已经没有事可做，不重试
     s = started.status()
@@ -289,7 +290,7 @@ def test_failure_nobody_can_fix_goes_to_a_human_at_once_with_the_reason(started,
 def test_merge_conflict_goes_to_a_human_at_once(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 改实现", "dev 的版本\n")
-    commit_file(started.root, "src/onboarding/impl.txt", "T-01 主检出里的改动", "主检出的版本\n")
+    commit_file(started.work, "src/onboarding/impl.txt", "T-01 变更分支上的改动", "变更分支的版本\n")
     result = merge_round(started)
     assert result["ok"] is False and result["paused"] is True
     s = started.status()

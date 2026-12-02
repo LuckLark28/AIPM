@@ -53,9 +53,9 @@ def test_plan_must_reference_committed_scripts_and_have_rollback(deploying):
     assert "回滚方案没有写步骤说明" in r5(deploying)
 
     write_release_plan(deploying)
-    (deploying.root / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
+    (deploying.work / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
     assert "回滚脚本还没有提交：scripts/release/rollback.sh" in r5(deploying)
-    git(deploying.root, "checkout", "--", "scripts/release/rollback.sh")
+    git(deploying.work, "checkout", "--", "scripts/release/rollback.sh")
 
     rehearse = dict(PLAN["rollback"], rehearsal_command="echo 演练时发现回不去 && exit 4")
     write_release_plan(deploying, rollback=rehearse)
@@ -65,13 +65,18 @@ def test_plan_must_reference_committed_scripts_and_have_rollback(deploying):
 
 
 def test_releaser_writes_the_plan_and_scripts_only_in_deploy(deploying, monkeypatch):
-    def guard(role, rel):
+    def guard(role, rel, where=None):
         deploying.as_role(monkeypatch, role)
-        result = deploying.run("guard", "write", "--path", str(deploying.root / rel))
+        monkeypatch.chdir(deploying.work)  # releaser 在变更的工作区里工作
+        result = deploying.run("guard", "write", "--path", str((where or deploying.work) / rel))
+        monkeypatch.chdir(deploying.root)
         deploying.as_role(monkeypatch, None)
         return result
 
     assert guard("releaser", f"changes/{CHG}/deploy-plan.yaml")[0] == 0
+    # 主检出里的同一个文件不行：角色只写自己的工作区，主检出里的配置和文档都够不着
+    code, out = guard("releaser", f"changes/{CHG}/deploy-plan.yaml", where=deploying.root)
+    assert code == 2 and "在主检出里" in out
     assert guard("releaser", "scripts/release/rollback.sh")[0] == 0
     assert guard("releaser", "src/onboarding/impl.txt")[0] == 2
     assert guard("dev", "scripts/release/rollback.sh")[0] == 2
@@ -157,7 +162,8 @@ def test_urgent_hotfix_needs_a_scope_before_work_starts(live, monkeypatch):
     code, out = live.run("hotfix", "scope", *hot, "--scope", "src/payments/**", "--test-path", "tests/unit/payments/charge.test.ts")
     live.as_role(monkeypatch, None)
     assert code == 0, out
-    trace = yaml.safe_load((live.root / "changes" / "CHG-0002" / "trace.yaml").read_text(encoding="utf-8"))
+    urgent = live.root / ".aipm" / "worktrees" / "CHG-0002" / "change"  # 紧急 hotfix 也有自己的工作区，从主干切出
+    trace = yaml.safe_load((urgent / "changes" / "CHG-0002" / "trace.yaml").read_text(encoding="utf-8"))
     assert trace["tasks"][0]["scope"] == ["src/payments/**"] and trace["tests"][0]["path"] == "tests/unit/payments/charge.test.ts"
     assert "已经划定过范围" in live.run("hotfix", "scope", *hot, "--scope", "src/**", "--test-path", "t")[1]
     assert "不是处于 develop 阶段的 hotfix" in live.run("hotfix", "scope", "--change", CHG, "--scope", "src/**", "--test-path", "t")[1]
@@ -194,7 +200,7 @@ def test_monitor_escalates_when_automatic_rollback_fails(live):
     assert sig(live, "SIG-0002")["type"] == "incident" and "回滚失败" in sig(live, "SIG-0002")["summary"]
     # 事故持续期间不会反复回滚、反复建紧急变更
     code, out = live.run("monitor", "run", "--at", "2026-03-05T01:00:00Z")
-    assert "CHG-0003" not in out and not (live.root / "changes" / "CHG-0003").exists()
+    assert "CHG-0003" not in out and not (live.state / "changes" / "CHG-0003").exists()
 
 
 # ---------- 不可度量的成功标准由人评估 ----------
@@ -242,7 +248,7 @@ def test_change_waits_for_human_evaluation_after_the_window(live, monkeypatch):
     s = live.status()
     assert s["state"] == "done" and s["outcome"]["criteria"] == {"SC-1": "met", "SC-2": "met"}
     assert s["outcome"]["evaluations"]["SC-2"]["note"] == "访谈了三位运营，都认为更顺手" and s["outcome"]["evaluations"]["SC-2"]["by"] == "alice"
-    assert "不在等待评估的状态" in live.run("outcome", "set", "SC-2", "not_met", "--note", "x", "--by", "alice")[1]
+    assert "不在等待评估的状态" in live.run("outcome", "set", "SC-2", "not_met", "--note", "x", "--by", "alice", "--change", CHG)[1]
 
 
 def test_human_verdict_of_not_met_feeds_the_candidate_pool(live):
@@ -313,5 +319,5 @@ def test_scripts_run_through_an_interpreter_must_exist_and_be_committed(deployin
     write_release_plan(deploying, **dict(bash, rollback=dict(bash["rollback"], command="bash scripts/release/undo.sh")))
     assert "回滚命令引用的脚本不存在：scripts/release/undo.sh" in r5(deploying)
     write_release_plan(deploying, **bash)
-    (deploying.root / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
+    (deploying.work / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
     assert "回滚脚本还没有提交：scripts/release/rollback.sh" in r5(deploying)

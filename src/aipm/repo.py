@@ -21,6 +21,7 @@ from jsonschema import Draft202012Validator
 STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 CHANGE_ID = re.compile(r"^CHG-(\d{4,})$")
 STATE_DIR = ".aipm/state"  # 状态分支的工作区，相对主检出
+WORKTREES_DIR = ".aipm/worktrees"  # 各变更的工作区，相对主检出；aipm.yaml 的 worktrees_dir 可以改
 
 
 class AipmError(Exception):
@@ -45,8 +46,9 @@ def find_work_root(start: Path | None = None) -> Path:
 def find_project_root(start: Path | None = None) -> Path:
     """状态和配置所在的根目录（主检出）。
 
-    develop 阶段的 agent 在 worktree 里工作，那里没有引擎状态，权限配置也可能被它自己改过，
-    所以引擎启动 agent 时用 AIPM_STATE_ROOT 指向主检出，状态（主检出的 .aipm/state/）和权限配置都从那里读。
+    角色都在引擎建的工作区里工作，那里没有引擎状态，配置也可能被它自己改过，
+    所以引擎启动 agent 时用 AIPM_STATE_ROOT 指向主检出，状态（主检出的 .aipm/state/）和配置都从那里读。
+    人在这些工作区里运行命令时，按 git 找回主检出。
     """
     env = os.environ.get("AIPM_STATE_ROOT")
     if env:
@@ -54,7 +56,35 @@ def find_project_root(start: Path | None = None) -> Path:
         if not (root / "aipm.yaml").is_file():
             raise AipmError(f"AIPM_STATE_ROOT 指向的目录里没有 aipm.yaml：{root}")
         return root
-    return find_work_root(start)
+    work = find_work_root(start)
+    return _owning_checkout(work) or work
+
+
+def _owning_checkout(work: Path) -> Path | None:
+    """work 是引擎在 worktrees_dir 下建的工作区时，返回它所属的主检出。
+
+    只认 worktrees_dir 下的：AI 配置回归的临时工作区也是 git worktree，它要用自己那份复制的状态。"""
+    if not (work / ".git").is_file():
+        return None
+    common = git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main = Path(common).parent.resolve() if common else None
+    if main is None or main == work or not (main / "aipm.yaml").is_file():
+        return None
+    base = main / ((load_yaml(main / "aipm.yaml") or {}).get("worktrees_dir") or WORKTREES_DIR)
+    try:
+        work.relative_to(base.resolve())
+    except ValueError:
+        return None
+    return main
+
+
+def command_env(project: "Project", change: "Change | None" = None, **extra: str) -> dict:
+    """运行项目提供的命令（测试、发布、探测、取数等）时的环境变量：命令不在主检出里运行时，靠它们找到主检出和变更的工作区。"""
+    env = {**os.environ, "AIPM_PROJECT_ROOT": str(project.root)}
+    if change is not None:
+        env.update(AIPM_CHANGE=change.id, AIPM_WORKSPACE=str(change.workspace))
+    env.update(extra)
+    return env
 
 
 def now() -> str:
@@ -176,9 +206,17 @@ class Project:
         return (load_yaml(path) or {}).get("lanes", {})
 
     @property
-    def changes_dir(self) -> Path:
-        """需求和方案文档，在变更分支上。"""
-        return self.root / "changes"
+    def uses_git(self) -> bool:
+        """项目在 git 仓库里（项目根就是仓库根）。不在时没有分支，也就没有各变更单独的工作区。"""
+        return (self.root / ".git").exists()
+
+    @property
+    def base(self) -> str:
+        return self.config.get("base_branch", "main")
+
+    @property
+    def worktrees_root(self) -> Path:
+        return self.root / (self.config.get("worktrees_dir") or WORKTREES_DIR)
 
     @property
     def state_root(self) -> Path:
@@ -186,16 +224,16 @@ class Project:
         return self.root / STATE_DIR
 
     def change_ids(self) -> list[str]:
-        """有状态的变更。以状态分支为准，不看当前分支上有哪些文档目录。"""
+        """有状态的变更。以状态分支为准。"""
         d = self.state_root / "changes"
         if not d.is_dir():
             return []
         return sorted(p.name for p in d.iterdir() if (p / "status.yaml").is_file() and CHANGE_ID.match(p.name))
 
     def next_change_id(self) -> str:
-        # 当前分支上已有的文档目录也算上，新变更不会和它们撞号
-        docs = [p.name for p in self.changes_dir.iterdir()] if self.changes_dir.is_dir() else []
-        nums = [int(m.group(1)) for c in [*self.change_ids(), *docs] if (m := CHANGE_ID.match(c))]
+        # 已有的变更分支也算上（取消后保留的、别处建了还没同步状态的），新变更不会和它们撞号
+        listed = git(self.root, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/chg/") if self.uses_git else None
+        nums = [int(m.group(1)) for c in [*self.change_ids(), *(listed or "").split()] if (m := CHANGE_ID.match(c))]
         return f"CHG-{(max(nums) + 1 if nums else 1):04d}"
 
     def change(self, change_id: str) -> "Change":
@@ -204,21 +242,33 @@ class Project:
         return Change(self, change_id)
 
     def resolve_change(self, explicit: str | None) -> "Change":
-        """确定当前操作的变更：参数 > 环境变量 > git 分支 > 唯一进行中的变更。"""
+        """确定当前操作的变更：参数 > 环境变量 > 所在的工作区 > 唯一进行中的变更。主检出在哪个分支不算。"""
+        change = self._resolve(explicit)
+        if change.live:
+            from . import workspace  # 避免循环导入
+            workspace.ensure(change)
+        return change
+
+    def _resolve(self, explicit: str | None) -> "Change":
         if explicit:
             return self.change(explicit)
         env = os.environ.get("AIPM_CHANGE")
         if env:
             return self.change(env)
-        branch = git(self.root, "rev-parse", "--abbrev-ref", "HEAD") or ""
-        if branch.startswith("chg/") and CHANGE_ID.match(branch[4:]):
-            return self.change(branch[4:])
-        active = [c for c in self.change_ids() if self.change(c).status["state"] not in ("done", "cancelled")]
+        try:
+            here = find_work_root()
+        except AipmError:
+            here = None
+        branch = (git(here, "rev-parse", "--abbrev-ref", "HEAD") or "") if here and here != self.root else ""
+        m = re.match(r"^(?:chg|wt)/(CHG-\d{4,})(?:/|$)", branch)  # 变更的工作区，或它某个角色的工作区
+        if m:
+            return self.change(m.group(1))
+        active = [c for c in self.change_ids() if self.change(c).live]
         if len(active) == 1:
             return self.change(active[0])
         if not active:
             raise AipmError("没有进行中的变更。用 aipm new 创建一个。")
-        raise AipmError(f"有多个进行中的变更（{', '.join(active)}），请用 --change 指定。")
+        raise AipmError(f"有多个进行中的变更（{', '.join(active)}），请用 --change 指定，或在那个变更的工作区里运行。")
 
 
 @dataclass
@@ -227,21 +277,46 @@ class Change:
     id: str
 
     @property
+    def workspace(self) -> Path:
+        """这个变更的工作区：变更分支的 git worktree。文档、代码、合并、测试都在这里。
+
+        不在 git 仓库里时没有分支，工作区就是项目目录（只用于试用和起草文档，依赖 git 的检查都判定不了）。"""
+        if not self.project.uses_git:
+            return self.project.root
+        return self.project.worktrees_root / self.id / "change"
+
+    @property
     def dir(self) -> Path:
-        """文档目录（intent.md、spec.md 等），在变更分支上。"""
-        return self.project.changes_dir / self.id
+        """文档目录（intent.md、spec.md 等），在变更的工作区里。"""
+        return self.workspace / "changes" / self.id
 
     @property
     def state_dir(self) -> Path:
         """状态目录（status.yaml、change-requests/），在状态分支上。"""
         return self.project.state_root / "changes" / self.id
 
+    @property
+    def live(self) -> bool:
+        return self.status["state"] not in ("done", "cancelled")
+
     def path(self, name: str) -> Path:
         return self.dir / name
 
     def read(self, name: str) -> str | None:
+        """读一份文档。进行中的变更读它的工作区；关闭了的读分支上提交过的版本：工作区可能已经清理掉了。"""
+        if self.project.uses_git and not self.live:
+            return self._committed(name)
         p = self.path(name)
         return p.read_text(encoding="utf-8") if p.is_file() else None
+
+    def _committed(self, name: str) -> str | None:
+        """先看变更分支（取消后保留的、完成了还没进主干的），分支删了就看主干：完成的变更随发布进了主干。"""
+        rel = f"changes/{self.id}/{name}"
+        for ref in (f"refs/heads/{self.status['branch']}", f"refs/heads/{self.project.base}"):
+            r = subprocess.run(["git", "-C", str(self.project.root), "show", f"{ref}:{rel}"], capture_output=True, timeout=10)
+            if r.returncode == 0:
+                return r.stdout.decode("utf-8", errors="replace")
+        return None
 
     @property
     def status(self) -> dict:
@@ -267,10 +342,12 @@ class Change:
 
     @property
     def trace(self) -> dict | None:
-        p = self.path("trace.yaml")
-        if not p.is_file():
-            return None
-        data = load_yaml(p)
+        if self.project.uses_git and not self.live:
+            text = self._committed("trace.yaml")
+            data = parse_yaml(text) if text is not None else None
+        else:
+            p = self.path("trace.yaml")
+            data = load_yaml(p) if p.is_file() else None
         return data if isinstance(data, dict) else None
 
     @property

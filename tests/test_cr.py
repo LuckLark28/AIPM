@@ -36,8 +36,11 @@ def widen_scope(ws, message="扩大 T-01 的范围") -> None:
 
 
 def guard(ws, monkeypatch, role, rel) -> tuple[int, str]:
+    """在变更的工作区里（architect、designer 工作的地方）判断能不能写。"""
     ws.as_role(monkeypatch, role)
-    result = ws.run("guard", "write", "--path", str(ws.root / rel))
+    monkeypatch.chdir(ws.work)
+    result = ws.run("guard", "write", "--path", str(ws.work / rel))
+    monkeypatch.chdir(ws.root)
     ws.as_role(monkeypatch, None)
     return result
 
@@ -168,13 +171,13 @@ def test_level_follows_the_files_not_the_declared_target(started, monkeypatch):
 def test_apply_refuses_changes_above_the_request_level(started, monkeypatch):
     new_cr(started, monkeypatch)
     started.run("cr", "resolve", "CR-001", "--accept", "--reason", "合理", "--by", "alice")
-    commit_file(started.root, "contracts/schema.sql", "顺便改契约", "CREATE TABLE t (id TEXT);\n")
+    commit_file(started.work, "contracts/schema.sql", "顺便改契约", "CREATE TABLE t (id TEXT);\n")
     code, out = started.run("cr", "apply", "CR-001", "--by", "alice")
     assert code == 2 and "是 L1，不能改动：contracts/schema.sql" in out
 
 
 def test_compatible_contract_change_is_verified_at_apply(started, monkeypatch):
-    commit_file(started.root, "README.md", "无关提交")  # 让契约文件先存在于 baseline 之后也无妨
+    commit_file(started.work, "README.md", "无关提交")  # 让契约文件先存在于 baseline 之后也无妨
     code, out = new_cr(started, monkeypatch, target="contract", touches=("contracts/ui-manifest.yaml",), extra=("--compatible",))
     assert code == 0, out
     c = cr(started)
@@ -183,13 +186,13 @@ def test_compatible_contract_change_is_verified_at_apply(started, monkeypatch):
     assert guard(started, monkeypatch, "architect", "contracts/ui-manifest.yaml")[0] == 0
 
     manifest = "pages:\n  - id: onboarding\n    states: [{id: ready, testid: onboarding-ready}]\n"
-    commit_file(started.root, "contracts/ui-manifest.yaml", "新增页面", manifest)
+    commit_file(started.work, "contracts/ui-manifest.yaml", "新增页面", manifest)
     assert as_agent(started, monkeypatch, "architect", "cr", "apply", "CR-001")[0] == 0
 
     # 第二个请求声称兼容，实际删了一行：落实时被发现，转人确认
     new_cr(started, monkeypatch, target="contract", touches=("contracts/ui-manifest.yaml",), extra=("--compatible",))
     as_agent(started, monkeypatch, "reviewer", "cr", "resolve", "CR-002", "--accept", "--reason", "只新增")
-    commit_file(started.root, "contracts/ui-manifest.yaml", "改名", manifest.replace("onboarding-ready", "onboarding-done"))
+    commit_file(started.work, "contracts/ui-manifest.yaml", "改名", manifest.replace("onboarding-ready", "onboarding-done"))
     code, out = as_agent(started, monkeypatch, "architect", "cr", "apply", "CR-002")
     assert code == 2 and "不向后兼容" in out and "onboarding-ready 被移除或改名" in out
     c = cr(started, "CR-002")
@@ -227,7 +230,7 @@ def test_l3_request_pauses_change_and_sends_it_back_to_design(started, monkeypat
     assert started.check()["G1"]["status"] == "pass"
     (started.dir / "intent.md").write_text((started.dir / "intent.md").read_text(encoding="utf-8") + "\n改一下\n", encoding="utf-8")
     assert started.check()["G1"]["status"] == "fail"
-    git(started.root, "checkout", "--", f"changes/{CHG}/intent.md")
+    git(started.work, "checkout", "--", f"changes/{CHG}/intent.md")
 
     assert started.run("submit")[0] == 0 and started.run("approve", "--by", "alice")[0] == 0
     started.commit_all("修改后的 spec")
@@ -235,7 +238,7 @@ def test_l3_request_pauses_change_and_sends_it_back_to_design(started, monkeypat
     assert code == 0 and "CR-001 已随上游文档的重新审批落实" in out, out
     s = started.status()
     assert (s["stage"], s["state"]) == ("develop", "in_progress")
-    assert s["baseline_commit"] == git(started.root, "rev-parse", "HEAD")
+    assert s["baseline_commit"] == git(started.work, "rev-parse", "HEAD")
     assert cr(started)["status"] == "applied" and s["change_requests"]["open"] == []
     assert set(s["tasks"]) == {"T-01", "T-02"}
     # 旧的工作区同步后继续用
@@ -417,7 +420,8 @@ def test_cancel_is_human_only_and_final(started, monkeypatch):
     assert as_agent(started, monkeypatch, "dev", "cancel", "--reason", "x")[0] == 2
     assert started.run("cancel", "--reason", "需求取消", "--by", "alice")[0] == 0
     assert started.status()["state"] == "cancelled"
-    assert started.run("cancel", "--reason", "x", "--by", "alice")[0] == 2
-    monkeypatch.chdir(started.wt("dev"))
+    assert started.run("cancel", "--reason", "x", "--by", "alice", "--change", CHG)[0] == 2
+    assert not started.wt("dev").exists() and not started.work.exists()  # 工作区随取消清理掉
     started.as_role(monkeypatch, "dev")
-    assert started.run("guard", "write", "--path", str(started.wt("dev") / "src/onboarding/a.ts"))[0] == 2
+    code, out = started.run("guard", "write", "--path", str(started.root / "src/onboarding/a.ts"))
+    assert code == 2 and "cancelled" in out

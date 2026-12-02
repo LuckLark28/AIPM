@@ -2,10 +2,12 @@
 version: 1
 project: example
 
-# 主干分支。每个变更的分支 chg/<id> 都从它切出。
+# 主干分支。每个变更的分支 chg/<id> 都从它切出；主干前进后，还没发布的变更由引擎合并主干跟上它。
 base_branch: main
 
-# develop 阶段各角色的工作区放在哪里（相对项目根目录，需被 git 忽略）
+# 各变更的工作区放在哪里（相对项目根目录，需被 git 忽略）：<worktrees_dir>/<变更>/change 是变更分支的工作区，
+# 文档、代码、合并、测试都在那里；<变更>/dev、test、e2e 是 develop 阶段各角色的。主检出不用切换分支，引擎也不动它。
+# 本文件、lanes.yaml 和 prompts/ 只从主检出读：角色在自己的工作区里改它们，不影响引擎
 worktrees_dir: .aipm/worktrees
 
 # 引擎状态：变更的 status.yaml 和变更请求、信号、候选、调度状态、埋点、健康探测和事故记录。
@@ -17,7 +19,9 @@ state:
   # 推送被拒绝（别处先推了）时自动变基重试。留空只在本地提交
   remote: ""
 
-# 引擎运行的命令。test 的退出码为 0 即视为全部测试通过（闸门 V2）
+# 引擎运行的命令。test 的退出码为 0 即视为全部测试通过（闸门 V2）。
+# 这些命令都在变更的工作区里运行（V7 的第二次在“没有这次改动的代码”的临时副本里），
+# 环境变量 AIPM_PROJECT_ROOT 是主检出，AIPM_WORKSPACE 是变更的工作区，AIPM_CHANGE 是变更 ID
 commands:
   test: ""                       # 例如 "npm test" 或 "pytest -q"
   test_timeout_seconds: 1800
@@ -102,6 +106,8 @@ always_deny:
 agents:
   # 启动一个无头的 agent 会话。引擎会设置工作目录和这些环境变量：
   #   AIPM_ROLE、AIPM_CHANGE、AIPM_STATE_ROOT  角色、变更、主检出路径（hook 靠它们判断权限；引擎状态在主检出的 .aipm/state/）
+  # 工作目录：plan、design、architect、deploy 阶段的角色在变更的工作区里；dev、test、e2e 在各自的工作区里；
+  # arbiter 在仲裁材料目录里；triager 在主检出里（它不写文件）
   #   AIPM_PROMPT_FILE、AIPM_PROMPT            这次会话的提示词（文件路径和内容）
   #   AIPM_MODEL、AIPM_EFFORT                  下面 models、efforts 里为这个角色配置的值
   #   AIPM_SESSION_ARGS                        会话参数：新会话、接续上一次会话（见 resume_roles）或不保存会话。不加引号地放进命令
@@ -179,7 +185,7 @@ monitoring:
   report_interval_minutes: 60
   default_window_days: 30
   # 指标来源。command 把一个数打印到标准输出的最后一行，{query} 会被替换成监控项的 query。
-  # 凭据通过环境变量提供，不写在这里。
+  # 凭据通过环境变量提供，不写在这里。指标、健康探测、on_incident、on_urgent 是项目级的命令，在主检出里运行
   sources:
     analytics:
       command: ""                # 例如 "scripts/metric.sh {query}"

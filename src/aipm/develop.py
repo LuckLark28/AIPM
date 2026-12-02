@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from . import permissions
-from .repo import AipmError, Change, git
+from .repo import AipmError, Change, command_env, git
 from .state import LEGACY_CHANGE_GLOBS
 
 ROLES = permissions.TASK_ROLES
@@ -20,8 +20,7 @@ def wt_branch(change_id: str, role: str) -> str:
 
 
 def wt_path(change: Change, role: str) -> Path:
-    base = change.project.config.get("worktrees_dir", ".aipm/worktrees")
-    return change.project.root / base / change.id / role
+    return change.project.worktrees_root / change.id / role
 
 
 def roles_with_tasks(change: Change) -> list[str]:
@@ -34,9 +33,9 @@ def _git_ok(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def dirty_files(change: Change) -> list[str] | None:
-    """主检出里未提交的文件。引擎状态在 .aipm/state/（被忽略），不会出现在这里。不在 git 仓库里返回 None。"""
-    root = change.project.root
-    if git(root, "rev-parse", "--git-dir") is None:
+    """变更的工作区里未提交的文件。不在 git 仓库里返回 None。"""
+    root = change.workspace
+    if not change.project.uses_git or git(root, "rev-parse", "--git-dir") is None:
         return None
     r = _git_ok(root, "status", "--porcelain", "-z", "--untracked-files=all")
     return [e[3:] for e in r.stdout.split("\0") if len(e) > 3]
@@ -64,9 +63,9 @@ def start(change: Change) -> list[dict]:
         if dirty:
             raise AipmError("开始之前请先提交：" + "、".join(dirty[:8]))
         with change.locked_status() as locked:
-            locked["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
+            locked["baseline_commit"] = git(change.workspace, "rev-parse", "HEAD")
     status = require_develop(change)
-    root = change.project.root
+    root = change.workspace
     out = []
     for role in roles_with_tasks(change):
         path, branch = wt_path(change, role), wt_branch(change.id, role)
@@ -80,7 +79,7 @@ def start(change: Change) -> list[dict]:
         out.append({
             "role": role, "path": str(path), "branch": branch, "created": created,
             "tasks": [t["id"] for t in change.trace["tasks"] if t["role"] == role],
-            "env": {"AIPM_ROLE": role, "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(root)},
+            "env": {"AIPM_ROLE": role, "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(change.project.root)},
         })
     return out
 
@@ -115,7 +114,7 @@ def commit_scope_errors(change: Change, tip: str, only_role: str | None = None, 
     tasks = {t["id"]: t for t in (change.trace or {}).get("tasks") or []}
     housekeeping = LEGACY_CHANGE_GLOBS + permissions.named(config, "upstream_docs") + permissions.named(config, "contracts")
     errs = []
-    for sha, message, files in _commits(change.project.root, base, tip, exclude):
+    for sha, message, files in _commits(change.workspace, base, tip, exclude):
         files = [f for f in files if not permissions.matches(f, housekeeping)]
         if not files:
             continue
@@ -143,7 +142,7 @@ def upstream_change_errors(change: Change, tip: str) -> list[str]:
     from . import cr  # 避免循环导入
 
     config = change.project.config
-    root = change.project.root
+    root = change.workspace
     base = change.status["baseline_commit"]
     # 三点比较：只看 tip 这一侧自分叉以来的改动，落后于 baseline 不算改动
     r = _git_ok(root, "diff", "--name-only", "-z", f"{base}...{tip}")
@@ -169,7 +168,7 @@ def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
 
     roles 指定只同步哪些角色。测试不过退回 dev 时只同步 dev：它要看到测试才能修，
     而 test、e2e 的工作区里不能出现实现代码。"""
-    root = change.project.root
+    root = change.workspace
     branch = change.status["branch"]
     notes = []
     for role in roles_with_tasks(change):
@@ -199,14 +198,8 @@ def merge_subject(change_id: str, role: str) -> str:
 
 
 def merged_tip(change: Change, role: str) -> str | None:
-    """这个角色的分支上一次合并进变更分支时的提交。进入 develop 以来没有合并过时返回 None。"""
-    root, base = change.project.root, change.status["baseline_commit"]
-    r = _git_ok(root, "log", "--first-parent", "--merges", "--format=%P%x1f%s", f"{base}..HEAD")
-    for line in r.stdout.splitlines():
-        parents, _, subject = line.partition("\x1f")
-        if subject == merge_subject(change.id, role) and len(parents.split()) == 2:
-            return parents.split()[1]
-    return None
+    """这个角色的分支上一次合并进变更分支时的提交，记在引擎状态里。进入 develop 以来没有合并过时返回 None。"""
+    return (change.status.get("merged") or {}).get(role)
 
 
 def rewritten_history_error(change: Change, role: str, branch: str) -> str | None:
@@ -214,20 +207,35 @@ def rewritten_history_error(change: Change, role: str, branch: str) -> str | Non
 
     拿掉之后两边的历史对不上：再合并要么冲突，要么悄悄保留变更分支上的旧内容，角色在自己工作区里看到的和引擎核对的不再是同一份文件。"""
     tip = merged_tip(change, role)
-    if tip is None or _git_ok(change.project.root, "merge-base", "--is-ancestor", tip, branch).returncode == 0:
+    if tip is None or _git_ok(change.workspace, "merge-base", "--is-ancestor", tip, branch).returncode == 0:
         return None
     return (f"{role} 的分支 {branch} 不再包含已经合并进变更分支的提交 {tip[:10]}：它被从历史里拿掉了（reset、rebase 或 amend）。"
             f"已经合并的提交不能改写，只能用新的提交修改。恢复办法：先用 git rev-parse HEAD 记下现在的提交号，"
             f"再 git reset --hard {tip[:10]}，然后 git checkout <记下的提交号> -- <你任务范围内的文件> 取回你的修改，作为一个新的提交提交")
 
 
+def workspace_problems(change: Change) -> list[str]:
+    """变更的工作区能不能接受合并：在、停在变更分支上、没有未提交的改动。"""
+    ws, branch = change.workspace, change.status["branch"]
+    if not (ws / ".git").exists():
+        return [f"{change.id} 的工作区 {ws} 不在了。运行任意一条带 --change {change.id} 的 aipm 命令会从分支 {branch} 重新检出"]
+    current = git(ws, "branch", "--show-current")
+    if current != branch:
+        return [f"变更的工作区 {ws} 没有停在 {branch} 上（现在是 {current or '游离状态'}）。切回去：git -C {ws} switch {branch}"]
+    dirty = dirty_files(change) or []
+    if dirty:
+        shown = "、".join(dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
+        return [f"变更的工作区 {ws} 里有未提交的改动（{shown}），合并进来的产出会和它们混在一起。提交或清理掉之后再合并"]
+    return []
+
+
 def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
     """合并前逐个分支核对。返回（要合并的角色和分支，每个角色的问题）。问题按角色分开，便于退回给对应的角色。"""
     status = require_develop(change)
-    root = change.project.root
-    current = git(root, "branch", "--show-current")
-    if current != status["branch"]:
-        raise AipmError(f"请先在主检出里切换到 {status['branch']}（当前在 {current or '游离状态'}）。")
+    root = change.workspace
+    blocked = workspace_problems(change)
+    if blocked:
+        raise AipmError(blocked[0])
     pending = sorted(t for t, s in status["tasks"].items() if s["status"] != "done")
     if pending:
         raise AipmError(f"还有未完成的任务：{', '.join(pending)}。")
@@ -255,9 +263,9 @@ def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]
 
 
 def merge(change: Change) -> list[str]:
-    """把各角色的分支合并进变更分支。合并前逐个分支核对提交。"""
+    """把各角色的分支合并进变更的工作区。合并前逐个分支核对提交。每个角色合并进来的提交记进引擎状态。"""
     branches, problems = precheck(change)
-    root = change.project.root
+    root = change.workspace
     if problems:
         raise AipmError("合并前检查未通过，未做任何合并：\n  " + "\n  ".join(p for found in problems.values() for p in found))
 
@@ -266,25 +274,29 @@ def merge(change: Change) -> list[str]:
         if _git_ok(root, "merge-base", "--is-ancestor", branch, "HEAD").returncode == 0:
             notes.append(f"{role}：已合并过，跳过")
             continue
+        tip = git(root, "rev-parse", branch)
         r = _git_ok(root, "merge", "--no-ff", "-m", merge_subject(change.id, role), branch)
         if r.returncode != 0:
             conflicts = _git_ok(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git_ok(root, "merge", "--abort")
             raise AipmError(f"合并 {role} 时冲突，已撤销这次合并：{', '.join(conflicts) or r.stderr.strip()}\n"
                             "  三个角色的文件范围本不该重叠。这说明任务划分有问题，需要回 architect 调整。")
+        with change.locked_status() as status:
+            status.setdefault("merged", {})[role] = tip
         notes.append(f"{role}：已合并 {branch}")
     return notes
 
 
 def run_tests(change: Change) -> tuple[bool, str]:
-    """运行 aipm.yaml 里配置的测试命令。返回 (是否通过, 说明)。"""
+    """在变更的工作区里运行 aipm.yaml 里配置的测试命令。返回 (是否通过, 说明)。"""
     commands = change.project.config.get("commands") or {}
     command = commands.get("test")
     if not command:
         return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
     timeout = commands.get("test_timeout_seconds", 1800)
     try:
-        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=timeout)
+        r = subprocess.run(command, shell=True, cwd=change.workspace, env=command_env(change.project, change),
+                           capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"测试命令超过 {timeout} 秒未结束：{command}"
     if r.returncode == 0:

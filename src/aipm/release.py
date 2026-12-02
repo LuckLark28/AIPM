@@ -2,7 +2,8 @@
 
 每个变更在 deploy 阶段必须有一份发布方案（deploy-plan.yaml），其中包含回滚命令。
 人确认发布时批准的是一个提交，引擎之后执行的发布和回滚命令都从那个提交里的方案读取，
-所以批准之后再改方案不会影响实际执行的内容。
+并且在一个停在那个提交上的临时工作区里执行，所以批准之后再改方案或脚本不会影响实际执行的内容，
+主检出和变更的工作区里有什么也不影响。
 
 执行发布和回滚的是确定性的命令，需要生产凭据，只能由人或 CI 触发，agent 会话不能触发。
 """
@@ -16,8 +17,8 @@ from pathlib import Path
 
 import yaml
 
-from . import develop, permissions
-from .repo import parse_yaml, AipmError, Change, git, load_yaml, now, schema_errors
+from . import develop, permissions, workspace
+from .repo import parse_yaml, AipmError, Change, command_env, git, load_yaml, now, schema_errors
 from .state import LEGACY_GLOBS
 
 PLAN = "deploy-plan.yaml"
@@ -94,7 +95,7 @@ def plan_errors(change: Change) -> list[str]:
         return errs
     if plan["change_id"] != change.id:
         errs.append(f"{PLAN} 的 change_id 应为 {change.id}")
-    root = change.project.root
+    root = change.workspace
     dirty = set(develop.dirty_files(change) or [])
     for label, section in (("发布", "deploy"), ("发布后检查", "verify"), ("回滚", "rollback")):
         command = (plan.get(section) or {}).get("command") or ""
@@ -113,7 +114,8 @@ def plan_errors(change: Change) -> list[str]:
         errs.append("回滚方案没有写步骤说明")
     rehearsal = (plan["rollback"].get("rehearsal_command") or "").strip()
     if not errs and rehearsal:
-        r = subprocess.run(rehearsal, shell=True, cwd=root, capture_output=True, text=True, errors="replace", timeout=1800)
+        r = subprocess.run(rehearsal, shell=True, cwd=root, env=command_env(change.project, change),
+                           capture_output=True, text=True, errors="replace", timeout=1800)
         if r.returncode != 0:
             tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
             errs.append(f"回滚演练失败（退出码 {r.returncode}）：{rehearsal}\n{tail}")
@@ -129,9 +131,19 @@ def approved_release(status: dict) -> dict | None:
     return latest
 
 
+def target(change: Change, commit: str | None = None) -> str | None:
+    """要发布的提交：指定的，或变更分支现在的提交。变更关闭后分支可能已经删了，就是被确认的那个提交。"""
+    root, branch = change.project.root, change.status["branch"]
+    found = git(root, "rev-parse", "--verify", "--quiet", f"{commit or 'refs/heads/' + branch}^{{commit}}")
+    if found or commit:
+        return found
+    release = approved_release(change.status)
+    return release["commit"] if release and release["decision"] == "approved" else None
+
+
 def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     """target 这个提交是否已被人确认发布。引擎状态不在代码分支上，被确认之后代码分支上不该再有任何改动；
-    只有一个例外：迁移时删除旧位置状态文件的提交。"""
+    只有一个例外：迁移时删除旧位置状态文件的提交。被确认的提交还必须包含现在的主干，否则发布会盖掉先发布的变更。"""
     root = change.project.root
     release = approved_release(change.status)
     if release is None:
@@ -141,6 +153,11 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     approved = release["commit"]
     if git(root, "merge-base", "--is-ancestor", approved, target) is None:
         return False, f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里", None
+    base = change.project.base
+    trunk = git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}")
+    if trunk and git(root, "merge-base", "--is-ancestor", trunk, approved) is None:
+        return False, (f"被确认的提交 {approved[:8]} 不包含主干 {base} 现在的提交 {trunk[:8]}：确认之后别的变更先发布了，"
+                       f"照原样发布会把它们盖掉。这次确认作废，变更要跟上主干、重新过 deploy 闸门并重新确认"), None
     diff = git(root, "diff", "--name-only", approved, target) or ""
     extra = [f for f in diff.splitlines() if f and not permissions.matches(f, LEGACY_GLOBS)]
     if extra:
@@ -148,9 +165,11 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     return True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}", release
 
 
-def _execute(change: Change, command: str, timeout: int = 3600) -> tuple[bool, str]:
+def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = 3600) -> tuple[bool, str]:
+    """在停在被确认的提交上的临时工作区里执行。主检出和变更的工作区的位置在环境变量里。"""
+    env = command_env(change.project, change, AIPM_RELEASE_COMMIT=commit)
     try:
-        r = subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=timeout)
+        r = subprocess.run(command, shell=True, cwd=tree, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"超过 {timeout} 秒未结束：{command}"
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-10:])
@@ -177,21 +196,26 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
     """执行被确认的发布方案。发布或发布后检查失败时立即回滚。返回 (是否成功, 说明)。"""
     plan, commit = approved_plan(change)
     notes = []
-    ok, detail = _execute(change, plan["deploy"]["command"])
-    record(change, "deploy", ok, by, detail, commit)
-    notes.append(("发布成功：" if ok else "发布失败：") + detail)
-    verify = ((plan.get("verify") or {}).get("command") or "").strip()
-    if ok and verify:
-        ok, detail = _execute(change, verify)
-        record(change, "verify", ok, by, detail, commit)
-        notes.append(("发布后检查通过：" if ok else "发布后检查失败：") + detail)
+    with workspace.release_tree(change, commit) as tree:
+        ok, detail = _execute(change, plan["deploy"]["command"], tree, commit)
+        record(change, "deploy", ok, by, detail, commit)
+        notes.append(("发布成功：" if ok else "发布失败：") + detail)
+        verify = ((plan.get("verify") or {}).get("command") or "").strip()
+        if ok and verify:
+            ok, detail = _execute(change, verify, tree, commit)
+            record(change, "verify", ok, by, detail, commit)
+            notes.append(("发布后检查通过：" if ok else "发布后检查失败：") + detail)
     return ok, notes
 
 
 def rollback(change: Change, by: str, reason: str) -> tuple[bool, str]:
     """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。"""
     plan, commit = approved_plan(change)
-    ok, detail = _execute(change, plan["rollback"]["command"])
+    try:
+        with workspace.release_tree(change, commit) as tree:
+            ok, detail = _execute(change, plan["rollback"]["command"], tree, commit)
+    except AipmError as e:  # 检出不了被确认的提交，回滚命令没有执行：按回滚失败处理，调用方会发起紧急处理
+        ok, detail = False, str(e)
     record(change, "rollback", ok, by, detail, commit, reason)
     if ok:
         with change.locked_status() as status:

@@ -35,6 +35,7 @@ from aipm.release import script_path  # noqa: E402
 
 CHG = "CHG-0001"
 STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，不在主检出的改动里
+WORK = Path(".aipm") / "worktrees" / CHG / "change"  # 变更的工作区：文档、代码和提交都在这里，主检出一直停在主干上
 DIFF_LINES = 200  # 审批时最多显示多少行未提交的改动
 # 只给 releaser 的命令权限：让它能自己测试写好的脚本。不放开发布和回滚脚本，避免在会话里直接动主干。
 # 这只防误操作，不是安全边界：脚本内容是 releaser 自己写的
@@ -121,8 +122,12 @@ class Run:
 
     # ---------- 基础 ----------
 
-    def sh(self, *cmd: str, check: bool = True) -> subprocess.CompletedProcess:
-        r = subprocess.run(cmd, cwd=self.root, env=self.env, capture_output=True, text=True)
+    @property
+    def work(self) -> Path:
+        return self.root / WORK
+
+    def sh(self, *cmd: str, check: bool = True, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        r = subprocess.run(cmd, cwd=cwd or self.root, env=self.env, capture_output=True, text=True)
         if check and r.returncode != 0:
             raise SystemExit(f"命令失败：{' '.join(cmd)}\n{r.stdout}{r.stderr}")
         return r
@@ -195,16 +200,16 @@ class Run:
         self.sh("git", "add", "-A")
         self.sh("git", "commit", "-q", "-m", "初始项目")
 
-        # 以提需求的人的身份写 intent
+        # 以提需求的人的身份写 intent：在变更的工作区里写、提交
         self.aipm("new", "--title", "给 textkit 加 slugify 函数", "--by", self.args.approver)
-        intent = self.root / "changes" / CHG / "intent.md"
+        intent = self.work / "changes" / CHG / "intent.md"
         head = intent.read_text(encoding="utf-8").split("\n---\n", 1)[0] + "\n---\n"
         intent.write_text(head + INTENT, encoding="utf-8")
-        trace = self.root / "changes" / CHG / "trace.yaml"
+        trace = self.work / "changes" / CHG / "trace.yaml"
         trace.write_text(yaml.safe_dump({"change_id": CHG, "success_criteria": SUCCESS}, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        self.sh("git", "add", "-A")
-        self.sh("git", "commit", "-q", "-m", "intent")
-        r = self.aipm("submit", check=False)
+        self.sh("git", "add", "-A", cwd=self.work)
+        self.sh("git", "commit", "-q", "-m", "intent", cwd=self.work)
+        r = self.aipm("submit", "--change", CHG, check=False)
         if r.returncode != 0:
             raise SystemExit(f"预置的 intent 没有通过 plan 阶段的闸门，脚本需要更新：\n{r.stdout}")
         self.note("项目已建好，intent 已提交，等待审批")
@@ -212,7 +217,7 @@ class Run:
     # ---------- 人工审批 ----------
 
     def show(self, rel: str, limit: int = 60) -> None:
-        path = self.root / rel
+        path = self.work / rel
         if not path.is_file():
             return
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -231,7 +236,7 @@ class Run:
             self.show(prefix + "tech-plan.md", 120)
         elif stage == "deploy":
             self.show(prefix + "deploy-plan.yaml")
-            plan = yaml.safe_load((self.root / prefix / "deploy-plan.yaml").read_text(encoding="utf-8")) or {}
+            plan = yaml.safe_load((self.work / prefix / "deploy-plan.yaml").read_text(encoding="utf-8")) or {}
             commands = [(plan.get(section) or {}).get("command") for section in ("deploy", "verify", "rollback")]
             commands.append((plan.get("rollback") or {}).get("rehearsal_command"))
             for script in dict.fromkeys(script_path(c or "") for c in commands):
@@ -240,18 +245,18 @@ class Run:
             say("\n注意：批准只是确认发布。这个脚本不会执行上面的发布脚本。")
 
     def show_uncommitted(self) -> bool:
-        """显示发布确认之前还没提交的改动。引擎状态不在主检出里，不会出现在这里。没有时返回 False。"""
+        """显示发布确认之前变更工作区里还没提交的改动。引擎状态不在这里。没有时返回 False。"""
         git = ("git", "-c", "core.quotepath=off")
-        listed = self.sh(*git, "status", "--porcelain", "--untracked-files=all").stdout.rstrip()
+        listed = self.sh(*git, "status", "--porcelain", "--untracked-files=all", cwd=self.work).stdout.rstrip()
         if not listed:
             return False
         say("\n注意：工作区有未提交的改动。要批准就得先提交它们，它们会进入被确认发布的版本：")
         say(listed)
-        diff = self.sh(*git, "diff", "HEAD").stdout.rstrip().splitlines()  # 包括文件权限的变化
+        diff = self.sh(*git, "diff", "HEAD", cwd=self.work).stdout.rstrip().splitlines()  # 包括文件权限的变化
         if diff:
             say("\n".join(diff[:DIFF_LINES]))
         if len(diff) > DIFF_LINES:
-            say(f"（只显示前 {DIFF_LINES} 行，共 {len(diff)} 行。完整内容：git -C {shlex.quote(str(self.root))} diff HEAD）")
+            say(f"（只显示前 {DIFF_LINES} 行，共 {len(diff)} 行。完整内容：git -C {shlex.quote(str(self.work))} diff HEAD）")
         for line in listed.splitlines():
             if line.startswith("?? "):
                 self.show(line[3:])
@@ -289,17 +294,17 @@ class Run:
             rejected = self.decide(f"提交上面这些改动并批准 {stage} 阶段吗？" if dirty else f"批准 {stage} 阶段吗？")
         if rejected is None:
             if dirty:
-                self.sh("git", "add", "-A")
-                self.sh("git", "commit", "-q", "-m", "发布确认前提交工作区改动")
-                self.note("发布确认前提交了工作区改动")
-            r = self.aipm("approve", "--by", self.args.approver, check=False)
+                self.sh("git", "add", "-A", cwd=self.work)
+                self.sh("git", "commit", "-q", "-m", "发布确认前提交工作区改动", cwd=self.work)
+                self.note("发布确认前提交了变更工作区里的改动")
+            r = self.aipm("approve", "--change", CHG, "--by", self.args.approver, check=False)
             output = (r.stdout + r.stderr).strip()
             if r.returncode != 0:
                 say(output)
             verdict = "人批准了" if r.returncode == 0 else "批准没有成功："
             self.note(f"{verdict} {stage}：{output.splitlines()[0] if output else ''}")
             return r.returncode == 0
-        self.aipm("reject", "--by", self.args.approver, "--reason", rejected)
+        self.aipm("reject", "--change", CHG, "--by", self.args.approver, "--reason", rejected)
         self.note(f"人驳回了 {stage}：{rejected}")
         return True
 
@@ -382,7 +387,7 @@ class Run:
             c = yaml.safe_load(path.read_text(encoding="utf-8"))
             lines.append(f"- 变更请求 {c['id']}（{c['level']}，{c['status']}，{c['raised_by']} 提出）：{c['claim']}")
         lines += ["", "## 埋点汇总（aipm stats）", "", "```", self.aipm("stats", check=False).stdout.strip(), "```"]
-        log = self.sh("git", "log", "--oneline", "--all", "-30", check=False).stdout.strip()
+        log = self.sh("git", "log", "--oneline", "--all", "--exclude=refs/heads/aipm-state", "-30", check=False).stdout.strip()
         lines += ["", "## 提交记录", "", "```", log, "```", ""]
         out = self.root / ".aipm" / "run-report.md"
         out.parent.mkdir(exist_ok=True)

@@ -38,13 +38,16 @@ def load_tasks(project: Project, smoke: bool = False, only: list[str] | None = N
     return tasks
 
 
-def config_hash(project: Project) -> str:
-    """当前 AI 配置的指纹。回归结果只对产生它的那份配置有效。"""
+def config_hash(project: Project, root: Path | None = None) -> str:
+    """root（默认主检出）里那份 AI 配置的指纹。回归结果只对产生它的那份配置有效。
+
+    R3 核对的是变更的工作区里的那一份：那是这个变更要发布的配置。"""
+    root = root or project.root
     globs = permissions.named(project.config, "ai_config")
-    listed = _git(project.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout.split("\0")
+    listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout.split("\0")
     digest = hashlib.sha256()
     for rel in sorted(f for f in listed if f and permissions.matches(f, globs)):
-        path = project.root / rel
+        path = root / rel
         if path.is_file():
             digest.update(rel.encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()
@@ -147,7 +150,7 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def run(project: Project, tasks: list[dict], runs: int | None, smoke: bool) -> dict:
+def run(project: Project, tasks: list[dict], runs: int | None, smoke: bool, root: Path | None = None) -> dict:
     settings = project.config.get("evals") or {}
     command = settings.get("agent_command")
     if not command:
@@ -156,7 +159,7 @@ def run(project: Project, tasks: list[dict], runs: int | None, smoke: bool) -> d
         raise AipmError("没有要运行的回归任务。任务文件放在 evals/ 目录下。")
     configured = settings.get("runs_per_task", 3)
     runs = runs or configured
-    result = {"at": now(), "config_hash": config_hash(project), "smoke": smoke, "runs_per_task": runs, "tasks": {}}
+    result = {"at": now(), "config_hash": config_hash(project, root), "smoke": smoke, "runs_per_task": runs, "tasks": {}}
     passes = 0
     regressions = []
     for task in tasks:

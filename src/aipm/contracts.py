@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from . import permissions
-from .repo import parse_yaml, Change
+from .repo import parse_yaml, Change, command_env
 
 API, SCHEMA, UI = "contracts/api.openapi.yaml", "contracts/schema.sql", "contracts/ui-manifest.yaml"
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
@@ -239,8 +239,8 @@ def _current(root: Path, rel: str) -> str | None:
 
 
 def breaking_since(change: Change, rev: str) -> dict[str, list[str]]:
-    """工作区里的契约相对 rev 的不兼容改动，按文件分组。旧版本不存在的文件不算。"""
-    root = change.project.root
+    """变更的工作区里的契约相对 rev 的不兼容改动，按文件分组。旧版本不存在的文件不算。"""
+    root = change.workspace
     out: dict[str, list[str]] = {}
     for rel, kind in ((API, "api"), (UI, "ui"), (SCHEMA, "schema")):
         old, new = _at(root, rev, rel), _current(root, rel)
@@ -265,12 +265,13 @@ def breaking_since(change: Change, rev: str) -> dict[str, list[str]]:
 # ---------- 实现与契约的一致性 ----------
 
 def _run(change: Change, command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(command, shell=True, cwd=change.project.root, capture_output=True, text=True, errors="replace", timeout=600)
+    return subprocess.run(command, shell=True, cwd=change.workspace, env=command_env(change.project, change),
+                          capture_output=True, text=True, errors="replace", timeout=600)
 
 
 def conformance(change: Change) -> tuple[list[str], list[str]]:
-    """返回 (不一致的问题, 说明)。检查不了又没有明确放弃的契约算问题。"""
-    root = change.project.root
+    """变更的工作区里的实现和契约是否一致。返回 (不一致的问题, 说明)。检查不了又没有明确放弃的契约算问题。"""
+    root = change.workspace
     config = change.project.config
     commands = config.get("commands") or {}
     skip = set((config.get("conformance") or {}).get("skip") or [])

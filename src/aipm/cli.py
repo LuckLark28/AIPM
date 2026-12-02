@@ -27,12 +27,12 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, health, maintain, release
+from . import agents, contracts, evals, health, maintain, release, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
-from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
-                   resource_root, sha256)
+from .repo import (STAGES, AipmError, Change, Project, command_env, dump_yaml, find_project_root, find_work_root, git,
+                   now, resource_root, sha256)
 
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
@@ -83,10 +83,11 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
         dirty = develop.dirty_files(change)
         if dirty:
             shown = "、".join(dirty[:8]) + (f" 等 {len(dirty)} 个文件" if len(dirty) > 8 else "")
-            raise AipmError("进入 develop 前，上游文档和契约必须已提交：三个开发工作区都从这个提交检出，"
-                            f"未提交的内容它们看不到。\n  未提交：{shown}")
-        status["baseline_commit"] = git(change.project.root, "rev-parse", "HEAD")
+            raise AipmError("进入 develop 前，上游文档和契约必须已提交：三个开发工作区都从变更工作区的这个提交检出，"
+                            f"未提交的内容它们看不到。\n  在 {change.workspace} 里未提交：{shown}")
+        status["baseline_commit"] = git(change.workspace, "rev-parse", "HEAD") if change.project.uses_git else None
         status.pop("rework", None)
+        status.pop("merged", None)
         trace = change.trace or {}
         # 因变更请求退回后重新进入时，保留没有被作废的任务和测试的状态
         old_tasks, old_tests = status["tasks"], status["tests"]
@@ -189,7 +190,9 @@ def _create_change(args) -> dict:
                             "。\n  用 aipm candidate approve 或 aipm candidate reject 处理它们。")
     change_id = project.next_change_id()
     change = Change(project, change_id)
-    change.dir.mkdir(parents=True)
+    if project.uses_git:  # 从主干建变更分支和它的工作区。主检出不动
+        workspace.create(project, change_id)
+    change.dir.mkdir(parents=True, exist_ok=True)
 
     template = lane.get("intent_template") or ("intent-lite.md" if hotfix else "intent.md")
     text = _from_template(template).replace("<标题>", args.title, 1)
@@ -235,24 +238,17 @@ def _create_change(args) -> dict:
     change.save_status(status)
     maintain.mark_handled(project, args.ref or [], change_id)
 
-    notes = []
-    if not args.no_branch:
-        if git(project.root, "rev-parse", "--git-dir") is None:
-            notes.append("当前目录不是 git 仓库，未创建分支")
-        else:
-            # 总是从主干切出，保证各变更互相独立
-            base = project.config.get("base_branch", "main")
-            if git(project.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}") is None:
-                notes.append(f"主干分支 {base} 不存在（或还没有提交），未创建分支。可在 aipm.yaml 的 base_branch 里修改")
-            elif git(project.root, "switch", "-c", branch, base) is None:
-                notes.append(f"从 {base} 创建分支 {branch} 失败，请手动处理")
-            else:
-                notes.append(f"已从 {base} 切出并切换到分支 {branch}")
-    rel = change.dir.relative_to(project.root)
-    text = "\n".join([f"已创建 {change_id}：{rel}/",
-                      "下一步：提交这些文件，然后运行 aipm develop start" if hotfix else
-                      f"下一步：填写 {rel}/intent.md 和 trace.yaml 的 success_criteria，然后运行 aipm submit", *notes])
-    return {"change_id": change_id, "dir": str(rel), "notes": notes, "text": text}
+    notes, docs = [], f"changes/{change_id}"
+    if project.uses_git:
+        notes.append(f"变更的工作区：{change.workspace}（分支 {branch}，从 {project.base} 切出）。文档、代码和提交都在那里，主检出不用切换分支")
+    else:
+        notes.append("当前目录不是 git 仓库：没有变更分支，也没有单独的工作区，文档就在项目目录里")
+    where = f"在 {change.workspace} 里"
+    text = "\n".join([f"已创建 {change_id}：{change.dir}/",
+                      f"下一步：{where}提交这些文件，然后运行 aipm develop start --change {change_id}" if hotfix else
+                      f"下一步：{where}填写 {docs}/intent.md 和 trace.yaml 的 success_criteria，提交后运行 aipm submit --change {change_id}",
+                      *notes])
+    return {"change_id": change_id, "dir": str(change.dir), "workspace": str(change.workspace), "notes": notes, "text": text}
 
 
 def cmd_status(args) -> int:
@@ -351,14 +347,17 @@ def _record(change: Change, status: dict, stage: str, decision: str, by: str, co
             status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
                                         "decision": decision, "by": by, "at": now(), "comment": comment})
     if stage == "deploy":
-        # 发布确认针对的是一个提交：CI 只发布被批准的那个提交
-        head = git(change.project.root, "rev-parse", "HEAD")
+        # 发布确认针对的是一个提交：变更工作区现在的提交。CI 只发布被批准的那个提交
+        head = workspace.head(change) if change.project.uses_git else None
         if head is None:
             raise AipmError("发布确认需要 git 仓库：批准的是一个具体的提交。")
         if decision == "approved":
             dirty = develop.dirty_files(change)
             if dirty:
-                raise AipmError("确认发布之前，工作区的改动必须已提交：" + "、".join(dirty[:8]))
+                raise AipmError(f"确认发布之前，变更工作区 {change.workspace} 里的改动必须已提交：" + "、".join(dirty[:8]))
+            if workspace.behind(change):
+                raise AipmError(f"主干 {change.project.base} 在这个变更切出之后又前进了，现在的提交发布不了（会盖掉先发布的变更）。"
+                                f"运行 aipm dispatch --change {change.id}：引擎会把主干合进变更的工作区并重新过 deploy 闸门，之后再批准")
         status["approvals"].append({"stage": stage, "artifact": "release", "commit": head,
                                     "sha256": hashlib.sha256(head.encode()).hexdigest(),
                                     "decision": decision, "by": by, "at": now(), "comment": comment})
@@ -392,6 +391,7 @@ def cmd_approve(args) -> int:
     if stage == "deploy" and (change.lane.get("followup") or {}).get("postmortem_candidate"):
         cand = maintain.open_postmortem(change.project, change, by="engine")
         notes.append(f"已起草复盘 {cand['id']}，需要在 {cand['due_at']} 之前处理，否则不能再开新的 hotfix")
+    notes += workspace.close(change)
     emit(args, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "notes": notes},
          f"{change.id}：已批准 {stage}；" + "；".join(notes))
     return 0
@@ -659,9 +659,9 @@ def cmd_deploy_ready(args) -> int:
     """供 CI 的发布作业调用：这个提交是否已被人确认发布。只有引擎状态和变更请求的后续提交不影响结论。"""
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
-    target = git(project.root, "rev-parse", args.commit or "HEAD")
+    target = release.target(change, args.commit)
     if target is None:
-        raise AipmError(f"找不到提交 {args.commit or 'HEAD'}。")
+        raise AipmError(f"找不到提交 {args.commit or change.status['branch']}。")
     ok, why, _ = release.ready(change, target)
     emit(args, {"change_id": change.id, "ready": ok, "commit": target, "reason": why},
          f"{change.id}：{'可以发布' if ok else '不能发布'}。{why}")
@@ -674,14 +674,14 @@ def _escalate(project: Project, change: Change, reason: str, detail: str) -> dic
                           summary=f"{change.id} 回滚失败，线上仍处于故障状态。回滚原因：{reason}。{detail.splitlines()[0]}")
     created = _create_change(argparse.Namespace(
         title=f"紧急：{change.status['title']} 回滚失败", origin="incident", ref=[sig["id"]], lane="hotfix",
-        reason=f"{change.id} 回滚失败，引擎自动发起", by="engine", no_branch=True,
+        reason=f"{change.id} 回滚失败，引擎自动发起", by="engine",
         rollback="attempted", scope=None, test_path=None, auto=True))
     hook = (project.config.get("monitoring") or {}).get("on_urgent")
     hook_ok = None
     if hook:
         import subprocess
         r = subprocess.run(hook, shell=True, cwd=project.root, timeout=600,
-                           env={**os.environ, "AIPM_URGENT_CHANGE": created["change_id"], "AIPM_URGENT_SIGNAL": sig["id"]})
+                           env=command_env(project, AIPM_URGENT_CHANGE=created["change_id"], AIPM_URGENT_SIGNAL=sig["id"]))
         hook_ok = r.returncode == 0
     return {"signal": sig["id"], "hotfix": created["change_id"], "hook_ok": hook_ok}
 
@@ -706,8 +706,8 @@ def cmd_deploy_run(args) -> int:
     _refuse_agents()
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
-    target = git(project.root, "rev-parse", "HEAD")
-    ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里", None)
+    target = release.target(change) if project.uses_git else None
+    ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里，或找不到要发布的提交", None)
     if not ok:
         raise AipmError(f"{change.id} 不能发布：{why}")
     by = _actor(args)
@@ -716,6 +716,7 @@ def cmd_deploy_run(args) -> int:
     if not ok:
         rolled, more, urgent = _rollback(project, change, by, "发布失败")
         notes += more
+    notes += workspace.sweep(project)  # 完成了的变更（没有 maintain 阶段的通道）发布进了主干：现在可以清理
     emit(args, {"change_id": change.id, "deployed": ok, "notes": notes, "urgent": urgent}, "\n".join(notes))
     return 0 if ok else 1
 
@@ -749,7 +750,7 @@ def cmd_hotfix_scope(args) -> int:
         status["tasks"] = {t["id"]: {"status": "pending", "blocked_by": None} for t in trace["tasks"]}
         status["tests"] = {"TS-01": {"status": "pending", "fix_attempts": 0, "disputes": 0}}
     emit(args, {"change_id": change.id, "scope": args.scope, "test_path": args.test_path},
-         f"{change.id}：范围已划定。下一步：提交这些文件，然后运行 aipm develop start")
+         f"{change.id}：范围已划定。下一步：在 {change.workspace} 里提交 changes/{change.id}/trace.yaml，然后运行 aipm develop start --change {change.id}")
     return 0
 
 
@@ -764,6 +765,7 @@ def cmd_outcome_set(args) -> int:
     if signal_id:
         text += f"已生成信号 {signal_id}，进入候选池。"
     text += f"还在等待评估：{', '.join(left)}" if left else "全部成功标准都有结论，变更已关闭。"
+    text += "".join(f"\n{n}" for n in workspace.close(change))
     emit(args, {"change_id": change.id, "outcome": status["outcome"], "state": status["state"], "signal": signal_id}, text)
     return 0
 
@@ -804,12 +806,17 @@ def cmd_contract_diff(args) -> int:
     return 1 if problems else 0
 
 
+def _config_root(project: Project, change_id: str | None) -> Path | None:
+    """回归针对哪一份 AI 配置：指定了变更就是它工作区里的那份（它要发布的），否则是主检出里的。"""
+    return project.change(change_id).workspace if change_id else None
+
+
 def cmd_eval_run(args) -> int:
     project = Project(find_project_root())
     tasks = evals.load_tasks(project, smoke=args.smoke, only=args.task)
     if args.smoke and not tasks:
         raise AipmError("aipm.yaml 的 evals.smoke 里没有列出任何任务。")
-    result = evals.run(project, tasks, args.runs, smoke=args.smoke)
+    result = evals.run(project, tasks, args.runs, smoke=args.smoke, root=_config_root(project, args.change))
     lines = [f"AI 配置回归：{len(result['tasks'])} 个任务，每个 {result['runs_per_task']} 次"]
     for task_id, r in result["tasks"].items():
         base = f"，基线 {r['baseline']}" if r["baseline"] is not None else ""
@@ -828,7 +835,7 @@ def cmd_eval_run(args) -> int:
 def cmd_eval_status(args) -> int:
     """当前的 AI 配置是否已有达标的回归结果。供 CI 判断要不要重跑。"""
     project = Project(find_project_root())
-    current, latest = evals.config_hash(project), evals.latest(project)
+    current, latest = evals.config_hash(project, _config_root(project, args.change)), evals.latest(project)
     fresh = bool(latest) and latest["config_hash"] == current
     ok = fresh and latest["passed"]
     why = "还没有运行过" if latest is None else ("结果对应的是旧的配置" if not fresh else ("达标" if ok else "未达标"))
@@ -960,7 +967,7 @@ def cmd_candidate_approve(args) -> int:
     origin = next(t for t in ("postmortem", "incident", "metrics", "ticket", "feedback") if t in types)
     created = _create_change(argparse.Namespace(
         title=c["title"].removeprefix("复盘："), origin=origin, ref=[s["signal"] for s in c["sources"]],
-        lane=args.lane or c["suggested_lane"], reason=f"来自候选 {c['id']}", by=by, no_branch=args.no_branch,
+        lane=args.lane or c["suggested_lane"], reason=f"来自候选 {c['id']}", by=by,
         rollback=None, scope=None, test_path=None))
     maintain.decide(project, c["id"], approved=True, by=by, reason=args.reason or "", change_id=created["change_id"])
     change = project.change(created["change_id"])
@@ -1122,6 +1129,7 @@ def cmd_monitor_run(args) -> int:
             lines.append(f"  新信号：{', '.join(new)}")
     if not reports:
         lines.append("没有处于 maintain 阶段的变更。")
+    lines += workspace.sweep(project)  # 观察期结束、关闭了的变更
     emit(args, {"reports": reports}, "\n".join(lines))
     return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
 
@@ -1135,6 +1143,8 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
         if job.action == "start":
             infos = develop.start(change)
             return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
+        if job.action == "catch_up":
+            return {"key": job.key, **_catch_up(change)}
         if job.action == "upgrade_lane":
             found = agents.lane_upgrade(change)
             if found is None:
@@ -1144,10 +1154,28 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
             return {"key": job.key, "ok": True, "note": "；".join(notes) + f"。原因：{found[1]}"}
         return {"key": job.key, **_merge_and_submit(change)}
     except AipmError as e:
-        if job.action != "merge_submit" or project.change(job.change_id).status["state"] != "in_progress":
+        state = project.change(job.change_id).status["state"]
+        if job.action == "catch_up" and state in ("in_progress", "awaiting_approval"):
+            return {"key": job.key, **_hand_to_human(change, "跟上主干时合并不了，重试解决不了", {"跟上主干": [str(e)]}, {}, str(e))}
+        if job.action != "merge_submit" or state != "in_progress":
             return {"key": job.key, "ok": False, "note": str(e)}
-        # 合并不了（冲突、检出的分支不对）不是重试能解决的，也没有哪个角色能修
+        # 合并不了（冲突、工作区不对）不是重试能解决的，也没有哪个角色能修
         return {"key": job.key, **_hand_to_human(change, "引擎合并各角色的产出时出错，重试解决不了", {"合并": [str(e)]}, {}, str(e))}
+
+
+def _catch_up(change: Change) -> dict:
+    """主干前进了：把它合进变更的工作区，重新过当前阶段的闸门。
+
+    合并之后测试或契约一致性（R1、R2）不过，是两个各自通过了闸门的变更合在一起出的问题，哪个角色都修不了：交给人。
+    其余没通过的项照常留给这个阶段的角色（启动它时写进任务说明），审批时也会重新核对。"""
+    note = workspace.catch_up(change)
+    stage = change.status["stage"]
+    results = gates.run(change, stage)
+    failed = {r.id: r.messages for r in results if r.status == "fail"}
+    combined = {k: v for k, v in failed.items() if k in ("R1", "R2")}
+    if combined:
+        return _hand_to_human(change, "跟上主干之后 deploy 阶段的闸门没有通过", combined, {r.id: r.title for r in results}, note)
+    return {"ok": True, "note": note + "。重新过 " + stage + " 阶段的闸门：" + ("全部通过" if not failed else "没通过的 " + "、".join(failed))}
 
 
 def _send_back(change: Change, role: str, kind: str, reasons: list[str]) -> tuple[bool, str]:
@@ -1350,6 +1378,11 @@ def _dispatch(args, project: Project) -> int:
     rounds, lines = [], []
     for number in range(1, (args.rounds or 1) + 1):
         lines.append(f"第 {number} 轮：")
+        if not args.dry_run:  # 工作区丢了的找回来，关闭了的清理掉
+            for cid in project.change_ids():
+                if project.change(cid).live:
+                    workspace.ensure(project.change(cid))
+            lines += [f"  {n}" for n in workspace.sweep(project)]
         drained = drain()  # 上一次调用留下的
         jobs, waiting = agents.plan(project, args.change, args.role)
         errors = agents.load_state(project).get("_outbox_errors") or {}
@@ -1529,7 +1562,9 @@ def cmd_cancel(args) -> int:
         if status["state"] in ("done", "cancelled"):
             raise AipmError(f"{change.id} 已经是 {status['state']}。")
         status["state"], status["blocked_reason"] = "cancelled", f"{by} 取消：{args.reason}"
-    emit(args, {"change_id": change.id, "state": "cancelled"}, f"{change.id}：已取消。理由：{args.reason}")
+    notes = workspace.close(change)
+    emit(args, {"change_id": change.id, "state": "cancelled", "notes": notes},
+         "\n".join([f"{change.id}：已取消。理由：{args.reason}", *notes]))
     return 0
 
 
@@ -1553,7 +1588,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--lane", default="feature", choices=["hotfix", "minor", "feature", "critical"])
     s.add_argument("--reason", help="选择该通道的理由")
     s.add_argument("--by", help="创建人；默认取 git 用户名")
-    s.add_argument("--no-branch", action="store_true", help="不创建 git 分支")
     s.add_argument("--rollback", choices=["attempted", "inapplicable"], help="hotfix：回滚已尝试无效，或不适用")
     s.add_argument("--scope", action="append", metavar="GLOB", help="hotfix：允许修改的实现文件，可重复")
     s.add_argument("--test-path", metavar="PATH", help="hotfix：回归测试文件的路径")
@@ -1672,11 +1706,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("eval", help="AI 配置回归").add_subparsers(dest="eval_command", required=True)
     s = ev.add_parser("run", parents=[common], help="运行回归任务")
+    s.add_argument("--change", metavar="CHG", help="结果记在这个变更工作区里的那份 AI 配置名下（闸门 R3 核对的就是它）；默认是主检出里的")
     s.add_argument("--smoke", action="store_true", help="只运行 aipm.yaml 的 evals.smoke 里列出的任务")
     s.add_argument("--task", action="append", metavar="EVAL-NNNN", help="只运行指定任务，可重复")
     s.add_argument("--runs", type=int, help="每个任务运行几次；默认取配置")
     s.set_defaults(func=cmd_eval_run)
-    ev.add_parser("status", parents=[common], help="当前配置是否已有达标的回归结果").set_defaults(func=cmd_eval_status)
+    s = ev.add_parser("status", parents=[common], help="当前配置是否已有达标的回归结果")
+    s.add_argument("--change", metavar="CHG", help="看这个变更工作区里的那份 AI 配置；默认是主检出里的")
+    s.set_defaults(func=cmd_eval_status)
 
     sg = sub.add_parser("signal", help="信号").add_subparsers(dest="signal_command", required=True)
     s = sg.add_parser("ingest", parents=[common], help="记录一条信号（用户反馈、工单等）")
@@ -1726,7 +1763,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--lane", choices=["minor", "feature", "critical"], help="默认用候选建议的通道")
     s.add_argument("--reason")
     s.add_argument("--by")
-    s.add_argument("--no-branch", action="store_true")
     s.set_defaults(func=cmd_candidate_approve)
     s = cd.add_parser("reject", parents=[common], help="否决候选（仅限人）")
     s.add_argument("candidate", metavar="CAND-NNNN")

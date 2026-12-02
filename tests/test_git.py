@@ -26,19 +26,25 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_each_change_branches_from_base_not_from_current_branch(repo):
+def test_each_change_gets_its_own_workspace_branched_from_base(repo):
+    (repo / "notes.txt").write_text("主检出里无关的改动\n", encoding="utf-8")
     assert cli.main(["new", "--title", "第一个", "--by", "alice"]) == 0
-    assert git(repo, "branch", "--show-current") == "chg/CHG-0001"
-    # 在第一个变更的分支上提交，让它领先主干
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "first change")
+    first = repo / ".aipm" / "worktrees" / "CHG-0001" / "change"
+    # 主检出不动：还在主干上，无关的改动还在，变更的文档不在这里
+    assert git(repo, "branch", "--show-current") == "main" and (repo / "notes.txt").is_file()
+    assert git(repo, "status", "--porcelain") == "?? notes.txt"
+    assert git(first, "branch", "--show-current") == "chg/CHG-0001" and (first / "changes" / "CHG-0001" / "intent.md").is_file()
+    # 在第一个变更的工作区里提交，让它领先主干
+    git(first, "add", "-A")
+    git(first, "commit", "-q", "-m", "first change")
 
     assert cli.main(["new", "--title", "第二个", "--by", "alice"]) == 0
-    assert git(repo, "branch", "--show-current") == "chg/CHG-0002"
+    second = repo / ".aipm" / "worktrees" / "CHG-0002" / "change"
+    assert git(second, "branch", "--show-current") == "chg/CHG-0002"
     # 第二个分支的起点是主干，不包含第一个变更的提交
-    assert git(repo, "merge-base", "chg/CHG-0002", "main") == git(repo, "rev-parse", "main")
     assert git(repo, "rev-parse", "chg/CHG-0002") == git(repo, "rev-parse", "main")
     assert git(repo, "ls-tree", "-r", "--name-only", "chg/CHG-0002", "changes") == ""
+    assert git(repo, "branch", "--show-current") == "main"
 
 
 def test_base_branch_is_configurable(repo):
@@ -50,16 +56,12 @@ def test_base_branch_is_configurable(repo):
     assert git(repo, "rev-parse", "chg/CHG-0001") == git(repo, "rev-parse", "develop")
 
 
-def test_missing_base_branch_creates_change_without_branch(repo, capsys):
+def test_missing_base_branch_refuses_to_create_a_change(repo, capsys):
     path = repo / "aipm.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace("base_branch: main", "base_branch: trunk"), encoding="utf-8")
     capsys.readouterr()
-    assert cli.main(["new", "--title", "x", "--by", "alice"]) == 0
-    assert "主干分支 trunk 不存在" in capsys.readouterr().out
-    assert git(repo, "branch", "--show-current") == "main"
-    assert (repo / ".aipm" / "state" / "changes" / "CHG-0001" / "status.yaml").is_file()
-
-
-def test_no_branch_flag_leaves_git_alone(repo):
-    assert cli.main(["new", "--title", "x", "--by", "alice", "--no-branch"]) == 0
+    assert cli.main(["new", "--title", "x", "--by", "alice"]) == 2
+    assert "主干分支 trunk 不存在" in capsys.readouterr().err
+    # 没有工作区就没法工作：不留下半个变更
+    assert not (repo / ".aipm" / "state" / "changes" / "CHG-0001").exists()
     assert git(repo, "branch", "--list", "chg/*") == "" and git(repo, "branch", "--show-current") == "main"

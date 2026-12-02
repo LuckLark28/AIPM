@@ -21,9 +21,9 @@ DIRTY = "scripts/release/health.sh"
 
 @pytest.fixture
 def waiting(deploying):
-    """等人确认发布，工作区里有一个没提交的脚本改动。"""
+    """等人确认发布，变更的工作区里有一个没提交的脚本改动。"""
     assert deploying.run("submit")[0] == 0
-    (deploying.root / DIRTY).write_text("#!/bin/sh\ntrue  # 会话留下的改动\n", encoding="utf-8")
+    (deploying.work / DIRTY).write_text("#!/bin/sh\ntrue  # 会话留下的改动\n", encoding="utf-8")
     return deploying
 
 
@@ -53,7 +53,7 @@ def decisions(ws) -> list[tuple[str, str]]:
 
 
 def head(ws) -> str:
-    return git(ws.root, "rev-parse", "HEAD")
+    return git(ws.work, "rev-parse", "HEAD")
 
 
 def test_unclear_input_is_asked_again_instead_of_rejecting(waiting, monkeypatch):
@@ -73,7 +73,8 @@ def test_uncommitted_changes_are_shown_and_only_those_are_committed(waiting, mon
     assert ok and decisions(waiting) == [("approved", "")]
     assert DIRTY in "\n".join(shown) and "会话留下的改动" in "\n".join(shown)  # 批准之前看得到改了什么
     assert "提交上面这些改动" in asked[0]
-    assert git(waiting.root, "diff", "--name-only", before, "HEAD") == DIRTY
+    assert git(waiting.work, "diff", "--name-only", before, "HEAD") == DIRTY
+    assert git(waiting.root, "status", "--porcelain") == ""  # 提交在变更的工作区里，主检出不动
 
 
 def test_auto_approve_never_commits_unseen_changes(waiting, monkeypatch):
@@ -83,14 +84,14 @@ def test_auto_approve_never_commits_unseen_changes(waiting, monkeypatch):
 
 
 def test_clean_workspace_needs_no_extra_commit(waiting, monkeypatch):
-    git(waiting.root, "checkout", "--", DIRTY)
+    git(waiting.work, "checkout", "--", DIRTY)
     before = head(waiting)
     ok, asked = approve(waiting, monkeypatch, "y")
     assert ok and head(waiting) == before and "提交" not in asked[0]
 
 
 def test_scripts_called_through_bash_are_shown_for_review(waiting, monkeypatch):
-    git(waiting.root, "checkout", "--", DIRTY)
+    git(waiting.work, "checkout", "--", DIRTY)
     plan = waiting.dir / "deploy-plan.yaml"
     plan.write_text(plan.read_text(encoding="utf-8").replace("command: scripts/", "command: bash scripts/"), encoding="utf-8")
     run = script.Run(argparse.Namespace(dir=str(waiting.root), auto_approve=False, approver="alice"))

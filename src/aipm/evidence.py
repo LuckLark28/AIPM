@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-import os
 import re
 import shlex
 import shutil
@@ -21,7 +20,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import permissions
-from .repo import Change, git
+from .repo import Change, command_env, git
 
 RANK = {"passed": 0, "skipped": 1, "failed": 2}
 
@@ -57,7 +56,9 @@ def read_report(path: Path) -> dict[str, str] | None:
 
 
 def run(change: Change, cwd: Path, paths: list[str]) -> tuple[dict[str, str] | None, str]:
-    """在 cwd 里运行 commands.test_report，只跑 paths 这些测试文件。返回（逐用例的结果，出错时的说明）。"""
+    """在 cwd 里运行 commands.test_report，只跑 paths 这些测试文件。返回（逐用例的结果，出错时的说明）。
+
+    cwd 是变更的工作区，或“没有这次改动的代码”的临时副本；两种情况下 AIPM_WORKSPACE 都指向变更的工作区。"""
     commands = change.project.config.get("commands") or {}
     timeout = commands.get("test_timeout_seconds", 1800)
     with tempfile.TemporaryDirectory(prefix="aipm-report-") as tmp:
@@ -66,7 +67,7 @@ def run(change: Change, cwd: Path, paths: list[str]) -> tuple[dict[str, str] | N
                    .replace("{tests}", " ".join(shlex.quote(p) for p in paths)))
         try:
             r = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout,
-                               env={**os.environ, "AIPM_TEST_REPORT": str(report)})
+                               env=command_env(change.project, change, AIPM_TEST_REPORT=str(report)))
         except subprocess.TimeoutExpired:
             return None, f"超过 {timeout} 秒未结束：{command}"
         cases = read_report(report)
@@ -85,8 +86,8 @@ def _export(root: Path, rev: str, dest: Path) -> bool:
 
 
 def without_the_change(change: Change, dest: Path) -> bool:
-    """在 dest 里摆出“没有这次改动的代码”：HEAD 的全部内容，但实现代码（paths.src）退回到进入 develop 时的样子。"""
-    root, base = change.project.root, change.status["baseline_commit"]
+    """在 dest 里摆出“没有这次改动的代码”：变更工作区 HEAD 的全部内容，但实现代码（paths.src）退回到进入 develop 时的样子。"""
+    root, base = change.workspace, change.status["baseline_commit"]
     src = permissions.named(change.project.config, "src")
     old = dest.parent / (dest.name + "-baseline")
     if not (_export(root, "HEAD", dest) and _export(root, base, old)):
@@ -112,7 +113,7 @@ def check(change: Change) -> tuple[str, list[str]]:
         return "pass", ["追溯链里没有登记测试"]
     if not (config.get("commands") or {}).get("test_report"):
         return "fail", ["aipm.yaml 没有配置 commands.test_report，无法逐个核对登记的测试。配置它，或在 test_evidence.skip 里写明放弃"]
-    root = change.project.root
+    root = change.workspace
     if not change.status.get("baseline_commit") or git(root, "rev-parse", "--git-dir") is None:
         return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法摆出改动之前的代码"]
 
@@ -164,7 +165,8 @@ def check(change: Change) -> tuple[str, list[str]]:
 def delivered_tests(change: Change) -> list[dict]:
     """别的变更登记过、离开 develop 时逐个核对通过的测试：[{change, id, path}]。
 
-    这些测试是已经交付的行为的保护。后来的变更声明取代了的（trace.yaml 里新测试的 replaces）不算。"""
+    这些测试是已经交付的行为的保护。后来的变更声明取代了的（trace.yaml 里新测试的 replaces）不算。
+    关闭了的变更的工作区可能已经清理掉了，它的追溯链从分支上读（Change.trace）。"""
     project = change.project
     replaced: set[str] = set()
     found = []
@@ -186,17 +188,21 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
 
     V7 只核对这次变更自己登记的测试。一个变更的任务范围常常包含以前的测试文件（行为变了，旧断言要跟着改），
     它把旧文件掏空或删掉，测试命令照样通过，V7 也看不到。这里只看被这次变更动过的旧测试文件：
-    没动过的丢不了测试，动过的每个文件单独跑一遍，旧测试的用例必须还在、通过、没有被跳过。"""
+    没动过的丢不了测试，动过的每个文件单独跑一遍，旧测试的用例必须还在、通过、没有被跳过。
+    只核对这次变更的起点里已经有的测试文件：和它同时进行、比它先发布的变更交付的测试，它的分支上还没有，
+    要等它跟上主干之后由 R1 的完整回归覆盖。"""
     config = change.project.config
     if (config.get("test_evidence") or {}).get("skip"):
         return "skip", ["配置里放弃了逐个核对登记的测试（test_evidence.skip）"]
     earlier = delivered_tests(change)
     if not earlier:
         return "pass", ["以前的变更没有登记过测试"]
-    root, base = change.project.root, change.status.get("baseline_commit")
+    root, base = change.workspace, change.status.get("baseline_commit")
     if not base or git(root, "rev-parse", "--git-dir") is None:
         return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法判断这次变更动过哪些测试文件"]
     touched = set((git(root, "diff", "--name-only", base, "HEAD") or "").splitlines())
+    at_start = set((git(root, "ls-tree", "-r", "--name-only", base) or "").splitlines())
+    earlier = [t for t in earlier if t["path"] in at_start]
     how = ("旧测试不能丢：行为确实变了就改断言，用例留着；确实要由新测试取代，"
            "在 trace.yaml 里给新测试写 replaces（由 architect 通过变更请求登记）")
     errors, reports = [], {}
@@ -224,4 +230,6 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
     if errors:
         return "fail", errors
     checked = sum(1 for t in earlier if t["path"] in touched)
+    if not earlier:
+        return "pass", ["以前的变更登记的测试都不在这次变更的起点里"]
     return "pass", [f"以前的变更登记的 {len(earlier)} 个测试都还在（这次变更动过其中 {checked} 个所在的文件，已逐个核对）"]

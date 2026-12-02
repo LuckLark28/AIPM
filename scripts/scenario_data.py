@@ -185,36 +185,43 @@ def test_ts02_non_empty_result_is_unchanged():
 TEST_SLUGIFY_5 = TEST_SLUGIFY.replace('assert slugify("") == ""\n    assert slugify("!!!") == ""',
                                       'assert slugify("") == "n-a"\n    assert slugify("!!!") == "n-a"')
 
+# 主干检出在哪个工作区（最常见的是主检出），就在那里快进或退回，那个工作区才和主干对得上；哪里都没检出才直接移动引用。
+# 不能直接 update-ref 一个被检出的分支：引用移走了，那个工作区里的文件还是旧的，看上去是一堆没提交的反向改动
+TRUNK_CHECKOUT = """where=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} $0=="branch refs/heads/main"{print w}')"""
+
 RELEASE_SCRIPTS = {
     "deploy.sh": '''#!/bin/sh
-# 项目级发布脚本，由人维护，所有变更共用。发布 = 把主干快进到当前检出的提交（被确认发布的那个）。
+# 项目级发布脚本，由人维护，所有变更共用。发布 = 把主干快进到被确认发布的提交。
+# 引擎在一个停在被确认的提交上的临时工作区里运行它，提交号也在 AIPM_RELEASE_COMMIT 里。
 # 用法：sh scripts/release/deploy.sh <变更 ID>
 set -eu
 change="${1:?用法：deploy.sh <变更 ID>}"
-if [ "$(git branch --show-current)" = "main" ]; then
-  echo "请在变更分支的检出里运行，不要在主干的检出里运行" >&2
-  exit 1
-fi
-new=$(git rev-parse HEAD)
+new="${AIPM_RELEASE_COMMIT:-$(git rev-parse HEAD)}"
 old=$(git rev-parse refs/heads/main)
 if git merge-base --is-ancestor "$new" "$old"; then
   echo "主干已包含 ${new}，无需发布"
   exit 0
 fi
 if ! git merge-base --is-ancestor "$old" "$new"; then
-  echo "主干在这个变更切出之后又前进了，不能快进。先把变更分支同步到主干再发布" >&2
+  echo "主干在这个变更切出之后又前进了，不能快进。先让变更跟上主干（aipm dispatch 会做）、重新确认后再发布" >&2
   exit 1
 fi
+''' + TRUNK_CHECKOUT + '''
 git update-ref "refs/release/${change}/previous" "$old"
-git update-ref refs/heads/main "$new" "$old"
+if [ -n "$where" ]; then
+  git -C "$where" merge -q --ff-only "$new"
+else
+  git update-ref refs/heads/main "$new" "$old"
+fi
 git update-ref "refs/release/${change}/deployed" "$new"
 echo "主干 ${old} -> ${new}"
 ''',
     "verify.sh": '''#!/bin/sh
 # 发布后检查：把主干的内容导出到临时目录，在那里跑全部测试。
 set -eu
-if [ -f .aipm/scenario-fail-verify ]; then   # 故障注入点：只供场景脚本模拟“发布后检查失败”
-  rm -f .aipm/scenario-fail-verify
+flag="${AIPM_PROJECT_ROOT:-.}/.aipm/scenario-fail-verify"
+if [ -f "$flag" ]; then   # 故障注入点：只供场景脚本模拟“发布后检查失败”
+  rm -f "$flag"
   echo "发布后检查失败（场景脚本注入）" >&2
   exit 1
 fi
@@ -229,10 +236,6 @@ PYTHONPATH=src "${PYTHON:-python3}" -m pytest -q -p no:cacheprovider tests
 # 用法：sh scripts/release/rollback.sh <变更 ID>
 set -eu
 change="${1:?用法：rollback.sh <变更 ID>}"
-if [ "$(git branch --show-current)" = "main" ]; then
-  echo "请在变更分支的检出里运行，不要在主干的检出里运行" >&2
-  exit 1
-fi
 deployed=$(git rev-parse --verify --quiet "refs/release/${change}/deployed") || {
   echo "${change} 没有处于已发布状态，无需回滚"
   exit 0
@@ -243,7 +246,12 @@ if [ "$current" != "$deployed" ]; then
   echo "主干在这次发布之后又有别的发布，不能直接退回，交给人处理" >&2
   exit 1
 fi
-git update-ref refs/heads/main "$previous" "$deployed"
+''' + TRUNK_CHECKOUT + '''
+if [ -n "$where" ]; then
+  git -C "$where" reset -q --keep "$previous"
+else
+  git update-ref refs/heads/main "$previous" "$deployed"
+fi
 git update-ref -d "refs/release/${change}/deployed"
 echo "主干 ${deployed} -> ${previous}"
 ''',
@@ -251,11 +259,13 @@ echo "主干 ${deployed} -> ${previous}"
 
 
 # 在“用户入口”检查线上是否可用。对这个示例项目，线上就是主干：导出主干，真的调用一次库。
+# 引擎在主检出里运行它；它只看主干这个引用，不看主检出里的文件
 HEALTH_SCRIPT = '''#!/bin/sh
 set -eu
-if [ -f .aipm/scenario-outage ] && [ "$(git rev-parse refs/heads/main)" = "$(cat .aipm/scenario-outage)" ]; then
+marker="${AIPM_PROJECT_ROOT:-.}/.aipm/scenario-outage"
+if [ -f "$marker" ] && [ "$(git rev-parse refs/heads/main)" = "$(cat "$marker")" ]; then
   # 故障注入点：只供场景脚本模拟“测试都过了、上线后才暴露的故障”。只有线上还是那个提交时才不可用，回滚之后就好了
-  echo "线上不可用（场景脚本注入：提交 $(cut -c1-8 .aipm/scenario-outage) 上线后出故障）" >&2
+  echo "线上不可用（场景脚本注入：提交 $(cut -c1-8 "$marker") 上线后出故障）" >&2
   exit 1
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/textkit-health.XXXXXX")

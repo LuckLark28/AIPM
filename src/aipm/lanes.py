@@ -31,7 +31,7 @@ def actual_breaking(change: Change) -> dict[str, list[str]]:
     from . import contracts  # 避免循环导入
 
     fork = fork_point(change)
-    return _once("breaking", lambda: contracts.breaking_since(change, fork)) if fork else {}
+    return _once(change, "breaking", lambda: contracts.breaking_since(change, fork)) if fork else {}
 
 
 def breaking_summary(change: Change) -> list[str]:
@@ -50,13 +50,15 @@ def declared_dependencies(change: Change) -> str | None:
     return "" if value.strip() in NO_DEPENDENCY else value.strip()
 
 
-# 一次校验里会反复问同样的问题（分叉点、改了哪些文件），期间仓库不会变，所以只算一次
+# 一次校验里会反复问同样的问题（分叉点、改了哪些文件），期间仓库不会变，所以只算一次。
+# 按变更分开记：每个变更在自己的工作区里核对，结果不能串到别的变更上
 _memo: dict | None = None
 
 
-def _once(key: str, fn):
+def _once(change: Change, key: str, fn):
     if _memo is None:
         return fn()
+    key = (change.id, key)
     if key not in _memo:
         _memo[key] = fn()
     return _memo[key]
@@ -77,17 +79,18 @@ def memoized():
 
 
 def fork_point(change: Change) -> str | None:
-    base = change.project.config.get("base_branch", "main")
-    return _once("fork", lambda: git(change.project.root, "merge-base", base, "HEAD"))
+    """变更的工作区相对主干的分叉点。"""
+    base = change.project.base
+    return _once(change, "fork", lambda: git(change.workspace, "merge-base", f"refs/heads/{base}", "HEAD"))
 
 
 def changed_since_base(change: Change) -> list[str] | None:
-    """相对主干分叉点，本变更改动的全部文件（含未提交和未跟踪的）。判定不了返回 None。"""
-    return _once("changed", lambda: _changed_since_base(change))
+    """相对主干分叉点，本变更改动的全部文件（含工作区里未提交和未跟踪的）。判定不了返回 None。"""
+    return _once(change, "changed", lambda: _changed_since_base(change))
 
 
 def _changed_since_base(change: Change) -> list[str] | None:
-    root = change.project.root
+    root = change.workspace
     fork = fork_point(change)
     if fork is None:
         return None
@@ -179,11 +182,11 @@ def new_acceptance_criteria(change: Change) -> list[str]:
 
 def diff_size(change: Change) -> tuple[int, int] | None:
     """相对主干分叉点改动的文件数和行数，不含引擎自己的文件。判定不了返回 None。"""
-    return _once("size", lambda: _diff_size(change))
+    return _once(change, "size", lambda: _diff_size(change))
 
 
 def _diff_size(change: Change) -> tuple[int, int] | None:
-    root = change.project.root
+    root = change.workspace
     fork = fork_point(change)
     if fork is None:
         return None

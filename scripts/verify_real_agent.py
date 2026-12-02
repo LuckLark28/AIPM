@@ -74,7 +74,7 @@ def build_project(root: Path, bin_dir: Path) -> dict:
         path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     aipm("init")
-    aipm("new", "--title", "新手引导", "--by", "verifier", "--no-branch")
+    aipm("new", "--title", "新手引导", "--by", "verifier")
     body("intent.md", INTENT_BODY)
     trace(success_criteria=TRACE_SC)
     aipm("submit"), aipm("approve", "--by", "verifier")

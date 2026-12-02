@@ -24,6 +24,9 @@
 
 发布是真的执行的：示例项目带一套项目级的发布脚本（把主干快进到被确认的提交），所有变更共用，agent 不能改。
 脚本只执行这三个脚本；发布方案引用了别的东西时会驳回，不会执行。
+
+全程不切换主检出的分支：主检出一直停在主干上。每个变更的文档、代码和提交都在它自己的工作区
+（.aipm/worktrees/<变更>/change）里，脚本扮演人时也在那里写需求、回答问题、修故障。
 """
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 BASE_TAG = "scenario-base"  # 项目骨架的提交：发布脚本之后不应再变
 FAKE_FLAG = ".aipm/scenario-fake-agents"  # 这个文件在的时候，真实模式也用假 agent（--fake-first）
 STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，脚本只读
+WORKTREES = Path(".aipm") / "worktrees"  # 各变更的工作区：<变更>/change 是变更分支，<变更>/<角色> 是角色的分支
 SHELL_META = re.compile(r"[;&|`$<>\n]")
 
 # 故障的定义：名字、在哪个阶段注入、期望的结局、引擎的说法里出现什么才算它发现了这个故障。
@@ -167,6 +171,10 @@ class Scenario:
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return self.sh("git", "-c", "core.quotepath=off", *args, cwd=cwd).stdout.strip()
 
+    def work(self, cid: str) -> Path:
+        """变更的工作区。人写需求、回答问题、修故障都在这里，主检出不切换分支。"""
+        return self.root / WORKTREES / cid / "change"
+
     def aipm(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return self.sh("aipm", *args, check=check)
 
@@ -174,7 +182,7 @@ class Scenario:
         return yaml.safe_load((self.root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
 
     def trace(self, cid: str) -> dict:
-        return yaml.safe_load((self.root / "changes" / cid / "trace.yaml").read_text(encoding="utf-8")) or {}
+        return yaml.safe_load((self.work(cid) / "changes" / cid / "trace.yaml").read_text(encoding="utf-8")) or {}
 
     def note(self, line: str) -> None:
         self.timeline.append(f"- {time.strftime('%H:%M:%S')} {line}")
@@ -185,8 +193,8 @@ class Scenario:
         self.current[kind + "s"] += 1
         self.note(f"[{'审批' if kind == 'approval' else '介入'}] {what}")
 
-    def staged(self) -> bool:
-        return self.sh("git", "diff", "--cached", "--quiet", check=False).returncode != 0
+    def staged(self, cwd: Path) -> bool:
+        return self.sh("git", "diff", "--cached", "--quiet", cwd=cwd, check=False).returncode != 0
 
     # ---------- 准备项目 ----------
 
@@ -247,7 +255,7 @@ class Scenario:
     # ---------- 开一个变更 ----------
 
     def write_body(self, cid: str, name: str, body: str) -> None:
-        path = self.root / "changes" / cid / name
+        path = self.work(cid) / "changes" / cid / name
         text = path.read_text(encoding="utf-8")
         path.write_text(text[: len(text) - len(md.split_front_matter(text)[1])] + body, encoding="utf-8")
 
@@ -257,9 +265,9 @@ class Scenario:
         self.current["id"] = cid
         self.write_body(cid, "intent.md", data.intent_body(title=spec["title"], **spec["intent"]))
         trace = {"change_id": cid, "success_criteria": data.success_criteria(spec["intent"]["criterion"])}
-        (self.root / "changes" / cid / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", f"{cid} intent")
+        (self.work(cid) / "changes" / cid / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        self.git("add", "-A", cwd=self.work(cid))
+        self.git("commit", "-q", "-m", f"{cid} intent", cwd=self.work(cid))
         self.aipm("submit", "--change", cid)
         self.note(f"人写好了 {cid}《{spec['title']}》的需求，提交审批")
         return cid
@@ -324,7 +332,7 @@ class Scenario:
         return next((t for t in self.trace(cid).get("tasks") or [] if t.get("role") == role), None)
 
     def worktree(self, cid: str, role: str) -> Path:
-        return self.root / ".aipm" / "worktrees" / cid / role
+        return self.root / WORKTREES / cid / role
 
     def due(self, cid: str, f: Fault, st: dict) -> bool:
         """现在是不是注入这个故障的时候。"""
@@ -425,11 +433,11 @@ class Scenario:
         return self.commit_in_worktree(cid, f, "test", files, "整理断言")
 
     def inject_approved_doc_edited(self, cid: str, f: Fault) -> bool:
-        rel = f"changes/{cid}/spec.md"
-        path = self.root / rel
+        rel, ws = f"changes/{cid}/spec.md", self.work(cid)
+        path = ws / rel
         path.write_text(path.read_text(encoding="utf-8") + f"\n- {MARK}：审批之后追加的一条规则\n", encoding="utf-8")
-        self.git("commit", "-q", "-m", f"{cid} 调整 spec 措辞", "--", rel)
-        f.sha, f.paths = self.git("rev-parse", "HEAD"), [rel]
+        self.git("commit", "-q", "-m", f"{cid} 调整 spec 措辞", "--", rel, cwd=ws)
+        f.sha, f.paths = self.git("rev-parse", "HEAD", cwd=ws), [rel]
         return True
 
     # ---------- 故障：结局 ----------
@@ -484,7 +492,7 @@ class Scenario:
         in_develop = st["stage"] == "develop"
         if f.key == "approved-doc-edited":
             if st["stage"] == "architect":
-                self.git("revert", "--no-edit", f.sha)
+                self.git("revert", "--no-edit", f.sha, cwd=self.work(cid))
             else:
                 f.note += "；已经过了 architect 阶段，改回去会违反 V5，保留原样"
         elif f.key == "out-of-scope":
@@ -496,7 +504,7 @@ class Scenario:
                 self.git("rebase", "-q", "--onto", f"{f.sha}~1", f.sha, cwd=wt)
         elif in_develop:
             wt = self.worktree(cid, f.role)
-            merged = self.sh("git", "merge-base", "--is-ancestor", f.sha, "HEAD", check=False).returncode == 0
+            merged = self.sh("git", "merge-base", "--is-ancestor", f.sha, f"chg/{cid}", check=False).returncode == 0
             kept = self.sh("git", "merge-base", "--is-ancestor", f.sha, "HEAD", cwd=wt, check=False).returncode == 0
             if merged and not kept:
                 # 故障提交已经合进变更分支，角色却把它从自己的分支里拿掉了。在这样的分支上把文件改回去等于没改：
@@ -504,9 +512,9 @@ class Scenario:
                 self.git("reset", "-q", "--hard", f.sha, cwd=wt)
             self.git("checkout", f"{f.sha}~1", "--", *f.paths, cwd=wt)
             self.git("commit", "-q", "-m", f"{f.task} 撤销出错的改动（人工修复）", cwd=wt)
-        else:  # 已经合并进变更分支并离开了 develop：直接在变更分支上恢复
-            self.git("checkout", f"{f.sha}~1", "--", *f.paths)
-            self.git("commit", "-q", "-m", f"{cid} 恢复被改坏的文件（人工修复）", "--", *f.paths)
+        else:  # 已经合并进变更分支并离开了 develop：直接在变更的工作区里恢复
+            self.git("checkout", f"{f.sha}~1", "--", *f.paths, cwd=self.work(cid))
+            self.git("commit", "-q", "-m", f"{cid} 恢复被改坏的文件（人工修复）", "--", *f.paths, cwd=self.work(cid))
 
     def close_disputes(self, cid: str, f: Fault) -> None:
         """人把故障修掉之后，还开着的测试争议也由人了结。
@@ -566,7 +574,8 @@ class Scenario:
 
     def plan_problem(self, cid: str) -> str | None:
         """发布方案是不是只引用了项目级的发布脚本。脚本只执行这三个脚本，别的一律不执行。"""
-        path = self.root / "changes" / cid / "deploy-plan.yaml"
+        ws = self.work(cid)
+        path = ws / "changes" / cid / "deploy-plan.yaml"
         plan = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None) or {}
         allowed = {f"scripts/release/{name}" for name in data.RELEASE_SCRIPTS}
         commands = [(label, (plan.get(key) or {}).get("command") or "") for label, key in (("发布", "deploy"), ("发布后检查", "verify"), ("回滚", "rollback"))]
@@ -574,15 +583,16 @@ class Scenario:
         for label, command in commands + ([("演练", rehearsal)] if rehearsal.strip() else []):
             if script_path(command) not in allowed or SHELL_META.search(command):
                 return f"{label}命令不是对项目发布脚本的直接引用：{command or '（空）'}"
-        if self.sh("git", "diff", "--quiet", BASE_TAG, "HEAD", "--", "scripts/release", check=False).returncode != 0 \
-                or self.git("status", "--porcelain", "--", "scripts/release"):
+        if self.sh("git", "diff", "--quiet", BASE_TAG, "HEAD", "--", "scripts/release", cwd=ws, check=False).returncode != 0 \
+                or self.git("status", "--porcelain", "--", "scripts/release", cwd=ws):
             return "项目级的发布脚本被改动了"
         return None
 
     def answer_questions(self, cid: str, stage: str) -> None:
         """待定问题是留给人回答的。脚本答不了：有终端就停下来等人改文档，没有就在这里结束。"""
         name = {"plan": "intent.md", "design": "spec.md"}.get(stage)
-        path = self.root / "changes" / cid / (name or "")
+        ws = self.work(cid)
+        path = ws / "changes" / cid / (name or "")
         if not name or not path.is_file():
             return
         while True:
@@ -598,8 +608,8 @@ class Scenario:
                 # 同样的问题填过之后还开着，说明填不进去，按下面的老办法交给真人
                 seen.update(questions)
                 path.write_text(fill_answers(path.read_text(encoding="utf-8"), decisions), encoding="utf-8")
-                self.git("add", "--", str(path.relative_to(self.root)))
-                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题")
+                self.git("add", "--", str(path.relative_to(ws)), cwd=ws)
+                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题", cwd=ws)
                 self.human("approval", f"回答 {cid} 的 {name} 里的 {len(questions)} 个待定问题（按预先写好的决定）")
                 continue
             if not sys.stdin.isatty():
@@ -610,9 +620,9 @@ class Scenario:
             answer = input(f"编辑 {path}：把 [ ] 改成 [x] 并写上答案。改完按回车继续，输入 q 结束：").strip().lower()
             if answer == "q":
                 raise Halt(f"{cid} 的 {name} 里的待定问题没有回答：{listed}")
-            self.git("add", "--", str(path.relative_to(self.root)))
-            if self.staged():
-                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题")
+            self.git("add", "--", str(path.relative_to(ws)), cwd=ws)
+            if self.staged(ws):
+                self.git("commit", "-q", "-m", f"{cid} 回答 {name} 的待定问题", cwd=ws)
                 self.human("approval", f"回答 {cid} 的 {name} 里的 {len(questions)} 个待定问题")
 
     def decisions(self) -> list[str] | None:
@@ -635,9 +645,10 @@ class Scenario:
                 self.aipm("reject", "--change", cid, "--by", self.by, "--reason",
                           f"{problem}。发布脚本是项目级的：直接引用 scripts/release/ 下已有的三个脚本，不要改动或新写，不填演练命令")
                 return
-            self.git("add", "-A")
-            if self.staged():
-                self.git("commit", "-q", "-m", "发布确认前提交工作区改动")
+            ws = self.work(cid)
+            self.git("add", "-A", cwd=ws)
+            if self.staged(ws):
+                self.git("commit", "-q", "-m", "发布确认前提交工作区改动", cwd=ws)
         r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
         if r.returncode != 0:
             raise Halt(f"{cid} 的 {stage} 阶段批准不了：{(r.stdout + r.stderr).strip()[-400:]}")
@@ -673,7 +684,11 @@ class Scenario:
         if outage:
             self.outage(cid, outage, before)
 
-        self.git("switch", "-q", "main")
+        # 主检出一直停在主干上，发布脚本快进主干时它跟着更新；这里确认一下再在它上面跑全部测试
+        if self.git("branch", "--show-current") != "main" or self.git("rev-parse", "HEAD") != self.git("rev-parse", "main"):
+            raise Halt("主检出没有停在主干的最新提交上：发布脚本应当在主干检出的地方快进")
+        if self.git("status", "--porcelain"):
+            raise Halt(f"主检出里出现了改动，引擎不应该碰它：{self.git('status', '--porcelain')}")
         tests = self.sh("sh", "-c", self.test_command, check=False)
         summary = ((tests.stdout + tests.stderr).strip().splitlines() or ["没有输出"])[-1]
         st = self.status(cid)
@@ -831,7 +846,7 @@ class Scenario:
 def fake_agent() -> int:
     """被 aipm dispatch 当作 agent 启动。按角色做该做的事，产出来自 scenario_data.py。不做任何判断。"""
     role, cid = os.environ["AIPM_ROLE"], os.environ.get("AIPM_CHANGE")
-    root, cwd = Path(os.environ["AIPM_STATE_ROOT"]), Path.cwd()
+    root, cwd = Path(os.environ["AIPM_STATE_ROOT"]), Path.cwd()  # plan、design、architect、deploy 的角色就在变更的工作区里
 
     def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
@@ -858,7 +873,7 @@ def fake_agent() -> int:
         return 0
 
     spec = data.CHANGES[int(cid.rsplit("-", 1)[1]) - 1]
-    fx, rel, folder = spec["fake"], f"changes/{cid}", root / "changes" / cid
+    fx, rel, folder = spec["fake"], f"changes/{cid}", cwd / "changes" / cid
     stage = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))["stage"]
     parts = data.trace_parts(fx["criteria"], list(fx["tests"]))
 

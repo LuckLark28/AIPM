@@ -187,12 +187,22 @@ def cached_state(name: str, root: Path, build) -> None:
 
 
 class Workspace:
-    def __init__(self, root: Path, capsys):
-        self.root = root
+    def __init__(self, root: Path, capsys, change: str = "CHG-0001"):
+        self.root = root                                               # 主检出：配置在这里，引擎不动它
         self.capsys = capsys
-        self.dir = root / "changes" / "CHG-0001"                       # 文档，在变更分支上
+        self.change = change
         self.state = root / ".aipm" / "state"                          # 引擎状态，在状态分支上
-        self.state_dir = self.state / "changes" / "CHG-0001"
+        self.state_dir = self.state / "changes" / change
+
+    @property
+    def work(self) -> Path:
+        """变更的工作区：变更分支的 worktree。不在 git 仓库里时就是项目目录。"""
+        return self.root / ".aipm" / "worktrees" / self.change / "change" if (self.root / ".git").exists() else self.root
+
+    @property
+    def dir(self) -> Path:
+        """文档目录，在变更的工作区里。"""
+        return self.work / "changes" / self.change
 
     def run(self, *argv: str) -> tuple[int, str]:
         """运行一条 aipm 命令，返回 (退出码, 标准输出 + 标准错误)。"""
@@ -203,7 +213,7 @@ class Workspace:
 
     def check(self, stage: str | None = None) -> dict[str, dict]:
         """返回 {检查 ID: 结果}。"""
-        _, out = self.run("check", "--json", *(["--stage", stage] if stage else []))
+        _, out = self.run("check", "--json", "--change", self.change, *(["--stage", stage] if stage else []))
         return {c["id"]: c for c in json.loads(out)["checks"]}
 
     def status(self) -> dict:
@@ -272,5 +282,5 @@ def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     for var in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_HOME", "AIPM_STATE_ROOT"):
         monkeypatch.delenv(var, raising=False)
     assert cli.main(["init"]) == 0
-    assert cli.main(["new", "--title", "新手引导", "--by", "alice", "--no-branch"]) == 0
+    assert cli.main(["new", "--title", "新手引导", "--by", "alice"]) == 0  # 不在 git 仓库里：文档就在项目目录
     return Workspace(tmp_path, capsys)

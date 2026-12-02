@@ -130,11 +130,9 @@ def test_sql_compatible_changes(old, new):
 
 def test_undeclared_breaking_contract_change_is_caught_in_architect(dev):
     """方案里没声明不兼容，但契约确实改坏了：A5 要求迁移方案，条件审批要求人审。"""
-    git(dev.root, "switch", "-q", "main")
-    commit_file(dev.root, "contracts/schema.sql", "已有的表", SQL)
-    git(dev.root, "switch", "-q", f"chg/{CHG}")
-    git(dev.root, "merge", "-q", "main")
-    (dev.root / "contracts" / "schema.sql").write_text(SQL.replace("total_cents INTEGER NOT NULL", "total_cents BIGINT NOT NULL"), encoding="utf-8")
+    commit_file(dev.root, "contracts/schema.sql", "已有的表", SQL)  # 主检出停在主干上：主干前进一步
+    git(dev.work, "merge", "-q", "main")
+    (dev.work / "contracts" / "schema.sql").write_text(SQL.replace("total_cents INTEGER NOT NULL", "total_cents BIGINT NOT NULL"), encoding="utf-8")
 
     msg = "\n".join(dev.check()["A5"]["messages"])
     assert "orders.total_cents 的定义被修改" in msg and "迁移步骤" in msg
@@ -144,7 +142,7 @@ def test_undeclared_breaking_contract_change_is_caught_in_architect(dev):
     code, out = dev.run("contract", "diff")
     assert code == 0 and "不向后兼容 contracts/schema.sql：orders.total_cents 的定义被修改" in out
     # 只新增一个可空列就没事
-    (dev.root / "contracts" / "schema.sql").write_text(SQL.replace("  total_cents INTEGER NOT NULL\n", "  total_cents INTEGER NOT NULL,\n  note TEXT\n"), encoding="utf-8")
+    (dev.work / "contracts" / "schema.sql").write_text(SQL.replace("  total_cents INTEGER NOT NULL\n", "  total_cents INTEGER NOT NULL,\n  note TEXT\n"), encoding="utf-8")
     assert dev.check()["A5"]["status"] == "pass"
     assert "没有不向后兼容的改动" in dev.run("contract", "diff")[1]
 
@@ -158,23 +156,23 @@ PLAN = {
     "rollback": {"command": "scripts/release/rollback.sh", "steps": ["切回上一个版本"], "data_loss": "无"},
     "staged_rollout": [],
 }
-# 用标记文件模拟故障；日志写在被忽略的目录里
+# 用标记文件模拟故障；日志写在主检出被忽略的目录里。发布命令在被确认的提交的临时检出里运行，靠 AIPM_PROJECT_ROOT 找到主检出
 SCRIPTS = {
-    "deploy.sh": "test ! -f .aipm/fail-deploy && echo deployed >> .aipm/release.log\n",
-    "health.sh": "test ! -f .aipm/fail-health\n",
-    "rollback.sh": "test ! -f .aipm/fail-rollback && echo rolled-back >> .aipm/release.log\n",
+    "deploy.sh": 'cd "$AIPM_PROJECT_ROOT" && test ! -f .aipm/fail-deploy && echo deployed >> .aipm/release.log\n',
+    "health.sh": 'test ! -f "$AIPM_PROJECT_ROOT/.aipm/fail-health"\n',
+    "rollback.sh": 'cd "$AIPM_PROJECT_ROOT" && test ! -f .aipm/fail-rollback && echo rolled-back >> .aipm/release.log\n',
 }
 
 
 def write_release_plan(ws, change_id: str = CHG, **overrides) -> None:
-    """releaser 的产出：发布方案和它引用的脚本。"""
-    scripts = ws.root / "scripts" / "release"
+    """releaser 的产出：发布方案和它引用的脚本，写在变更的工作区里。"""
+    scripts = ws.work / "scripts" / "release"
     scripts.mkdir(parents=True, exist_ok=True)
     for name, body in SCRIPTS.items():
         (scripts / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
         (scripts / name).chmod(0o755)
     plan = {"change_id": change_id, **json.loads(json.dumps(PLAN)), **overrides}
-    (ws.root / "changes" / change_id / "deploy-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    (ws.work / "changes" / change_id / "deploy-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 @pytest.fixture
@@ -212,12 +210,12 @@ def test_release_needs_gates_then_a_human_and_is_bound_to_a_commit(deploying, mo
     assert "只能由人" in deploying.run("approve")[1]
     deploying.as_role(monkeypatch, None)
 
-    (deploying.root / "src/onboarding/late.txt").write_text("x", encoding="utf-8")
+    (deploying.work / "src/onboarding/late.txt").write_text("x", encoding="utf-8")
     code, out = deploying.run("approve", "--by", "alice")
     assert code == 2 and "必须已提交" in out
-    (deploying.root / "src/onboarding/late.txt").unlink()
+    (deploying.work / "src/onboarding/late.txt").unlink()
 
-    approved = git(deploying.root, "rev-parse", "HEAD")
+    approved = git(deploying.work, "rev-parse", "HEAD")
     code, out = deploying.run("approve", "--by", "alice")
     assert code == 0 and "发布已确认" in out
     s = deploying.status()
@@ -226,33 +224,33 @@ def test_release_needs_gates_then_a_human_and_is_bound_to_a_commit(deploying, mo
 
     assert deploying.run("deploy", "ready")[0] == 0
     # 发布确认记在状态分支上：代码分支上没有要“记账”的提交，被确认的提交就是 HEAD
-    assert git(deploying.root, "status", "--porcelain") == "" and git(deploying.root, "rev-parse", "HEAD") == approved
+    assert git(deploying.work, "status", "--porcelain") == "" and git(deploying.work, "rev-parse", "HEAD") == approved
     code, out = deploying.run("deploy", "ready")
     assert code == 0 and "alice" in out and approved[:8] in out
     # 确认之后又改了代码：不能发布
-    commit_file(deploying.root, "src/onboarding/impl.txt", "T-01 上线前再改一点", "改了\n")
+    commit_file(deploying.work, "src/onboarding/impl.txt", "T-01 上线前再改一点", "改了\n")
     code, out = deploying.run("deploy", "ready")
     assert code == 1 and "被确认之后又有改动：src/onboarding/impl.txt" in out
     assert deploying.check("deploy")["G1"]["status"] == "pass"  # 发布记录不是文档，不参与“批准后不可改”
 
 
 def test_conformance_gate(deploying):
-    commit_file(deploying.root, "contracts/api.openapi.yaml", "契约", yaml.safe_dump(API))
+    commit_file(deploying.work, "contracts/api.openapi.yaml", "契约", yaml.safe_dump(API))
     msg = "\n".join(deploying.check()["R2"]["messages"])
     assert "没有配置 commands.export_openapi" in msg and "conformance.skip" in msg
 
     set_config(deploying, 'export_openapi: ""', 'export_openapi: "cat impl.yaml"')
-    (deploying.root / "impl.yaml").write_text(yaml.safe_dump(API), encoding="utf-8")
+    (deploying.work / "impl.yaml").write_text(yaml.safe_dump(API), encoding="utf-8")  # 导出命令在变更的工作区里运行
     assert deploying.check()["R2"]["status"] == "pass"
 
     impl = edit(API, lambda d: (d["components"]["schemas"]["Order"]["properties"].pop("status"),
                                 d["paths"].update({"/debug": {"get": {"responses": {}}}})))
-    (deploying.root / "impl.yaml").write_text(yaml.safe_dump(impl), encoding="utf-8")
+    (deploying.work / "impl.yaml").write_text(yaml.safe_dump(impl), encoding="utf-8")
     msg = "\n".join(deploying.check()["R2"]["messages"])
     assert "实现不符合接口契约" in msg and "status 被移除" in msg
     assert "实现了契约之外的接口：GET /debug" in msg
 
-    (deploying.root / "impl.yaml").write_text("{不是 yaml", encoding="utf-8")
+    (deploying.work / "impl.yaml").write_text("{不是 yaml", encoding="utf-8")
     assert "导出实现的接口定义失败" in "\n".join(deploying.check()["R2"]["messages"])
     set_config(deploying, "skip: []", "skip: [api]")
     r2 = deploying.check()["R2"]
@@ -262,12 +260,12 @@ def test_conformance_gate(deploying):
 def test_conformance_checks_testids_and_schema_command(deploying):
     manifest = {"pages": [{"id": "onboarding", "route": "/welcome", "states": [{"id": "ready", "testid": "onboarding-ready"}],
                            "elements": [{"testid": "onboarding-skip"}]}]}
-    commit_file(deploying.root, "contracts/ui-manifest.yaml", "页面契约", yaml.safe_dump(manifest))
+    commit_file(deploying.work, "contracts/ui-manifest.yaml", "页面契约", yaml.safe_dump(manifest))
     assert "onboarding-ready, onboarding-skip" in "\n".join(deploying.check()["R2"]["messages"])
-    (deploying.root / "src/onboarding/page.tsx").write_text('<div data-testid="onboarding-ready"><a data-testid="onboarding-skip"/></div>', encoding="utf-8")
+    (deploying.work / "src/onboarding/page.tsx").write_text('<div data-testid="onboarding-ready"><a data-testid="onboarding-skip"/></div>', encoding="utf-8")
     assert deploying.check()["R2"]["status"] == "pass"
 
-    commit_file(deploying.root, "contracts/schema.sql", "数据契约", SQL)
+    commit_file(deploying.work, "contracts/schema.sql", "数据契约", SQL)
     assert "没有配置 commands.check_schema" in "\n".join(deploying.check()["R2"]["messages"])
     set_config(deploying, 'check_schema: ""', 'check_schema: "echo 列不一致 && exit 3"')
     assert "数据模型核对失败（退出码 3）" in "\n".join(deploying.check()["R2"]["messages"])
@@ -312,7 +310,7 @@ def test_eval_passes_with_a_well_behaved_agent(deploying, monkeypatch):
     assert code == 0 and result["passed"] and result["pass_rate"] == 1.0
     assert result["tasks"]["EVAL-0001"]["pass_count"] == 3
     assert (deploying.root / ".aipm" / "evals" / "latest.json").is_file()
-    assert git(deploying.root, "worktree", "list").count("\n") == 3  # 临时工作区都清理掉了，只剩主检出、状态分支和两个角色
+    assert git(deploying.root, "worktree", "list").count("\n") == 4  # 临时工作区都清理掉了，只剩主检出、状态分支、变更和两个角色
     assert deploying.run("eval", "status")[0] == 0
 
 
@@ -348,22 +346,24 @@ def test_eval_requires_configuration(deploying, monkeypatch):
 
 def test_release_gate_requires_fresh_eval_when_ai_config_changed(deploying, monkeypatch):
     assert deploying.check()["R3"]["messages"] == ["AI 配置没有变化"]
-    commit_file(deploying.root, "CLAUDE.md", "调整规范", "# 规范\n")
+    commit_file(deploying.work, "CLAUDE.md", "调整规范", "# 规范\n")  # 这个变更改了 AI 配置
     assert "还没有回归任务（配置里允许）" in deploying.check()["R3"]["messages"][0]
     set_config(deploying, "allow_empty: true", "allow_empty: false")
     assert "evals/ 下没有回归任务" in "\n".join(deploying.check()["R3"]["messages"])
 
     eval_setup(deploying, monkeypatch, "true")  # 这个 agent 什么都不做，回归不达标
-    assert "需要对当前配置运行 aipm eval run" in "\n".join(deploying.check()["R3"]["messages"])
-    assert deploying.run("eval", "run", "--runs", "1")[0] == 1
+    assert f"需要对这个变更的配置运行 aipm eval run --change {CHG}" in "\n".join(deploying.check()["R3"]["messages"])
+    assert deploying.run("eval", "run", "--runs", "1", "--change", CHG)[0] == 1
     assert "最近一次回归未达标" in "\n".join(deploying.check()["R3"]["messages"])
 
     set_config(deploying, 'agent_command: "true"', f"agent_command: {json.dumps(GOOD_AGENT)}")
-    assert "需要对当前配置运行" in "\n".join(deploying.check()["R3"]["messages"])  # 配置变了，旧结果作废
     assert deploying.run("eval", "run")[0] == 0
+    # 这是对主检出里那份配置的结果，不算这个变更的：R3 核对的是变更的工作区里要发布的那一份
+    assert "需要对这个变更的配置运行" in "\n".join(deploying.check()["R3"]["messages"])
+    assert deploying.run("eval", "run", "--change", CHG)[0] == 0
     assert deploying.check()["R3"]["status"] == "pass"
     # 冒烟结果不能代替完整回归
-    (deploying.root / "CLAUDE.md").write_text("# 规范\n\n再改一条\n", encoding="utf-8")
+    (deploying.work / "CLAUDE.md").write_text("# 规范\n\n再改一条\n", encoding="utf-8")
     set_config(deploying, "smoke: []", "smoke: [EVAL-0001]")
-    assert deploying.run("eval", "run", "--smoke")[0] == 0
+    assert deploying.run("eval", "run", "--smoke", "--change", CHG)[0] == 0
     assert deploying.check()["R3"]["status"] == "fail"

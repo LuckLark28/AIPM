@@ -277,7 +277,7 @@ def test_critical_lane_requires_human_approval_of_tech_plan(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AIPM_ROLE", raising=False)
     assert cli.main(["init"]) == 0
-    assert cli.main(["new", "--title", "支付改造", "--lane", "critical", "--by", "alice", "--no-branch"]) == 0
+    assert cli.main(["new", "--title", "支付改造", "--lane", "critical", "--by", "alice"]) == 0
     ws = Workspace(tmp_path, capsys)
     ws.to_architect_filled()
     assert "通道为 critical" in failed(ws.check(), "A5")
@@ -291,7 +291,7 @@ def test_critical_lane_requires_human_approval_of_tech_plan(tmp_path, monkeypatc
 
 
 def test_change_ids_increment_and_status_lists_all(ws):
-    assert ws.run("new", "--title", "第二个", "--by", "alice", "--no-branch")[0] == 0
+    assert ws.run("new", "--title", "第二个", "--by", "alice")[0] == 0
     code, out = ws.run("status", "--all")
     assert code == 0 and "CHG-0001" in out and "CHG-0002" in out
     # 有多个进行中的变更时必须指定

@@ -430,6 +430,21 @@
           }
         }
       }
+    },
+    "merged": {
+      "type": "object",
+      "description": "develop 阶段每个角色的分支上一次合并进变更分支时的提交。合并前据此核对角色没有改写已经合并的历史。进入 develop 时清除",
+      "propertyNames": {
+        "enum": [
+          "dev",
+          "test",
+          "e2e"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+      }
     }
   },
   "allOf": [

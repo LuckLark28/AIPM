@@ -93,7 +93,7 @@ def test_open_questions_stop_a_minor_change_at_plan_until_a_human_answers(minor)
 
 
 def verify(ws, *extra) -> tuple[int, dict]:
-    code, out = ws.run("lane", "verify", "--json", *extra)
+    code, out = ws.run("lane", "verify", "--json", "--change", ws.change, *extra)
     return code, json.loads(out)
 
 
@@ -124,9 +124,11 @@ def test_minor_can_reference_an_existing_acceptance_criterion(minor):
     fill_minor(minor)
     minor.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "s", "ref": "CHG-0007:AC-2"}])
     assert "引用的 CHG-0007:AC-2 不存在" in "\n".join(minor.check()["A1"]["messages"])
-    other = minor.root / "changes" / "CHG-0007"
-    other.mkdir()
-    (other / "trace.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0007", "acceptance_criteria": [{"id": "AC-2"}]}), encoding="utf-8")
+    # 被引用的是另一个变更：它的追溯链在它自己的工作区里，不在这个变更的分支上
+    assert minor.run("new", "--title", "另一个", "--by", "alice")[0] == 0
+    other = DevWorkspace(minor.root, minor.capsys, "CHG-0002")
+    other.write_trace(acceptance_criteria=[{"id": "AC-2"}])
+    minor.write_trace(acceptance_criteria=[{"id": "AC-1", "satisfies": ["SC-1"], "statement": "s", "ref": "CHG-0002:AC-2"}])
     assert minor.check()["A1"]["status"] == "pass"
     assert minor.check()["G2"]["status"] == "pass"  # 引用已有的不算新增
 
@@ -193,7 +195,8 @@ def test_confirmed_lite_intent_stays_minor(minor):
 
 def test_contract_change_escalates_minor_to_feature(minor):
     fill_minor(minor)
-    (minor.root / "contracts" / "ui-manifest.yaml").write_text("pages: []\n", encoding="utf-8")
+    (minor.work / "contracts").mkdir(exist_ok=True)
+    (minor.work / "contracts" / "ui-manifest.yaml").write_text("pages: []\n", encoding="utf-8")
     code, v = verify(minor)
     assert code == 1 and v["required"] == "feature"
     assert v["escalations"][0]["id"] == "contracts-changed" and "contracts/ui-manifest.yaml" in v["escalations"][0]["reason"]
@@ -205,7 +208,7 @@ def test_sensitive_path_escalates_feature_to_critical_and_reopens_architect(star
     # feature 通道，方案自动放行，已在 develop
     assert started.status()["approvals"][-1]["artifact"] == "spec.md"
     commit_file(started.wt("dev"), "src/onboarding/impl.txt", "T-01 实现")
-    commit_file(started.root, "src/auth/session.ts", "T-01 顺手改了登录")
+    commit_file(started.work, "src/auth/session.ts", "T-01 顺手改了登录")
     code, v = verify(started)
     assert code == 1 and v["required"] == "critical" and "src/auth/session.ts" in v["escalations"][0]["reason"]
 
@@ -222,18 +225,19 @@ def test_sensitive_path_escalates_feature_to_critical_and_reopens_architect(star
 
 
 def test_escalation_keeps_stage_when_plan_was_already_human_approved(dev):
-    (dev.root / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+    (dev.work / "contracts").mkdir(exist_ok=True)
+    (dev.work / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
     dev.commit_all("上游文档")
     assert dev.run("submit")[0] == 0 and dev.run("approve", "--by", "alice")[0] == 0  # 条件审批：人批过方案
     assert dev.status()["stage"] == "develop"
-    commit_file(dev.root, "src/payments/charge.ts", "T-01 改了支付")
+    commit_file(dev.work, "src/payments/charge.ts", "T-01 改了支付")
     verify(dev, "--apply")
     s = dev.status()
     assert (s["lane"], s["stage"]) == ("critical", "develop")  # 方案已被人批准过，不用退回
 
 
 def test_schema_deletion_and_security_answers_escalate_to_critical(dev):
-    commit_file(dev.root, "note.txt", "无关")
+    commit_file(dev.work, "note.txt", "无关")
     code, v = verify(dev)
     assert v["required"] == "feature"
 
@@ -298,7 +302,7 @@ def test_hotfix_entry_requirements(tmp_path, monkeypatch, capsys):
     assert code == 2 and "只接受来源为 incident" in out
     code, out = ws.run("new", "--title", "x", "--lane", "hotfix", "--origin", "incident", "--by", "alice")
     assert code == 2 and all(flag in out for flag in ("--rollback", "--scope", "--test-path"))
-    assert not (tmp_path / "changes" / "CHG-0001").exists()
+    assert not (tmp_path / ".aipm" / "worktrees" / "CHG-0001").exists() and not (tmp_path / ".aipm" / "state" / "changes" / "CHG-0001").exists()
 
 
 def test_hotfix_goes_straight_to_develop_with_a_generated_plan(hotfix, monkeypatch):
@@ -314,7 +318,7 @@ def test_hotfix_goes_straight_to_develop_with_a_generated_plan(hotfix, monkeypat
     hotfix.commit_all("hotfix 文档")
     code, out = hotfix.run("develop", "start")
     assert code == 0, out
-    assert hotfix.status()["baseline_commit"] == git(hotfix.root, "rev-parse", "HEAD")
+    assert hotfix.status()["baseline_commit"] == git(hotfix.work, "rev-parse", "HEAD")
 
     # 还没有回归测试时出不了 develop
     commit_file(hotfix.wt("dev"), "src/orders/page.ts", "T-01 修复分页")
@@ -335,14 +339,14 @@ def test_hotfix_goes_straight_to_develop_with_a_generated_plan(hotfix, monkeypat
 
 def test_hotfix_cannot_touch_contracts_and_grows_into_minor_when_large(hotfix):
     hotfix.commit_all("hotfix 文档")
-    commit_file(hotfix.root, "contracts/schema.sql", "T-01 改表", "CREATE TABLE t (id TEXT);\n")
+    commit_file(hotfix.work, "contracts/schema.sql", "T-01 改表", "CREATE TABLE t (id TEXT);\n")
     code, v = verify(hotfix)
     assert v["required"] == "feature"  # 改契约直接要求 feature，越过 minor
-    git(hotfix.root, "reset", "-q", "--hard", "HEAD~1")
+    git(hotfix.work, "reset", "-q", "--hard", "HEAD~1")
 
     for i in range(11):
-        (hotfix.root / "src" / "orders").mkdir(parents=True, exist_ok=True)
-        (hotfix.root / "src" / "orders" / f"f{i}.ts").write_text("x\n", encoding="utf-8")
+        (hotfix.work / "src" / "orders").mkdir(parents=True, exist_ok=True)
+        (hotfix.work / "src" / "orders" / f"f{i}.ts").write_text("x\n", encoding="utf-8")
     code, v = verify(hotfix)
     assert v["required"] == "minor" and "改动了 11 个文件，超过上限 10" in v["escalations"][0]["reason"]
     code, v = verify(hotfix, "--apply")

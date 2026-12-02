@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .repo import AipmError, Change, Project, dump_yaml, load_yaml, now, schema_errors
+from .repo import AipmError, Change, Project, command_env, dump_yaml, load_yaml, now, schema_errors
 
 SIGNAL_TYPES = ("metrics", "feedback", "ticket", "incident", "postmortem", "reminder")
 USERS = {"few": 1, "some": 2, "most": 3, "unknown": 1}
@@ -215,16 +215,16 @@ def compare(value: float, expr: str) -> bool:
     return OPS[m.group(1)](value, float(m.group(2)))
 
 
-def query(project: Project, monitor: dict) -> tuple[float | None, str]:
-    """按监控项取一个数。取不到时返回 (None, 原因)。"""
+def query(project: Project, monitor: dict, change: Change | None = None) -> tuple[float | None, str]:
+    """按监控项取一个数。取不到时返回 (None, 原因)。指标来源是项目级的，在主检出里运行。"""
     sources = (project.config.get("monitoring") or {}).get("sources") or {}
     source = sources.get(monitor["source"])
     if not source or not source.get("command"):
         return None, f"aipm.yaml 的 monitoring.sources 里没有配置 {monitor['source']} 的 command"
     command = source["command"].replace("{query}", monitor["query"])
     try:
-        r = subprocess.run(command, shell=True, cwd=project.root, capture_output=True, text=True, errors="replace",
-                           timeout=source.get("timeout_seconds", 60))
+        r = subprocess.run(command, shell=True, cwd=project.root, env=command_env(project, change), capture_output=True,
+                           text=True, errors="replace", timeout=source.get("timeout_seconds", 60))
     except subprocess.TimeoutExpired:
         return None, f"取数超时：{command}"
     if r.returncode != 0:
@@ -261,7 +261,7 @@ def monitor_change(project: Project, change: Change, at: str) -> dict:
 
     by_criterion: dict[str, list[bool]] = {}
     for m in trace.get("monitors") or []:
-        value, error = query(project, m)
+        value, error = query(project, m, change)
         row = {"id": m["id"], "measures": m["measures"], "value": value, "target": m["target"], "met": None, "breach": False}
         if value is None:
             row["error"] = error
@@ -383,4 +383,4 @@ def notify_incident(project: Project, signal_ids: list[str]) -> None:
     command = (project.config.get("monitoring") or {}).get("on_incident")
     if command and signal_ids:
         subprocess.run(command, shell=True, cwd=project.root, timeout=600,
-                       env={**__import__("os").environ, "AIPM_INCIDENT_SIGNALS": " ".join(signal_ids)})
+                       env=command_env(project, AIPM_INCIDENT_SIGNALS=" ".join(signal_ids)))

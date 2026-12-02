@@ -96,11 +96,11 @@ def test_removing_a_merged_commit_is_sent_back_with_the_way_to_recover(checked, 
     git(wt, "reset", "-q", "--hard", "HEAD~1")
     commit_file(wt, TS_FILE, "T-02 写出真正的断言", REAL)
     done(checked, monkeypatch, "test", "T-02")
-    before = git(checked.root, "rev-parse", "HEAD")
+    before = git(checked.work, "rev-parse", "HEAD")
     result = merge_round(checked)
     assert result["ok"] is False and result["handed_off"] is True and "已退回 test 返工" in result["note"]
     assert f"不再包含已经合并进变更分支的提交 {merged[:10]}" in result["note"]
-    assert git(checked.root, "rev-parse", "HEAD") == before  # 没有去合并：不会冲突，也不会悄悄留下旧内容
+    assert git(checked.work, "rev-parse", "HEAD") == before  # 没有去合并：不会冲突，也不会悄悄留下旧内容
     s = checked.status()
     assert (s["rework"]["test"]["kind"], s["tasks"]["T-02"]["status"]) == ("merge", "pending")
     [job] = dispatch(checked, "--dry-run")[0]["jobs"]
@@ -113,7 +113,7 @@ def test_removing_a_merged_commit_is_sent_back_with_the_way_to_recover(checked, 
     git(wt, "commit", "-q", "-m", "T-02 写出真正的断言")
     done(checked, monkeypatch, "test", "T-02")
     assert merge_round(checked)["ok"] is True and checked.status()["tests"]["TS-01"]["status"] == "passing"
-    assert (checked.root / TS_FILE).read_text(encoding="utf-8") == REAL
+    assert (checked.work / TS_FILE).read_text(encoding="utf-8") == REAL
 
 
 def test_guard_tests_are_expected_to_pass_before_the_change(checked, monkeypatch):
@@ -124,7 +124,7 @@ def test_guard_tests_are_expected_to_pass_before_the_change(checked, monkeypatch
     assert v7(checked)[0] == "pass"
 
     # 反过来：登记为保护已有行为，却只有在这次改动之后才通过
-    commit_file(checked.root, TS_FILE, "T-02 改断言", REAL)
+    commit_file(checked.work, TS_FILE, "T-02 改断言", REAL)
     status, said = v7(checked)
     assert status == "fail" and "登记为保护已有行为（baseline: pass），但在改动之前的代码上没有通过" in said
 
@@ -170,14 +170,23 @@ OLD = "test_ts01_old_behaviour -\n"
 
 
 def earlier_change(ws, state: str = "done") -> None:
-    """一个已经交付的变更：登记过 TS-01，离开 develop 时核对通过。"""
-    d = ws.root / "changes" / "CHG-0000"
-    d.mkdir()
+    """一个已经交付的变更 CHG-0000：登记过 TS-01，离开 develop 时核对通过，随发布进了主干，工作区早已清理。
+
+    这次的变更在它发布之后才进入 develop：基线里有它的文档和测试文件，各角色的工作区也从这个基线开始。"""
+    trace = {"change_id": "CHG-0000", "tests": [{"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": OLD_FILE}]}
+    commit_file(ws.root, "changes/CHG-0000/trace.yaml", "CHG-0000 的追溯链", yaml.safe_dump(trace))  # 主检出停在主干上
+    commit_file(ws.root, OLD_FILE, "CHG-0000 的测试", OLD)
     (ws.state / "changes" / "CHG-0000").mkdir(parents=True)
     (ws.state / "changes" / "CHG-0000" / "status.yaml").write_text(yaml.safe_dump(
-        {"change_id": "CHG-0000", "stage": "deploy", "state": state, "tests": {"TS-01": {"status": "passing"}}}), encoding="utf-8")
-    (d / "trace.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0000", "tests": [
-        {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": OLD_FILE}]}), encoding="utf-8")
+        {"change_id": "CHG-0000", "branch": "chg/CHG-0000", "stage": "deploy", "state": state,
+         "tests": {"TS-01": {"status": "passing"}}}), encoding="utf-8")
+    git(ws.work, "merge", "-q", "main")
+    base = git(ws.work, "rev-parse", "HEAD")
+    for role in ("dev", "test"):
+        git(ws.wt(role), "reset", "-q", "--hard", base)
+    with Project(ws.root).change(CHG).locked_status() as status:
+        status["baseline_commit"] = base
+    assert not (ws.root / ".aipm" / "worktrees" / "CHG-0000").exists()  # 它的文档只能从主干上读
 
 
 def v8(ws) -> tuple[str, str]:
@@ -207,15 +216,17 @@ def test_earlier_tests_may_change_or_be_replaced_but_not_vanish(checked, monkeyp
     earlier_change(checked)
     finish(checked, monkeypatch, REAL)
     assert checked.run("develop", "merge")[0] == 0
+    assert v8(checked)[0] == "pass"  # 读到了已关闭的 CHG-0000 登记的测试，文件还在
+    (checked.work / OLD_FILE).unlink()
     status, said = v8(checked)
     assert status == "fail" and said.startswith(OLD_FILE) and "文件不存在了" in said  # 整个文件没了
 
     # 这次变更没动过的旧测试文件不用重跑：丢不了
-    (checked.root / OLD_FILE).write_text("test_placeholder -\n", encoding="utf-8")
+    (checked.work / OLD_FILE).write_text("test_placeholder -\n", encoding="utf-8")
     assert v8(checked)[0] == "pass" and "动过其中 0 个" in v8(checked)[1]
 
     # 新测试声明取代了旧测试：之后不再要求旧的存在
-    (checked.root / OLD_FILE).unlink()
+    (checked.work / OLD_FILE).unlink()
     tests = [{**TRACE_REST["tests"][0], "replaces": ["CHG-0000:TS-01"]}]
     checked.write_trace(**{**TRACE_REST, "tests": tests})
     assert v8(checked)[0] == "pass" and checked.check()["G0"]["status"] == "pass"

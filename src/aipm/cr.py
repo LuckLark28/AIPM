@@ -295,14 +295,14 @@ def brief(change: Change, cr_id: str) -> Path:
     cr = load(change, cr_id)
     if cr["level"] != "dispute":
         raise AipmError(f"{cr_id} 不是测试争议。")
-    root = change.project.root
+    root, ws = change.project.root, change.workspace
     out = root / ".aipm" / "arbitration" / change.id / cr_id
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     shutil.copyfile(change.path("spec.md"), out / "spec.md")
-    if (root / "contracts").is_dir():
-        shutil.copytree(root / "contracts", out / "contracts")
+    if (ws / "contracts").is_dir():
+        shutil.copytree(ws / "contracts", out / "contracts")
     dump_yaml(cr, out / f"{cr_id}.yaml")
 
     test = next(t for t in change.trace["tests"] if t["id"] == cr["disputed_test"])
@@ -313,10 +313,10 @@ def brief(change: Change, cr_id: str) -> Path:
     r = subprocess.run(["git", "-C", str(root), "show", f"wt/{change.id}/{owner_role}:{test['path']}"], capture_output=True)
     if r.returncode == 0:
         target.write_bytes(r.stdout)
-    elif (root / test["path"]).is_file():
-        shutil.copyfile(root / test["path"], target)
+    elif (ws / test["path"]).is_file():
+        shutil.copyfile(ws / test["path"], target)
     else:
-        raise AipmError(f"找不到被争议的测试文件 {test['path']}（分支和主检出里都没有）。")
+        raise AipmError(f"找不到被争议的测试文件 {test['path']}（{owner_role} 的分支和变更的工作区里都没有）。")
     (out / "README.md").write_text(
         f"# 仲裁 {change.id} / {cr_id}\n\n"
         f"被争议的测试：{cr['disputed_test']}（disputed-test/{target.name}）\n\n"
@@ -357,7 +357,7 @@ def resolve(change: Change, cr_id: str, *, accept: bool, reason: str, by: str,
             _release(status, cr)
             notes.append("已驳回，被阻塞的任务恢复，按原文档继续")
         elif cr["level"] in ("L1", "L2"):
-            head = git(change.project.root, "rev-parse", "HEAD")
+            head = git(change.workspace, "rev-parse", "HEAD")
             if head is None:
                 raise AipmError("采纳变更请求需要 git 仓库：引擎要用提交来核对上游文档的改动。")
             tasks = sorted(set(cr["blocking_tasks"]) | set(redo_tasks))
@@ -390,7 +390,7 @@ def apply(change: Change, cr_id: str, *, by: str) -> tuple[dict, list[str]]:
     from . import develop, gates  # 避免循环导入
 
     role = _actor_is_agent()
-    root = change.project.root
+    root = change.workspace  # 上游文档在变更的工作区里修改、提交
     notes = []
     with change.locked_status() as status:
         _require_develop(status, change)

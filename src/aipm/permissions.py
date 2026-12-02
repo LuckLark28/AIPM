@@ -91,7 +91,7 @@ def _in_temp(path: Path) -> bool:
 
 def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
            task_id: str | None, target: Path) -> Decision:
-    """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区。"""
+    """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区：变更的工作区、角色的工作区或仲裁材料目录。"""
     if not role:
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
 
@@ -149,16 +149,17 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         status = change.status
         expected = ROLE_STAGE.get(role)
         if role == "architect" and status["stage"] == "develop":
-            # 只有在落实已采纳的变更请求时，architect 才能在 develop 阶段改上游文档
+            # 只有在落实已采纳的变更请求时，architect 才能在 develop 阶段改上游文档，在变更的工作区里改
             from . import cr  # 避免循环导入
             level = cr.accepted_level(change)
             kind = cr.classify(change, rel)
-            if area == "state" or not in_worktree:
-                if level == 0:
-                    return Decision(False, f"{change_id} 在 develop 阶段，没有已采纳、待落实的变更请求，上游文档不能修改。")
-                if kind not in ("tech-plan", "contract") or cr.RANK[cr.TARGET_LEVEL[kind]] > level:
-                    return Decision(False, f"已采纳的变更请求最高是 L{level}，不能修改 {rel}。")
-                return Decision(True)
+            if level == 0:
+                return Decision(False, f"{change_id} 在 develop 阶段，没有已采纳、待落实的变更请求，上游文档不能修改。")
+            if kind not in ("tech-plan", "contract") or cr.RANK[cr.TARGET_LEVEL[kind]] > level:
+                return Decision(False, f"已采纳的变更请求最高是 L{level}，不能修改 {rel}。")
+            if in_worktree and area == "state":
+                return Decision(False, f"{rel} 在主检出里。请在变更的工作区 {work_root} 里修改。")
+            return Decision(True)
         if expected and status["stage"] != expected:
             return Decision(False, f"{change_id} 当前在 {status['stage']} 阶段，{role} 只在 {expected} 阶段工作。")
         if status["state"] != "in_progress":

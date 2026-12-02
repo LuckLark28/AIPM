@@ -71,10 +71,12 @@ def test_init_sets_up_an_orphan_state_branch_outside_the_code(project):
 
 def test_each_command_commits_once_and_says_what_happened(project, capsys):
     before = len(commits(project))
-    assert aipm(capsys, "new", "--title", "第一个", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "第一个", "--by", "alice")[0] == 0
     assert len(commits(project)) == before + 1
     assert commits(project)[0] == "aipm new：CHG-0001 新建，feature plan/in_progress"
-    assert git(project, "status", "--porcelain") == "?? changes/"  # 只有文档在主检出里，状态不在
+    # 主检出不动；文档在变更的工作区里，状态在状态分支上
+    assert git(project, "status", "--porcelain") == ""
+    assert git(project / ".aipm" / "worktrees" / "CHG-0001" / "change", "status", "--porcelain") == "?? changes/"
 
     # 只读的命令不提交
     assert aipm(capsys, "status", "--all")[0] == 0
@@ -94,7 +96,7 @@ def test_each_command_commits_once_and_says_what_happened(project, capsys):
 
 
 def test_stage_transitions_are_named_in_the_commit(project, capsys):
-    assert aipm(capsys, "new", "--title", "x", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "x", "--by", "alice")[0] == 0
     assert aipm(capsys, "cancel", "--change", "CHG-0001", "--reason", "不做了", "--by", "alice")[0] == 0
     assert commits(project)[0] == "aipm cancel：CHG-0001 feature plan/in_progress → feature plan/cancelled"
 
@@ -143,7 +145,7 @@ def test_dispatch_commits_each_round(project, capsys):
 # ---------- 换一个检出，状态还在 ----------
 
 def test_clean_clone_sees_the_same_state(project, capsys, tmp_path_factory, monkeypatch):
-    assert aipm(capsys, "new", "--title", "共享的变更", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "共享的变更", "--by", "alice")[0] == 0
     assert aipm(capsys, "signal", "ingest", "--type", "feedback", "--summary", "x", "--source", "s")[0] == 0
     clone = tmp_path_factory.mktemp("clone") / "work"
     git(clone.parent, "clone", "-q", str(project), str(clone))
@@ -163,7 +165,7 @@ def test_state_written_before_git_init_moves_onto_the_branch(tmp_path, capsys, m
     for var in ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.chdir(tmp_path)
-    assert cli.main(["init"]) == 0 and cli.main(["new", "--title", "先于 git", "--by", "alice", "--no-branch"]) == 0
+    assert cli.main(["init"]) == 0 and cli.main(["new", "--title", "先于 git", "--by", "alice"]) == 0
     assert not (tmp_path / ".aipm" / "state" / ".git").exists()  # 不在 git 仓库里：普通目录，不提交
     git(tmp_path, "init", "-q", "-b", "main")
     code, _, err = aipm(capsys, "status")
@@ -175,7 +177,7 @@ def test_state_written_before_git_init_moves_onto_the_branch(tmp_path, capsys, m
 
 
 def test_state_root_is_rebuilt_after_the_local_checkout_is_lost(project, capsys):
-    assert aipm(capsys, "new", "--title", "x", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "x", "--by", "alice")[0] == 0
     shutil.rmtree(project / ".aipm")
     assert aipm(capsys, "status", "--change", "CHG-0001")[0] == 0
     assert status_of(project)["title"] == "x"
@@ -197,7 +199,7 @@ def shared(tmp_path, monkeypatch, capsys):
     make_project(a, remote="origin")
     git(a, "remote", "add", "origin", str(remote))
     git(a, "push", "-q", "origin", "main")
-    assert aipm(capsys, "new", "--title", "共享的变更", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "共享的变更", "--by", "alice")[0] == 0
     b = tmp_path / "b"
     git(tmp_path, "clone", "-q", str(remote), str(b))
     return a, b, remote
@@ -281,7 +283,7 @@ def old_layout(root: Path) -> None:
 
 
 def test_old_layout_is_migrated_once_and_old_files_removed(project, capsys):
-    assert aipm(capsys, "new", "--title", "旧项目里的变更", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "旧项目里的变更", "--by", "alice")[0] == 0
     assert aipm(capsys, "signal", "ingest", "--type", "feedback", "--summary", "x", "--source", "s")[0] == 0
     state_root = project / ".aipm" / "state"
     (state_root / "changes" / "CHG-0001" / "change-requests").mkdir()
@@ -319,12 +321,13 @@ def test_old_layout_is_migrated_once_and_old_files_removed(project, capsys):
 
 def test_files_reappearing_in_old_places_are_never_imported(project, capsys):
     """状态目录建好之后，旧位置再出现的文件（例如切到一个提交过旧状态的分支）不导入：内容一样的删掉，不一样的留着并说明。"""
-    assert aipm(capsys, "new", "--title", "x", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "x", "--by", "alice")[0] == 0
     forged = project / "changes" / "CHG-0009" / "status.yaml"
     forged.parent.mkdir(parents=True)
     forged.write_text((project / ".aipm" / "state" / "changes" / "CHG-0001" / "status.yaml").read_text(encoding="utf-8")
                       .replace("CHG-0001", "CHG-0009"), encoding="utf-8")
     same = project / "changes" / "CHG-0001" / "status.yaml"
+    same.parent.mkdir(parents=True)
     shutil.copyfile(project / ".aipm" / "state" / "changes" / "CHG-0001" / "status.yaml", same)
 
     code, out, err = aipm(capsys, "status", "--all", "--json")
@@ -365,7 +368,7 @@ def test_only_one_dispatch_runs_at_a_time(project, capsys):
 @pytest.mark.parametrize("rel", [".aipm/state/changes/CHG-0001/status.yaml", ".aipm/state/signals/SIG-0001.yaml",
                                  ".aipm/state/agents/state.json", ".aipm/state/health/probes.jsonl", ".aipm/state/new.txt"])
 def test_guard_denies_the_state_root_to_every_role(project, capsys, monkeypatch, rel):
-    assert aipm(capsys, "new", "--title", "x", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "x", "--by", "alice")[0] == 0
     monkeypatch.setenv("AIPM_CHANGE", "CHG-0001")
     for role in yaml.safe_load((project / "aipm.yaml").read_text(encoding="utf-8"))["roles"]:
         monkeypatch.setenv("AIPM_ROLE", role)
@@ -374,7 +377,7 @@ def test_guard_denies_the_state_root_to_every_role(project, capsys, monkeypatch,
 
 
 def test_guard_keeps_denying_old_locations_without_old_config(project, capsys, monkeypatch):
-    assert aipm(capsys, "new", "--title", "x", "--by", "alice", "--no-branch")[0] == 0
+    assert aipm(capsys, "new", "--title", "x", "--by", "alice")[0] == 0
     config = (project / "aipm.yaml").read_text(encoding="utf-8")
     assert "engine_state" not in config and "change_requests" not in config  # 新模板里没有这两项
     monkeypatch.setenv("AIPM_CHANGE", "CHG-0001")

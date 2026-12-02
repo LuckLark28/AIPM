@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, maintain, md
+from . import develop, gates, maintain, md, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -159,10 +159,15 @@ def hand_over_edited_docs(project: Project, change_id: str, found: list[str]) ->
 
 
 def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiting]]:
+    """一个变更现在该做什么。所有判断都对着这个变更自己的工作区，和主检出、别的变更无关。"""
     status = change.status
-    cid, stage, state, root = change.id, status["stage"], status["state"], project.root
+    cid, stage, state, root = change.id, status["stage"], status["state"], change.workspace
     if state in ("done", "cancelled"):
         return [], []
+    if state in ("in_progress", "awaiting_approval") and stage in workspace.CATCH_UP_STAGES and workspace.behind(change):
+        # 跟上主干是确定性的，冲突也不是哪个角色能修的：引擎自己合，冲突就交给人
+        return [Job(f"{cid}:engine:catch_up", "engine", None, cid, root,
+                    f"主干 {project.base} 前进了：把它合进变更的工作区，重新过 {stage} 阶段的闸门", action="catch_up")], []
     if state == "awaiting_approval":
         why = "；".join(status.get("approval_reasons") or [])
         return [], [Waiting(cid, f"等人审批 {stage} 阶段（aipm approve / aipm reject）" + (f"：{why}" if why else ""))]
@@ -174,7 +179,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if edited:  # 调度器会据此暂停变更；这里先不给任何角色派活（--dry-run 也看得到）
         return [], [Waiting(cid, "已批准的文档被改动，等人处理：" + "；".join(edited))]
 
-    def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:
+    def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:  # 默认在变更的工作区里
         return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, details or [])
 
     upgrade = lane_upgrade(change)
@@ -220,7 +225,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         elif c["requires_human"]:
             waiting.append(Waiting(cid, f"变更请求 {c['id']} 等人裁决"))
         elif c["level"] == "dispute":
-            jobs.append(Job(f"{cid}:arbiter:{c['id']}", "agent", "arbiter", cid, root / ".aipm" / "arbitration" / cid / c["id"],
+            jobs.append(Job(f"{cid}:arbiter:{c['id']}", "agent", "arbiter", cid, project.root / ARBITRATION / cid / c["id"],
                             f"仲裁测试争议 {c['id']}", [line], action="brief", task=c["id"]))
         else:
             jobs.append(agent("reviewer", f"裁决变更请求 {c['id']}", f"resolve-{c['id']}", details=[line, f"建议：{c['proposed_change']}"]))
@@ -315,16 +320,18 @@ def fingerprint(project: Project, job: Job) -> str:
     """这件事相关的仓库内容的指纹。会话前后指纹不变，说明这次会话没有任何进展。"""
     digest = hashlib.sha256()
     state = project.state_root
-    roots = [state / "signals", state / "candidates", project.root / "contracts", project.root / "scripts"]
+    roots, places = [state / "signals", state / "candidates"], {job.cwd}
     if job.change_id:
-        roots += [project.root / "changes" / job.change_id, state / "changes" / job.change_id]
+        ws = project.change(job.change_id).workspace
+        roots += [ws / "contracts", ws / "scripts", ws / "changes" / job.change_id, state / "changes" / job.change_id]
+        places.add(ws)
     for base in roots:
         for path in sorted(p for p in base.rglob("*") if p.is_file()) if base.is_dir() else []:
-            digest.update(str(path.relative_to(project.root)).encode() + b"\0" + path.read_bytes() + b"\0")
+            digest.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     outbox = job.cwd / OUTBOX
     if outbox.is_file():
         digest.update(outbox.read_bytes())
-    for where in {project.root, job.cwd}:
+    for where in places:
         if where.is_dir():
             digest.update((git(where, "rev-parse", "HEAD") or "").encode() + b"\0")
             digest.update((git(where, "status", "--porcelain") or "").encode() + b"\0")
@@ -531,7 +538,7 @@ def enqueue(work_root: Path, argv: list[str]) -> Path:
 def drain(project: Project, run_command) -> list[dict]:
     """执行各工作区和仲裁材料目录的待办箱里的命令。由调度器调用，它不受会话沙箱的限制。run_command(argv) 返回 (退出码, 输出)。"""
     done = []
-    bases = (project.root / project.config.get("worktrees_dir", ".aipm/worktrees"), project.root / ARBITRATION)
+    bases = (project.worktrees_root, project.root / ARBITRATION)  # 变更的工作区和角色的工作区都在 worktrees_root/<变更>/ 下
     for path in sorted(p for base in bases if base.is_dir() for p in base.glob(f"*/*/{OUTBOX}")):
         entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         path.unlink()
@@ -703,10 +710,10 @@ def escalate_review(project: Project, change_id: str, rounds: int, blockers: lis
 
 
 def pause(project: Project, change_id: str, why: str, advice: str) -> str:
-    """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。"""
+    """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。等审批的变更也暂停：跟上主干失败后，批准了也发布不了。"""
     log_event(project, "pause", change=change_id, why=why)
     with project.change(change_id).locked_status() as status:
-        if status["state"] == "in_progress":
+        if status["state"] in ("in_progress", "awaiting_approval"):
             status["state"], status["blocked_reason"] = "blocked", why
     return maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
                            summary=f"{change_id}：{why}。{advice}")["id"]

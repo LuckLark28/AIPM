@@ -294,8 +294,9 @@ def a1_trace_complete(c: Context) -> Result:
     for ac in t.get("acceptance_criteria") or []:
         if ac.get("ref"):
             other_id, _, ac_id = ac["ref"].partition(":")
-            other = c.change.project.changes_dir / other_id / "trace.yaml"
-            known = _ids((load_yaml(other) or {}).get("acceptance_criteria")) if other.is_file() else []
+            project = c.change.project
+            other = project.change(other_id).trace if other_id in project.change_ids() else None
+            known = _ids((other or {}).get("acceptance_criteria"))
             if ac_id not in known:
                 errs.append(f"{ac['id']} 引用的 {ac['ref']} 不存在")
     if c.plan is None:
@@ -314,7 +315,7 @@ def a1_trace_complete(c: Context) -> Result:
 
 
 def a2_contracts_valid(c: Context) -> Result:
-    root = c.change.project.root / "contracts"
+    root = c.change.workspace / "contracts"
     errs: list[str] = []
     notes: list[str] = []
 
@@ -453,7 +454,7 @@ def v3_no_open_crs(c: Context) -> Result:
 
 
 def _git_gate(c: Context, id: str, title: str, fn) -> Result:
-    if not c.status.get("baseline_commit") or git(c.change.project.root, "rev-parse", "--git-dir") is None:
+    if not c.status.get("baseline_commit") or git(c.change.workspace, "rev-parse", "--git-dir") is None:
         return _result(id, title, ["没有 baseline_commit 或不在 git 仓库里，无法核对提交"])
     try:
         return _result(id, title, fn(c.change, "HEAD"))
@@ -473,7 +474,7 @@ def _undeclared_dependency_changes(change: Change, tip: str) -> list[str]:
     manifests = permissions.named(change.project.config, "dependency_manifests")
     if not manifests or lanes.declared_dependencies(change):
         return []  # 没配置清单文件，或方案里已声明新增依赖
-    r = develop._git_ok(change.project.root, "diff", "--name-only", "-z", change.status["baseline_commit"], tip)
+    r = develop._git_ok(change.workspace, "diff", "--name-only", "-z", change.status["baseline_commit"], tip)
     touched = [f for f in r.stdout.split("\0") if f and permissions.matches(f, manifests)]
     return [f"tech-plan 声明没有新增外部依赖，但依赖清单被改动了：{f}。新增依赖需要通过变更请求补进方案" for f in touched]
 
@@ -527,8 +528,8 @@ def r3_ai_config_eval(c: Context) -> Result:
             return Result("R3", title, "pass", ["AI 配置有变化，但还没有回归任务（配置里允许）"])
         return _result("R3", title, [f"AI 配置有变化（{'、'.join(touched[:3])}），但 evals/ 下没有回归任务"])
     latest = evals.latest(project)
-    if latest is None or latest["config_hash"] != evals.config_hash(project):
-        return _result("R3", title, [f"AI 配置有变化（{'、'.join(touched[:3])}），需要对当前配置运行 aipm eval run"])
+    if latest is None or latest["config_hash"] != evals.config_hash(project, c.change.workspace):
+        return _result("R3", title, [f"AI 配置有变化（{'、'.join(touched[:3])}），需要对这个变更的配置运行 aipm eval run --change {c.change.id}"])
     if not latest["passed"]:
         why = latest["regressions"] or [f"通过率 {latest['pass_rate']} 低于 {latest['min_pass_rate']}"]
         return _result("R3", title, ["最近一次回归未达标：" + "；".join(why)])

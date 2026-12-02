@@ -87,7 +87,7 @@ def test_candidates_are_listed_by_priority_and_can_be_merged(ws):
 def test_approving_a_candidate_starts_a_change_and_closes_the_loop(ws):
     a = ingest(ws, "引导太长", type="metrics")
     new_candidate(ws, a, extra=("--lane", "feature"))
-    code, out = ws.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")
+    code, out = ws.run("candidate", "approve", "CAND-0001", "--by", "alice")
     assert code == 0 and "已批准 CAND-0001" in out and "CHG-0002" in out
     c = cand(ws, "CAND-0001")
     assert c["status"] == "approved" and c["decision"]["change_id"] == "CHG-0002"
@@ -95,7 +95,7 @@ def test_approving_a_candidate_starts_a_change_and_closes_the_loop(ws):
     assert status["origin"] == {"type": "metrics", "refs": [a]} and (status["stage"], status["lane"]) == ("plan", "feature")
     intent = (ws.root / "changes" / "CHG-0002" / "intent.md").read_text(encoding="utf-8")
     assert "origin: metrics" in intent and "来自候选 CAND-0001" in intent and "缩短到两步" in intent
-    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")[0] == 2
+    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 2
 
 
 def test_rejection_needs_a_reason_and_is_shown_to_the_triager(ws):
@@ -186,7 +186,7 @@ def test_unmet_criterion_at_window_end_becomes_a_signal(live):
     # 关闭之后不再监控；这条信号进入候选池，循环闭合
     assert live.run("monitor", "run", "--at", "2026-04-02T00:00:00Z")[1].strip() == "没有处于 maintain 阶段的变更。"
     assert new_candidate(live, signal["id"], title="留存没有达标", extra=("--related-change", CHG))[0] == 0
-    code, out = live.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")
+    code, out = live.run("candidate", "approve", "CAND-0001", "--by", "alice")
     assert code == 0 and "CHG-0002" in out
 
 
@@ -265,15 +265,15 @@ def test_overdue_postmortem_freezes_new_hotfixes_until_handled(hotfix, monkeypat
     path = hotfix.state / "candidates" / "CAND-0001.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(cand(hotfix, "CAND-0001")["due_at"], "2020-01-01T00:00:00Z"), encoding="utf-8")
 
-    code, out = hotfix.run(*HOTFIX, "--no-branch")
+    code, out = hotfix.run(*HOTFIX)
     assert code == 2 and "复盘超过时限" in out and "CAND-0001" in out
-    assert hotfix.run("new", "--title", "普通需求", "--by", "alice", "--no-branch")[0] == 0  # 其他通道不受影响
+    assert hotfix.run("new", "--title", "普通需求", "--by", "alice")[0] == 0  # 其他通道不受影响
     # 处理复盘之后解除
-    assert hotfix.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")[0] == 0
+    assert hotfix.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
     created = cand(hotfix, "CAND-0001")["decision"]["change_id"]
     status = yaml.safe_load((hotfix.state / "changes" / created / "status.yaml").read_text(encoding="utf-8"))
     assert status["origin"]["type"] == "postmortem" and status["lane"] == "minor" and status["title"] == "订单列表重复返回一条"
-    assert hotfix.run(*HOTFIX, "--no-branch")[0] == 0
+    assert hotfix.run(*HOTFIX)[0] == 0
 
 
 def test_hotfix_started_from_an_incident_marks_the_signal_handled(tmp_path, monkeypatch, capsys):
@@ -283,6 +283,6 @@ def test_hotfix_started_from_an_incident_marks_the_signal_handled(tmp_path, monk
     ws = DevWorkspace(tmp_path, capsys)
     sid = ingest(ws, "订单接口 500", type="incident", severity="high")
     args = [a if a != "SIG-9" else sid for a in HOTFIX]
-    assert ws.run(*args, "--no-branch")[0] == 0
+    assert ws.run(*args)[0] == 0
     s = sig(ws, sid)
     assert (s["status"], s["change"]) == ("triaged", "CHG-0001")

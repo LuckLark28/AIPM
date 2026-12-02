@@ -34,7 +34,7 @@ def test_test_command_output(started):
 
 
 def test_conformance_command_output(deploying):
-    commit_file(deploying.root, "contracts/schema.sql", "数据契约", SQL)
+    commit_file(deploying.work, "contracts/schema.sql", "数据契约", SQL)
     set_config(deploying, 'check_schema: ""', "check_schema: \"printf '\\\\377'; echo 列不一致; exit 3\"")
     messages = "\n".join(deploying.check()["R2"]["messages"])
     assert "数据模型核对失败（退出码 3）" in messages and "列不一致" in messages
