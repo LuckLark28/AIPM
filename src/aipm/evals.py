@@ -14,13 +14,14 @@ import tempfile
 from pathlib import Path
 
 from . import permissions, proc, state
-from .repo import STATE_DIR, AipmError, Project, load_yaml, now
+from . import repo
+from .repo import STATE_DIR, AipmError, Project, git_run, load_yaml, now
 
 RESULTS_DIR = ".aipm/evals"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=300)
+    return git_run(root, *args, timeout=max(300.0, repo.GIT_TIMEOUT))
 
 
 def load_tasks(project: Project, smoke: bool = False, only: list[str] | None = None) -> list[dict]:
@@ -75,12 +76,11 @@ def _run_tests(project: Project, sandbox: Path, tests: list[str]) -> tuple[bool,
     template = (project.config.get("evals") or {}).get("test_command")
     if not template:
         return False, "aipm.yaml 没有配置 evals.test_command，无法运行指定的测试"
-    command = template.replace("{tests}", " ".join(tests))
-    try:
-        r = proc.run(command, cwd=sandbox, timeout=1800)
-    except subprocess.TimeoutExpired:
-        return False, command
-    return r.returncode == 0, command
+    # agent 在临时工作区里写的代码：经过检查命令的唯一入口（白名单环境变量、项目指定的执行环境），不复用
+    from . import checks  # 避免循环导入
+    r = checks.run(project, "eval_test", template, cwd=sandbox, subs={"tests": " ".join(tests)}, timeout=1800, reuse=False,
+                   where="AI 配置回归的临时工作区")
+    return r.ok, r.command
 
 
 def _check(project: Project, task: dict, check: dict, sandbox: Path, base: str, guard_log: Path) -> str | None:

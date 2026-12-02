@@ -29,7 +29,7 @@ def test_release_command_output(deploying):
 
 def test_test_command_output(started):
     set_config(started, "  test: ", f'  test: "printf \'\\\\377\'; echo 断言失败; exit 1"  # ')
-    ok, message = develop.run_tests(Project(started.root).change(CHG))
+    ok, message, _ = develop.run_tests(Project(started.root).change(CHG))
     assert not ok and "断言失败" in message
 
 

@@ -13,14 +13,12 @@ from __future__ import annotations
 
 import re
 import shlex
-import shutil
-import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import permissions, proc
-from .repo import Change, command_env, git
+from . import permissions
+from .repo import Change, git
 
 RANK = {"passed": 0, "skipped": 1, "failed": 2}
 
@@ -39,11 +37,13 @@ def expectation(test: dict, trace: dict) -> str:
     return "pass" if set(test.get("verifies") or []) <= invariant else "fail"
 
 
-def read_report(path: Path) -> dict[str, str] | None:
-    """JUnit XML → {用例: passed | skipped | failed}。读不了返回 None。"""
+def read_report(text: str | None) -> dict[str, str] | None:
+    """JUnit XML 的内容 → {用例: passed | skipped | failed}。没有或读不了返回 None。"""
+    if not text:
+        return None
     try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
+        root = ET.fromstring(text)
+    except ET.ParseError:
         return None
     cases: dict[str, str] = {}
     for case in root.iter("testcase"):
@@ -55,50 +55,40 @@ def read_report(path: Path) -> dict[str, str] | None:
     return cases
 
 
-def run(change: Change, cwd: Path, paths: list[str]) -> tuple[dict[str, str] | None, str]:
+def run(change: Change, cwd: Path, paths: list[str], reuse: bool = True, where: str = "") -> tuple[dict[str, str] | None, str]:
     """在 cwd 里运行 commands.test_report，只跑 paths 这些测试文件。返回（逐用例的结果，出错时的说明）。
 
-    cwd 是变更的工作区，或“没有这次改动的代码”的临时副本；两种情况下 AIPM_WORKSPACE 都指向变更的工作区。"""
+    cwd 是变更的工作区，或“没有这次改动的代码”的临时副本；两种情况下 AIPM_WORKSPACE 都指向变更的工作区。
+    经过检查命令的唯一入口（checks.run）。reuse=False 时一定真的运行（“必须失败”的核对、重跑）。"""
+    from . import checks  # 避免循环导入
+
     commands = change.project.config.get("commands") or {}
     timeout = commands.get("test_timeout_seconds", 1800)
-    with tempfile.TemporaryDirectory(prefix="aipm-report-") as tmp:
-        report = Path(tmp) / "report.xml"
-        command = (commands["test_report"].replace("{report}", shlex.quote(str(report)))
-                   .replace("{tests}", " ".join(shlex.quote(p) for p in paths)))
-        try:
-            r = proc.run(command, cwd=cwd, timeout=timeout, env=command_env(change.project, change, AIPM_TEST_REPORT=str(report)))
-        except subprocess.TimeoutExpired:
-            return None, f"超过 {timeout} 秒未结束：{command}"
-        cases = read_report(report)
-        if cases is None:
-            tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
-            return None, f"没有生成可读的 JUnit 结果文件（退出码 {r.returncode}）：{command}\n{tail}"
+    ran = checks.run(change.project, "test_report", commands["test_report"], cwd=cwd, change=change, report=True, timeout=timeout,
+                     subs={"tests": " ".join(shlex.quote(p) for p in paths)}, reuse=reuse, where=where)
+    if ran.timed_out:
+        return None, f"超过 {timeout} 秒未结束：{ran.command}"
+    cases = read_report(ran.report)
+    if cases is None:
+        return None, f"没有生成可读的 JUnit 结果文件（退出码 {ran.returncode}）：{ran.command}\n{ran.tail(8)}"
     return cases, ""
 
 
-def _export(root: Path, rev: str, dest: Path) -> bool:
-    dest.mkdir(parents=True, exist_ok=True)
-    archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", rev], stdout=subprocess.PIPE)
-    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
-    archive.stdout.close()
-    return archive.wait() == 0 and untar.returncode == 0
-
-
 def without_the_change(change: Change, dest: Path) -> bool:
-    """在 dest 里摆出“没有这次改动的代码”：变更工作区 HEAD 的全部内容，但实现代码（paths.src）退回到进入 develop 时的样子。"""
-    root, base = change.workspace, change.status["baseline_commit"]
-    src = permissions.named(change.project.config, "src")
-    old = dest.parent / (dest.name + "-baseline")
-    if not (_export(root, "HEAD", dest) and _export(root, base, old)):
+    """在 dest 里摆出“没有这次改动的代码”：变更工作区 HEAD 的全部内容，但实现代码（paths.src）退回到进入 develop 时的样子。
+
+    只导出需要的（审查报告 G5）：HEAD 导出一份完整的；进入 develop 时的那一份只导出实现代码，不再整个导出第二份。"""
+    from . import checks  # 避免循环导入
+
+    project, root, base = change.project, change.workspace, change.status["baseline_commit"]
+    src = permissions.named(project.config, "src")
+    if not checks.export(project, root, "HEAD", dest, change=change, purpose="V7 当前的提交"):
         return False
-    for rel in (git(root, "ls-tree", "-r", "--name-only", "HEAD") or "").splitlines():
-        if permissions.matches(rel, src):
+    for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD") or "").split("\0"):
+        if rel and permissions.matches(rel, src):
             (dest / rel).unlink(missing_ok=True)
-    for rel in (git(root, "ls-tree", "-r", "--name-only", base) or "").splitlines():
-        if permissions.matches(rel, src) and (old / rel).is_file():
-            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(old / rel, dest / rel)
-    return True
+    old = [rel for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", base) or "").split("\0") if rel and permissions.matches(rel, src)]
+    return checks.export(project, root, base, dest, paths=old, change=change, purpose="V7 进入 develop 时的实现代码")
 
 
 def times(change: Change) -> int:
@@ -107,11 +97,12 @@ def times(change: Change) -> int:
     return 1 + flaky.settings(change.project)["reruns"]
 
 
-def repeat(change: Change, cwd: Path, paths: list[str], count: int) -> tuple[list[dict[str, str]] | None, str]:
-    """在同一份代码上运行 count 次，不因为通过或失败提前停。返回（每次的逐用例结果，出错时的说明）。"""
+def repeat(change: Change, cwd: Path, paths: list[str], count: int, where: str = "") -> tuple[list[dict[str, str]] | None, str]:
+    """在同一份代码上运行 count 次，不因为通过或失败提前停。返回（每次的逐用例结果，出错时的说明）。
+    每次都真的运行（不复用）：这是“必须失败”的核对和重跑，复用就等于只运行了一次。"""
     runs = []
     for _ in range(count):
-        cases, error = run(change, cwd, paths)
+        cases, error = run(change, cwd, paths, reuse=False, where=where)
         if cases is None:
             return None, error
         runs.append(cases)
@@ -136,7 +127,7 @@ def _rerun_now(change: Change, root: Path, paths: list[str], first: dict[str, st
     V2 过了（包括以前的测试偶发、被放过），这次登记的测试却没过：重跑区分稳定失败和偶发，都不放过（审查报告 C6）。"""
     if suite_passed is not True:
         return "skip", ["有用例没有通过（见 V2）。通过之后再核对"]
-    more, error = repeat(change, root, paths, times(change) - 1)
+    more, error = repeat(change, root, paths, times(change) - 1, where="变更的工作区（重跑）")
     runs = [first, *(more or [])]
     errors = []
     for t in tests:
@@ -182,7 +173,7 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
 
     paths = list(dict.fromkeys(t["path"] for t in tests))
     head = git(root, "rev-parse", "HEAD")
-    now, error = run(change, root, paths)
+    now, error = run(change, root, paths, where="变更的工作区")
     if now is None:
         return "fail", [error]
     if "failed" in now.values():
@@ -203,8 +194,8 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
         with tempfile.TemporaryDirectory(prefix="aipm-baseline-") as tmp:
             tree = Path(tmp) / "tree"
             if not without_the_change(change, tree):
-                return "fail", ["导出改动之前的代码失败（git archive）"]
-            befores, error = repeat(change, tree, paths, times(change))
+                return "fail", ["摆不出改动之前的代码：变更的工作区或 baseline_commit 的提交读不到"]
+            befores, error = repeat(change, tree, paths, times(change), where="改动之前的代码")
         if befores is None:
             return "fail", ["在改动之前的代码上运行测试：" + error]
         for t in tests:
@@ -272,8 +263,13 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
     root, base = change.workspace, change.status.get("baseline_commit")
     if not base or git(root, "rev-parse", "--git-dir") is None:
         return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法判断这次变更动过哪些测试文件"]
-    touched = set((git(root, "diff", "--name-only", base, "HEAD") or "").splitlines())
-    at_start = set((git(root, "ls-tree", "-r", "--name-only", base) or "").splitlines())
+    # -z：路径原样输出（不加引号转义，非 ASCII 的文件名也对得上）。base 读不到时判定不了，不能当成“没动过”
+    touched_out = git(root, "diff", "--name-only", "-z", base, "HEAD")
+    listed = git(root, "ls-tree", "-r", "-z", "--name-only", base)
+    if touched_out is None or listed is None:
+        return "fail", [f"读不到这次变更的起点 {base[:10]}：判定不了动过哪些以前的测试文件，按失败处理"]
+    touched = {f for f in touched_out.split("\0") if f}
+    at_start = {f for f in listed.split("\0") if f}
     earlier = [t for t in earlier if t["path"] in at_start]
     how = ("旧测试不能丢：行为确实变了就改断言，用例留着；确实要由新测试取代，"
            "在 trace.yaml 里给新测试写 replaces（由 architect 通过变更请求登记）")
@@ -288,7 +284,7 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
         if path not in reports:
             if not (config.get("commands") or {}).get("test_report"):
                 return "fail", ["aipm.yaml 没有配置 commands.test_report，无法核对以前的测试"]
-            reports[path] = run(change, root, [path])
+            reports[path] = run(change, root, [path], where="变更的工作区（以前的测试）")
         cases, error = reports[path]
         if cases is None:
             errors.append(f"{path}：运行这个文件里的测试出错，无法核对 {ref}。{error}")

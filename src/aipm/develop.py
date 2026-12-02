@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shlex
 import subprocess
 from pathlib import Path
 
-from . import permissions, proc
-from .repo import AipmError, Change, command_env, git
+from . import permissions
+from . import repo
+from .repo import ENGINE_COMMIT, AipmError, Change, git, git_run, git_show
 from .state import LEGACY_CHANGE_GLOBS
 
 ROLES = permissions.TASK_ROLES
@@ -30,7 +30,8 @@ def roles_with_tasks(change: Change) -> list[str]:
 
 
 def _git_ok(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+    """退出码由调用方看；超时、git 起不来时抛 GitFailure（审查报告 H3、G6）。"""
+    return git_run(root, *args, timeout=max(120.0, repo.GIT_TIMEOUT))
 
 
 def dirty_files(change: Change) -> list[str] | None:
@@ -158,8 +159,8 @@ def upstream_change_errors(change: Change, tip: str) -> list[str]:
         if f not in applied:
             errs.append(f"develop 期间被改动的上游文件：{f}")
             continue
-        blob = subprocess.run(["git", "-C", str(root), "show", f"{tip}:{f}"], capture_output=True)
-        if blob.returncode != 0 or hashlib.sha256(blob.stdout).hexdigest() != applied[f]:
+        blob = git_show(root, tip, f)
+        if blob is None or hashlib.sha256(blob).hexdigest() != applied[f]:
             errs.append(f"上游文件 {f} 与变更请求落实时的内容不一致（工作区没有同步，或落实后又被改动）")
     return errs
 
@@ -189,7 +190,7 @@ def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
         if _git_ok(wt, "status", "--porcelain").stdout.strip():
             notes.append(f"{role} 的工作区有未提交的改动，没有同步。提交后运行 aipm develop sync")
             continue
-        r = _git_ok(wt, "merge", "--no-edit", "-m", f"aipm: 同步 {change.id} 的上游改动", branch)
+        r = _git_ok(wt, *ENGINE_COMMIT, "merge", "--no-verify", "--no-edit", "-m", f"aipm: 同步 {change.id} 的上游改动", branch)
         if r.returncode != 0:
             _git_ok(wt, "merge", "--abort")
             notes.append(f"{role} 的工作区同步时冲突，已撤销。需要人处理：{wt}")
@@ -219,7 +220,7 @@ def sync_upstream(change: Change, role: str) -> str | None:
         if r.returncode != 0:
             _git_ok(wt, "reset", "-q", "--hard", "HEAD")
             return f"{role} 的工作区同步上游文档失败，已撤销：{r.stderr.strip()}"
-    r = _git_ok(wt, "-c", "user.name=aipm", "-c", "user.email=aipm@localhost", "-c", "commit.gpgsign=false", "commit", "-q",
+    r = _git_ok(wt, *ENGINE_COMMIT, "commit", "-q",
                 "--no-verify", "-m", f"aipm: 同步 {change.id} 的上游文档和契约（只同步这些文件）")
     if r.returncode != 0:
         _git_ok(wt, "reset", "-q", "--hard", "HEAD")
@@ -313,7 +314,9 @@ def merge(change: Change) -> list[str]:
             notes.append(f"{role}：已合并过，跳过")
             continue
         tip = git(root, "rev-parse", branch)
-        r = _git_ok(root, "merge", "--no-ff", "-m", merge_subject(change.id, role), branch)
+        # 引擎自己的合并：用引擎的身份、不跑项目的提交钩子（commit-msg、pre-merge-commit 管的是人和角色写的提交，
+        # 合并进来的提交在角色提交时已经过了钩子），不签名（要口令的签名会让无人值守的合并挂住）
+        r = _git_ok(root, *ENGINE_COMMIT, "merge", "--no-verify", "--no-ff", "-m", merge_subject(change.id, role), branch)
         if r.returncode != 0:
             conflicts = _git_ok(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git_ok(root, "merge", "--abort")
@@ -325,24 +328,24 @@ def merge(change: Change) -> list[str]:
     return notes
 
 
-def run_tests(change: Change, report: Path | None = None) -> tuple[bool, str]:
-    """在变更的工作区里运行 aipm.yaml 里配置的测试命令，一次。返回 (是否通过, 说明)。
+def run_tests(change: Change, reuse: bool = True) -> tuple[bool, str, str | None]:
+    """在变更的工作区里运行 aipm.yaml 里配置的测试命令，一次。返回 (是否通过, 说明, 逐个用例的结果)。
 
-    report：命令可以把逐个用例的结果写成 JUnit XML 的地方（命令里的 {report}，环境变量 AIPM_TEST_REPORT）。
-    写了，偶发失败时引擎能分出是哪个测试（flaky.py）；不写也照样按退出码判定。"""
+    命令可以把逐个用例的结果写成 JUnit XML（命令里的 {report}，环境变量 AIPM_TEST_REPORT）：写了，偶发失败时引擎能分出
+    是哪个测试（flaky.py）；不写也照样按退出码判定。经过检查命令的唯一入口（checks.run）：在项目指定的环境里运行，
+    环境变量是白名单。reuse=False 时一定真的运行（重跑区分偶发）。"""
+    from . import checks  # 避免循环导入
+
     commands = change.project.config.get("commands") or {}
     command = commands.get("test")
     if not command:
-        return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
+        return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过", None
     timeout = commands.get("test_timeout_seconds", 1800)
-    extra = {"AIPM_TEST_REPORT": str(report)} if report else {}
-    if report:
-        command = command.replace("{report}", shlex.quote(str(report)))
-    try:
-        r = proc.run(command, cwd=change.workspace, env=command_env(change.project, change, **extra), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"测试命令超过 {timeout} 秒未结束：{command}"
-    if r.returncode == 0:
-        return True, f"测试命令通过：{command}"
-    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-15:])
-    return False, f"测试命令失败（退出码 {r.returncode}）：{command}\n{tail}"
+    ran = checks.run(change.project, "test", command, cwd=change.workspace, change=change, report=True, timeout=timeout,
+                     reuse=reuse, where="变更的工作区")
+    reused = "（同一个提交上这个进程里已经运行过，结果复用）" if ran.reused else ""
+    if ran.timed_out:
+        return False, f"测试命令超过 {timeout} 秒未结束：{command}", ran.report
+    if ran.ok:
+        return True, f"测试命令通过：{command}{reused}", ran.report
+    return False, f"测试命令失败（退出码 {ran.returncode}）：{command}{reused}\n{ran.tail()}", ran.report

@@ -21,7 +21,8 @@ state:
 
 # 引擎运行的命令。test 的退出码为 0 即视为全部测试通过（闸门 V2）。
 # 这些命令都在变更的工作区里运行（V7 的第二次在“没有这次改动的代码”的临时副本里），
-# 环境变量 AIPM_PROJECT_ROOT 是主检出，AIPM_WORKSPACE 是变更的工作区，AIPM_CHANGE 是变更 ID
+# 环境变量 AIPM_PROJECT_ROOT 是主检出，AIPM_WORKSPACE 是变更的工作区，AIPM_CHANGE 是变更 ID。
+# 它们是“检查命令”：在下面 checks 指定的环境里执行，环境变量是白名单
 commands:
   test: ""                       # 例如 "npm test" 或 "pytest -q"
   test_timeout_seconds: 1800
@@ -35,7 +36,36 @@ commands:
   check_schema: ""
   # test 也可以把逐个用例的结果写成 JUnit XML：命令里写 {report}，或写到环境变量 AIPM_TEST_REPORT 指的文件，
   # 例如 "pytest -q --junitxml={report}"。写了，测试偶发失败时引擎能分出是哪个测试（见下面的 flaky_tests）；
-  # 不写也照样按退出码判定，只是偶发失败时分不清是哪个测试，一律交给人
+  # 不写也照样按退出码判定，只是偶发失败时分不清是哪个测试，一律交给人。
+  # 这些命令要自己做完需要的准备（例如先构建）：V7、V9 在导出的干净内容上运行，那里没有被 git 忽略的构建产物
+
+# 检查命令（上面的 test、test_report、export_openapi、check_schema，发布方案的回滚演练，evals.test_command）在哪里、
+# 带着什么环境变量执行。它们执行的是 agent 写的代码，所以和发布命令分开对待（见 docs/design/02-engine.md 第 20 节）
+checks:
+  # 包装命令的模板。空：本机直接运行（默认）。要在容器、远程机器或另一个解释器里运行时写在这里，引擎只收结果
+  # （退出码、输出、逐个用例的结果文件）。可用的占位：
+  #   {command}   检查命令本身（已加引号，作为一个词），例如交给 sh -c {command}
+  #   {cwd}       运行的目录（变更的工作区，或 V7、V9 导出的临时目录），容器里要挂载到同一个路径
+  #   {scratch}   这次运行的临时目录，逐个用例的结果文件（{report}）就在里面，容器里也要挂载
+  #   {env_file}  一个 NAME=值 的文件，里面是这次运行的环境变量（白名单），给 docker run --env-file 用
+  # 例如：docker run --rm --env-file {env_file} -v {cwd}:{cwd} -v {scratch}:{scratch} -w {cwd} python:3.12 sh -c {command}
+  #       ssh ci-runner 'cd {cwd} && sh -c {command}'      （远程要能看到同一个路径，例如共享存储）
+  #       env PATH=/opt/py312/bin:/usr/bin:/bin sh -c {command}   （只换一个解释器）
+  wrapper: ""
+  # 检查命令的环境变量是白名单：HOME、PATH、USER、LOGNAME、SHELL、TMPDIR、LANG、LANGUAGE、LC_*、TERM、TZ，
+  # 加上引擎给的 AIPM_PROJECT_ROOT、AIPM_WORKSPACE、AIPM_CHANGE、AIPM_BASE_BRANCH、AIPM_TEST_REPORT。
+  # 审批的签名密钥（AIPM_SIGNING_KEY）、发布凭据和调度器环境里的其余变量都不给。项目额外要传的列在这里（名字，或以 * 结尾的前缀），
+  # 例如 ["PYTHONPATH", "DATABASE_URL_TEST"]。不要列发布用的凭据：检查命令运行的是 agent 写的代码
+  env: []
+  # 复用：同一条命令（含同样的环境配置）在同一个提交、工作区没有未提交的改动时，同一个进程里只真正运行一次（例如调度器
+  # 一轮之内决定该做什么、再提交出阶段时各跑一次 deploy 闸门）。重跑区分偶发、V7 和 V9 的“必须失败”的核对、
+  # 发布之前的重新判定每次都真的运行；agent 会话运行之后之前的结果作废。false：每次都真的运行
+  reuse: true
+
+# 引擎自己运行的 git 命令。查询超过这个时间、或出错（不是“不存在”）时，依赖它的闸门判定为失败并写明是哪条查询，
+# 不按“没有”处理，更不当成通过或跳过（大仓库上调大它）
+git:
+  timeout_seconds: 60
 
 # 测试的偶发失败（时过时不过）。测试命令（V2、R1）失败时，引擎在同一个提交、同一个工作区里重跑，区分稳定失败和偶发失败：
 # - 重跑之后一次都没通过：稳定失败，和以前一样（develop 退回 dev；deploy 交给人）。稳定失败永远不会被判成偶发。

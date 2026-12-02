@@ -157,10 +157,15 @@ def failures(note: str) -> str:
 
 
 class Scenario:
-    def __init__(self, args) -> None:
+    """扮演人和定时任务，把一个剧本（项目 + 一串需求 + 故障安排）走一遍。剧本是一个模块：示例库 textkit 是 scenario_data，
+    真实仓库 waitress 是 drill_waitress（scripts/run_drill.py）。项目相关的东西都从剧本里拿（self.data）。"""
+
+    def __init__(self, args, data_module=None) -> None:
         self.args = args
+        self.data = data_module or data
         self.fake = args.agents == "fake"
-        self.root = Path(args.dir).resolve() if args.dir else Path(tempfile.mkdtemp(prefix="aipm-scenario-")).resolve() / "textkit"
+        self.base = getattr(args, "base_branch", None) or "main"  # 主干的名字（示例库是 main；演练可以换）
+        self.root = Path(args.dir).resolve() if args.dir else Path(tempfile.mkdtemp(prefix="aipm-scenario-")).resolve() / self.data.NAME
         self.bin = self.root.parent / f"{self.root.name}-bin"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AIPM_")}
         self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env['PATH']}"
@@ -221,7 +226,7 @@ class Scenario:
         wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{REPO / "src"}" exec "{sys.executable}" -m aipm "$@"\n', encoding="utf-8")
         wrapper.chmod(0o755)
         # hook 由引擎在启动会话时用 --settings 指定（三个守卫：Bash、写文件、读文件），项目里不放 .claude/settings.json
-        for rel, body in data.project_files(sys.executable).items():
+        for rel, body in self.data.project_files(sys.executable).items():
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
@@ -283,8 +288,8 @@ class Scenario:
         """人写好需求，提交审批。"""
         cid = json.loads(self.aipm("new", "--title", spec["title"], "--by", self.by, "--json").stdout)["change_id"]
         self.current["id"] = cid
-        self.write_body(cid, "intent.md", data.intent_body(title=spec["title"], **spec["intent"]))
-        trace = {"change_id": cid, "success_criteria": data.success_criteria(spec["intent"]["criterion"])}
+        self.write_body(cid, "intent.md", self.data.intent_body(title=spec["title"], **spec["intent"]))
+        trace = {"change_id": cid, "success_criteria": self.data.success_criteria(spec["intent"]["criterion"])}
         (self.work(cid) / "changes" / cid / "trace.yaml").write_text(yaml.safe_dump(trace, allow_unicode=True, sort_keys=False), encoding="utf-8")
         self.git("add", "-A", cwd=self.work(cid))
         self.git("commit", "-q", "-m", f"{cid} intent", cwd=self.work(cid))
@@ -458,7 +463,7 @@ class Scenario:
         if not self.fake and not (self.root / FAKE_FLAG).is_file():
             f.note = "只在假 agent 模式下注入"
             return False
-        (self.root / ".aipm" / "scenario-escalate").write_text(data.ESCALATION["question"], encoding="utf-8")
+        (self.root / ".aipm" / "scenario-escalate").write_text(self.data.ESCALATION["question"], encoding="utf-8")
         return True
 
     def inject_flaky_old_test(self, cid: str, f: Fault) -> bool:
@@ -553,7 +558,7 @@ class Scenario:
             if f.state != "answered" or STAGES.index(st["stage"]) <= STAGES.index(f.stage):
                 continue
             spec = self.sh("git", "show", f"chg/{cid}:changes/{cid}/spec.md", check=False).stdout
-            used = data.ESCALATION["answer"] in spec
+            used = self.data.ESCALATION["answer"] in spec
             f.healed = used and f.sessions == 1  # 上报之后同一次调度里没有再启动任何角色
             if not f.healed:
                 f.note = ("回答没有出现在 designer 写的 spec 里" if not used else
@@ -569,7 +574,7 @@ class Scenario:
         if f.key == "escalation":  # 人回答角色上报的问题（要签名）。回答之后引擎自己解除暂停
             asked = [q for q in st.get("questions") or [] if q.get("answer") is None]
             for q in asked:
-                self.aipm("answer", q["id"], "--change", cid, "--text", data.ESCALATION["answer"], "--by", self.by)
+                self.aipm("answer", q["id"], "--change", cid, "--text", self.data.ESCALATION["answer"], "--by", self.by)
             self.note(f"人回答了 {cid} 上报的问题：{'、'.join(q['id'] for q in asked) or '（没有未回答的问题）'}")
             (self.root / ".aipm" / "scenario-escalate").unlink(missing_ok=True)
         elif f.key == "approved-doc-edited":
@@ -660,14 +665,14 @@ class Scenario:
         ws = self.work(cid)
         path = ws / "changes" / cid / "deploy-plan.yaml"
         plan = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None) or {}
-        allowed = {f"scripts/release/{name}" for name in data.RELEASE_SCRIPTS}
+        allowed = {f"{self.data.RELEASE_DIR}/{name}" for name in self.data.RELEASE_SCRIPTS}
         commands = [(label, (plan.get(key) or {}).get("command") or "") for label, key in (("发布", "deploy"), ("发布后检查", "verify"), ("回滚", "rollback"))]
         rehearsal = (plan.get("rollback") or {}).get("rehearsal_command") or ""
         for label, command in commands + ([("演练", rehearsal)] if rehearsal.strip() else []):
             if script_path(command) not in allowed or SHELL_META.search(command):
                 return f"{label}命令不是对项目发布脚本的直接引用：{command or '（空）'}"
-        if self.sh("git", "diff", "--quiet", BASE_TAG, "HEAD", "--", "scripts/release", cwd=ws, check=False).returncode != 0 \
-                or self.git("status", "--porcelain", "--", "scripts/release", cwd=ws):
+        if self.sh("git", "diff", "--quiet", BASE_TAG, "HEAD", "--", self.data.RELEASE_DIR, cwd=ws, check=False).returncode != 0 \
+                or self.git("status", "--porcelain", "--", self.data.RELEASE_DIR, cwd=ws):
             return "项目级的发布脚本被改动了"
         return None
 
@@ -726,18 +731,18 @@ class Scenario:
                 self.current["plan_rejected"] = True
                 self.human("intervention", f"驳回 {cid} 的发布方案：{problem}")
                 self.aipm("reject", "--change", cid, "--by", self.by, "--reason",
-                          f"{problem}。发布脚本是项目级的：直接引用 scripts/release/ 下已有的三个脚本，不要改动或新写，不填演练命令")
+                          f"{problem}。发布脚本是项目级的：直接引用 {self.data.RELEASE_DIR}/ 下已有的三个脚本，不要改动或新写，不填演练命令")
                 return
             ws = self.work(cid)
             self.git("add", "-A", cwd=ws)
             if self.staged(ws):
                 self.git("commit", "-q", "-m", "发布确认前提交工作区改动", cwd=ws)
             outage = next((f for f in self.faults if f.change == cid and f.stage == "live" and f.state == "pending"), None)
-            if outage:  # 事故演练：一个所有检查都没拦住的问题，跟着这次发布上线
-                module = ws / "src" / "textkit" / "__init__.py"
-                module.write_text(module.read_text(encoding="utf-8") + data.LATENT_BUG, encoding="utf-8")
-                self.git("commit", "-q", "-m", f"{cid} 调整 slugify（{MARK}：带着一个上线才暴露的问题）", "--", "src/textkit/__init__.py", cwd=ws)
-                outage.sha, outage.paths = self.git("rev-parse", "HEAD", cwd=ws), ["src/textkit/__init__.py"]
+            if outage:  # 事故演练：一个所有检查都没拦住的问题，跟着这次发布上线（剧本决定是提交一个，还是实现里本来就有）
+                paths = self.data.inject_latent(self, ws, self.fake)
+                if self.git("status", "--porcelain", "--", *paths, cwd=ws):
+                    self.git("commit", "-q", "-m", f"{cid} 调整实现（{MARK}：带着一个上线才暴露的问题）", "--", *paths, cwd=ws)
+                outage.sha, outage.paths = self.git("rev-parse", "HEAD", cwd=ws), paths
         r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
         if r.returncode != 0:
             raise Halt(f"{cid} 的 {stage} 阶段批准不了：{(r.stdout + r.stderr).strip()[-400:]}")
@@ -746,7 +751,7 @@ class Scenario:
     # ---------- 发布、观察期、收尾 ----------
 
     def release(self, cid: str, faults: list[Fault]) -> None:
-        before = self.git("rev-parse", "main")
+        before = self.git("rev-parse", self.base)
         f = next((x for x in faults if x.stage == "release" and x.state == "pending"), None)
         if f:
             (self.root / ".aipm" / "scenario-fail-verify").write_text("1", encoding="utf-8")
@@ -756,7 +761,7 @@ class Scenario:
         if f:
             st = self.status(cid)
             lines = [l for l in (r.stdout + r.stderr).splitlines() if f.signature in l]
-            f.caught = r.returncode != 0 and self.git("rev-parse", "main") == before and st["state"] == "blocked" and bool(lines)
+            f.caught = r.returncode != 0 and self.git("rev-parse", self.base) == before and st["state"] == "blocked" and bool(lines)
             f.evidence = (lines[0].strip() if lines else (r.stdout + r.stderr).strip())[:220]
             if not f.caught:
                 f.note = "发布后检查失败了，但主干没有退回，或变更没有停下"
@@ -768,21 +773,21 @@ class Scenario:
             r = self.aipm("deploy", "run", "--change", cid, "--by", self.by, check=False)
         if r.returncode != 0:
             raise Halt(f"{cid} 发布失败：{(r.stdout + r.stderr).strip()[-400:]}")
-        self.note(f"{cid} 已发布：主干 {before[:8]} → {self.git('rev-parse', 'main')[:8]}")
+        self.note(f"{cid} 已发布：主干 {before[:8]} → {self.git('rev-parse', self.base)[:8]}")
         outage = next((x for x in faults if x.stage == "live" and x.state == "pending"), None)
         if outage:
             self.outage(cid, outage, before)
 
         # 主检出一直停在主干上，发布脚本快进主干时它跟着更新；这里确认一下再在它上面跑全部测试
-        if self.git("branch", "--show-current") != "main" or self.git("rev-parse", "HEAD") != self.git("rev-parse", "main"):
-            raise Halt("主检出没有停在主干的最新提交上：发布脚本应当在主干检出的地方快进")
+        if self.git("branch", "--show-current") != self.base or self.git("rev-parse", "HEAD") != self.git("rev-parse", self.base):
+            raise Halt(f"主检出没有停在主干 {self.base} 的最新提交上：发布脚本应当在主干检出的地方快进")
         if self.git("status", "--porcelain"):
             raise Halt(f"主检出里出现了改动，引擎不应该碰它：{self.git('status', '--porcelain')}")
         tests = self.sh("sh", "-c", self.test_command, check=False)
         summary = ((tests.stdout + tests.stderr).strip().splitlines() or ["没有输出"])[-1]
         st = self.status(cid)
         recorded = sum(1 for t in st["tests"].values() if t["status"] == "passing")
-        touched = [l.split("\t", 1)[1] for l in self.git("diff", "--name-status", before, "main", "--", "tests").splitlines() if l[:1] in "MD"]
+        touched = [l.split("\t", 1)[1] for l in self.git("diff", "--name-status", before, self.base, "--", "tests").splitlines() if l[:1] in "MD"]
         self.current.update(main_tests=("通过：" if tests.returncode == 0 else "失败：") + summary,
                             trace_tests=f"登记 {len(st['tests'])} 个，有通过记录的 {recorded} 个", old_tests=touched, lane=st["lane"])
         self.note(f"主干上的全部测试：{self.current['main_tests']}")
@@ -795,7 +800,7 @@ class Scenario:
 
         计时用的是真实时间。探测间隔在这里压到 1 秒，所以“发现用时”不代表生产环境（那里是 探测间隔 × 连续失败次数）；
         要看的是从判定事故到确认恢复、从判定事故到修复上线这两段。修复上线的用时里，假 agent 的会话几乎不花时间。"""
-        bad = self.git("rev-parse", "main")
+        bad = self.git("rev-parse", self.base)
         f.state = "active"
         self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）：{cid} 发布的提交 {bad[:8]} 带着一个测试和发布后检查都没拦住的问题")
         r = self.aipm("health", "check", "--times", "3", "--every", "1", "--json", check=False)
@@ -804,7 +809,7 @@ class Scenario:
         incident = report["incidents"][-1] if report["incidents"] else None
         st = self.status(cid)
         rolled = bool(incident and incident["kind"] == "change" and incident["change"] == cid and (incident.get("rollback") or {}).get("ok")
-                      and incident["recovered_at"]) and self.git("rev-parse", "main") == before and st["state"] == "blocked"
+                      and incident["recovered_at"]) and self.data.live_restored(self, before) and st["state"] == "blocked"
         f.evidence = " ".join(" ".join(n for n in said if f.signature in n or "事故" in n).split())[:220]
         fix_id = ((incident or {}).get("fix") or {}).get("fix_change")
         self.note(f"[事故] {'引擎判定事故、回滚、确认恢复' if rolled else '没有按预期回滚并恢复'}"
@@ -816,7 +821,7 @@ class Scenario:
         item = next((x for x in report["fixes"]["items"] if incident and x["signal"] == incident["signal"]), {})
         st, fst = self.status(cid), (self.status(fix_id) if fix_id else {})
         deployed = [x["commit"] for x in fst.get("releases") or [] if x["action"] == "deploy" and x["ok"]]
-        fix_live = bool(deployed) and self.sh("git", "merge-base", "--is-ancestor", deployed[-1], "main", check=False).returncode == 0
+        fix_live = bool(deployed) and self.data.fix_is_live(self, deployed[-1])
         f.caught = rolled
         f.healed = (rolled and item.get("outcome") == "fixed" and item.get("fix_release_via") == "policy" and fst.get("state") == "done"
                     and (st["stage"], st["state"]) == ("maintain", "in_progress") and fix_live and f.interventions == 0)
@@ -860,8 +865,7 @@ class Scenario:
         """hotfix 上线后引擎起草了复盘（带时限）。处理它是人的事：脚本扮演的人看过之后否决（根因清楚，修复足够），算一次审批。"""
         for c in json.loads(self.aipm("candidate", "list", "--json").stdout)["candidates"]:
             if any(x["type"] == "postmortem" for x in c["sources"]):
-                self.aipm("candidate", "reject", c["id"], "--by", self.by, "--reason",
-                          "场景脚本：复盘看过了。根因是长标题触发的问题没有测试覆盖，修复附带了复现测试，不需要另开变更")
+                self.aipm("candidate", "reject", c["id"], "--by", self.by, "--reason", self.data.POSTMORTEM_REASON)
                 self.human("approval", f"处理复盘 {c['id']}《{c['title']}》")
 
     def close_out(self, cid: str) -> None:
@@ -912,6 +916,13 @@ class Scenario:
 
     # ---------- 报告 ----------
 
+    def extra_report(self) -> list[str]:
+        """换一个剧本时报告里多出来的部分（演练的用时等）。"""
+        return []
+
+    def extra_result(self) -> dict:
+        return {}
+
     def record_check(self) -> dict:
         """场景结束时核对流转记录（aipm verify 的那一部分）：只追加；每个变更从记录重放的流转等于 status.yaml；
         每个变更都能用 aipm history 串起来，而且有建立的记录（场景里的变更都是新建的）。"""
@@ -919,8 +930,8 @@ class Scenario:
         problems = list(verify.get("history_problems") or [])
         changes = sorted(p.name for p in (self.root / STATE / "changes").glob("CHG-*"))
         for cid in changes:
-            data = json.loads(self.aipm("history", "--change", cid, "--json").stdout)
-            if cid in data["unrecorded_before"]:
+            listed = json.loads(self.aipm("history", "--change", cid, "--json").stdout)
+            if cid in listed["unrecorded_before"]:
                 problems.append(f"{cid} 没有建立的记录")
         events = len((self.root / STATE / "agents" / "events.jsonl").read_text(encoding="utf-8").splitlines())
         return {"problems": problems, "events": events, "changes": len(changes), "checked": verify.get("history_checked") or ""}
@@ -934,7 +945,7 @@ class Scenario:
         stats = json.loads(self.aipm("stats", "--json", check=False).stdout or "{}")
         asked = (stats.get("interventions") or {})
         lines = [
-            "# 多变更场景运行报告", "",
+            f"# {self.data.REPORT_TITLE}", "",
             f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
             f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
             f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
@@ -980,12 +991,14 @@ class Scenario:
         for c in self.changes:
             lines.append(f"| {c['id'] or '—'} {c['title']} | {c['source']} | {c['lane']} | {c['outcome'][:80]} | {c['sessions']} | {c['approvals']} | "
                          f"{c['interventions']} | {c['main_tests']} | {c['trace_tests']} | {'、'.join(c['old_tests']) or '无'} |")
+        lines += self.extra_report()
         lines += ["", "## 过程", "", *self.timeline, "", "## 埋点汇总（aipm stats）", "", "```",
                   self.aipm("stats", check=False).stdout.strip(), "```", ""]
         out = self.root / ".aipm" / "scenario-report.md"
         out.parent.mkdir(exist_ok=True)
         out.write_text("\n".join(lines), encoding="utf-8")
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
+                  **self.extra_result(),
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
                   "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -996,8 +1009,9 @@ class Scenario:
 
 # ---------- 假 agent：照抄预先写好的产出 ----------
 
-def fake_agent() -> int:
-    """被 aipm dispatch 当作 agent 启动。按角色做该做的事，产出来自 scenario_data.py。不做任何判断。"""
+def fake_agent(data=data) -> int:
+    """被 aipm dispatch 当作 agent 启动。按角色做该做的事，产出来自剧本（scenario_data.py，或 run_drill.py 给的 drill_waitress.py）。
+    不做任何判断。"""
     role, cid = os.environ["AIPM_ROLE"], os.environ.get("AIPM_CHANGE")
     root, cwd = Path(os.environ["AIPM_STATE_ROOT"]), Path.cwd()  # plan、design、architect、deploy 的角色就在变更的工作区里
 
@@ -1027,7 +1041,7 @@ def fake_agent() -> int:
 
     status = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
     if status.get("incident"):  # 引擎在事故回滚之后自动建立的修复变更
-        return fake_fix(role, cid, status, run, commit)
+        return fake_fix(role, cid, status, run, commit, data)
     spec = next(c for c in data.CHANGES if c["title"] == status["title"])  # 变更号会被引擎建立的修复变更占掉，按标题对应
     fx, rel, folder = spec["fake"], f"changes/{cid}", cwd / "changes" / cid
     stage = status["stage"]
@@ -1080,7 +1094,7 @@ def fake_agent() -> int:
         run("aipm", "submit", check=False)
     elif role in ("dev", "test"):
         task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")
-        files = {"src/textkit/__init__.py": fx["impl"]} if role == "dev" else fx["tests"]
+        files = data.dev_files(fx, cwd) if role == "dev" else data.test_files(fx, cwd)
         if "范围之外" in prompt:  # 被退回：照任务说明里的做法，把不合规的提交从历史里拿掉
             for sha in dict.fromkeys(re.findall(r"提交 ([0-9a-f]{8})", prompt)):
                 run("git", "rebase", "-q", "--onto", f"{sha}~1", sha, check=False)
@@ -1103,7 +1117,7 @@ def fake_agent() -> int:
                     run("aipm", "cr", "apply", c["id"], check=False)
         run("aipm", "task", "done", task, check=False)
     elif role == "releaser":
-        (folder / "deploy-plan.yaml").write_text(yaml.safe_dump(release_plan(cid, spec["title"]), allow_unicode=True, sort_keys=False),
+        (folder / "deploy-plan.yaml").write_text(yaml.safe_dump(data.release_plan(cid, spec["title"]), allow_unicode=True, sort_keys=False),
                                                  encoding="utf-8")
         commit(f"{cid} deploy-plan", rel)
         run("aipm", "submit", check=False)
@@ -1113,35 +1127,28 @@ def fake_agent() -> int:
     return 0
 
 
-def release_plan(cid: str, title: str) -> dict:
-    return {"change_id": cid, "summary": f"发布《{title}》",
-            "deploy": {"command": f"sh scripts/release/deploy.sh {cid}", "steps": ["把主干快进到被确认发布的提交"]},
-            "verify": {"command": "sh scripts/release/verify.sh"},
-            "rollback": {"command": f"sh scripts/release/rollback.sh {cid}", "steps": ["把主干退回这次发布之前"], "data_loss": "无"},
-            "staged_rollout": []}
-
-
-def fake_fix(role: str, cid: str, status: dict, run, commit) -> int:
-    """事故修复变更里各角色的剧本。证据在任务说明里（真实 agent 据此判断）；假 agent 只照抄：
-    architect 划定范围，test 写复现测试，dev 去掉注入的问题，releaser 写发布方案。不做任何判断。"""
-    cwd, rel = Path.cwd(), f"changes/{cid}"
+def fake_fix(role: str, cid: str, status: dict, run, commit, data=data) -> int:
+    """事故修复变更里各角色的剧本。证据在任务说明里（真实 agent 据此判断）；假 agent 只照抄剧本里的 FIX：
+    architect 划定范围，test 写复现测试，dev 去掉问题，releaser 写发布方案。不做任何判断。"""
+    cwd, rel, fix = Path.cwd(), f"changes/{cid}", data.FIX
     if role == "architect":
-        run("aipm", "hotfix", "scope", "--scope", "src/textkit/**", "--test-path", data.REPRO_PATH)
+        run("aipm", "hotfix", "scope", "--scope", fix["scope"], "--test-path", fix["test_path"])
         commit(f"{cid} 划定修复的范围", rel)
     elif role in ("dev", "test"):
         task = "T-01" if role == "dev" else "T-02"
         run("aipm", "task", "start", task, check=False)
         if role == "test":
-            (cwd / data.REPRO_PATH).parent.mkdir(parents=True, exist_ok=True)
-            (cwd / data.REPRO_PATH).write_text(data.REPRO_TEST, encoding="utf-8")
-            commit(f"{task} 复现测试：长标题", data.REPRO_PATH)
+            (cwd / fix["test_path"]).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / fix["test_path"]).write_text(fix["test"], encoding="utf-8")
+            commit(f"{task} {fix['test_subject']}", fix["test_path"])
         else:
-            module = cwd / "src" / "textkit" / "__init__.py"
-            module.write_text(module.read_text(encoding="utf-8").replace(data.LATENT_BUG, ""), encoding="utf-8")
-            commit(f"{task} 修复：长标题不再报错", "src/textkit/__init__.py")
+            files = data.fix_files(cwd)
+            for path, content in files.items():
+                (cwd / path).write_text(content, encoding="utf-8")
+            commit(f"{task} {fix['subject']}", *files)
         run("aipm", "task", "done", task, check=False)
     elif role == "releaser":
-        (cwd / rel / "deploy-plan.yaml").write_text(yaml.safe_dump(release_plan(cid, status["title"]), allow_unicode=True, sort_keys=False),
+        (cwd / rel / "deploy-plan.yaml").write_text(yaml.safe_dump(data.release_plan(cid, status["title"]), allow_unicode=True, sort_keys=False),
                                                     encoding="utf-8")
         commit(f"{cid} deploy-plan", rel)
         run("aipm", "submit", check=False)

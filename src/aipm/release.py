@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from . import develop, permissions, proc, workspace
-from .repo import parse_yaml, AipmError, Change, command_env, git, load_yaml, now, schema_errors
+from .repo import parse_yaml, AipmError, Change, command_env, git, git_run, git_show, load_yaml, now, schema_errors
 from .state import LEGACY_GLOBS
 
 PLAN = "deploy-plan.yaml"
@@ -32,11 +32,10 @@ def load_plan(change: Change, commit: str | None = None) -> dict | None:
     """读取发布方案。指定 commit 时读那个提交里的版本。"""
     if commit is None:
         return load_yaml(plan_path(change)) if plan_path(change).is_file() else None
-    rel = f"changes/{change.id}/{PLAN}"
-    r = subprocess.run(["git", "-C", str(change.project.root), "show", f"{commit}:{rel}"], capture_output=True)
-    if r.returncode != 0:
+    found = git_show(change.project.root, commit, f"changes/{change.id}/{PLAN}")
+    if found is None:
         return None
-    data = parse_yaml(r.stdout.decode("utf-8"))
+    data = parse_yaml(found.decode("utf-8"))
     return data if isinstance(data, dict) else None
 
 
@@ -114,13 +113,13 @@ def plan_errors(change: Change) -> list[str]:
         errs.append("回滚方案没有写步骤说明")
     rehearsal = (plan["rollback"].get("rehearsal_command") or "").strip()
     if not errs and rehearsal:
-        try:
-            r = proc.run(rehearsal, cwd=root, env=command_env(change.project, change), timeout=1800)
-        except subprocess.TimeoutExpired:
+        # releaser 写的演练命令执行的是 agent 写的东西：经过检查命令的唯一入口，环境变量是白名单，拿不到发布凭据（02-engine.md 第 20 节）
+        from . import checks  # 避免循环导入
+        r = checks.run(change.project, "rehearsal", rehearsal, cwd=root, change=change, timeout=1800, where="变更的工作区")
+        if r.timed_out:
             return errs + [f"回滚演练超过 1800 秒未结束：{rehearsal}"]
         if r.returncode != 0:
-            tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
-            errs.append(f"回滚演练失败（退出码 {r.returncode}）：{rehearsal}\n{tail}")
+            errs.append(f"回滚演练失败（退出码 {r.returncode}）：{rehearsal}\n{r.tail(8)}")
     return errs
 
 
@@ -164,14 +163,18 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
         from . import policy
         if approved != target:
             return False, f"按策略确认的是 {approved[:8]}，要发布的是 {target[:8]}：策略的决定只对它判定过的那个提交有效", None
-        unmet = policy.recheck(change, release)
+        from . import checks
+        with checks.fresh():  # “当场重新运行”：不用更早的结果（审查报告 G5 的复用不用在这里）
+            unmet = policy.recheck(change, release)
         if unmet:
             return False, "按策略自动发布的条件现在不满足，要由人确认：" + "；".join(unmet)[:1500], None
     if git(root, "merge-base", "--is-ancestor", approved, target) is None:
         return False, f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里", None
     base = change.project.base
     trunk = git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}")
-    if trunk and git(root, "merge-base", "--is-ancestor", trunk, approved) is None:
+    if trunk is None:  # 判定不了是不是包含主干：不能当成包含（审查报告 G6）
+        return False, f"找不到主干分支 {base}（aipm.yaml 的 base_branch），判定不了被确认的提交是否包含主干，不能发布", None
+    if git(root, "merge-base", "--is-ancestor", trunk, approved) is None:
         return False, (f"被确认的提交 {approved[:8]} 不包含主干 {base} 现在的提交 {trunk[:8]}：确认之后别的变更先发布了，"
                        f"照原样发布会把它们盖掉。这次确认作废，变更要跟上主干、重新过 deploy 闸门并重新确认"), None
     diff = git(root, "diff", "--name-only", approved, target) or ""
@@ -270,12 +273,17 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
 
 def rollback(change: Change, by: str, reason: str, signal: str | None = None) -> tuple[bool, str]:
     """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。成功时变更不再算已发布（reopen）。"""
-    plan, commit = approved_plan(change)
+    confirmed = approved_release(change.status)
     try:
+        plan, commit = approved_plan(change)
         with workspace.release_tree(change, commit) as tree:
             ok, detail = _execute(change, plan["rollback"]["command"], tree, commit)
-    except AipmError as e:  # 检出不了被确认的提交，回滚命令没有执行：按回滚失败处理，调用方会发起紧急处理
-        ok, detail = False, str(e)
+    except AipmError as e:
+        if not confirmed or confirmed["decision"] != "approved":
+            raise  # 从来没有确认过发布：没有可回滚的，是用法不对
+        # 读不到被确认的方案（git 查询超时、出错）、检出不了被确认的提交：回滚命令没有执行。按回滚失败处理，
+        # 调用方会发起紧急处理。不能让错误直接冒出去：事故已经记下了，冒出去的话之后的探测不会再回滚，也没有人被叫到
+        ok, detail, commit = False, f"回滚命令没有执行：{e}", confirmed["commit"]
     record(change, "rollback", ok, by, detail, commit, reason)
     if ok:
         reopen(change, reason, commit, signal)
@@ -306,7 +314,7 @@ def reopen(change: Change, reason: str, commit: str, signal: str | None = None) 
         branch = status["branch"]
     root = change.project.root
     if change.project.uses_git and git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
-        subprocess.run(["git", "-C", str(root), "branch", branch, commit], capture_output=True, timeout=60)
+        git_run(root, "branch", branch, commit)
 
 
 def last_rollback(status: dict) -> dict | None:

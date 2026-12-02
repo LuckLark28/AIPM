@@ -4,12 +4,13 @@
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 import yaml
 
 from . import develop, lanes, md, permissions
-from .repo import parse_yaml, AipmError, Change, git, load_yaml, schema_errors, sha256
+from .repo import parse_yaml, AipmError, Change, GitFailure, git, load_yaml, now, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
 STAGE_ARTIFACTS = {
@@ -35,11 +36,15 @@ class Result:
     owned: dict[str, list[str]] | None = None
     # 这次运行观察到的、要记下来的事（测试时过时不过）。只有引擎据以行动的运行（history.gate_purpose）才记进状态
     findings: list[dict] = field(default_factory=list)
+    seconds: float | None = None  # 这个闸门用了多久（gates.run 量）
+    reused: bool = False          # 它运行的检查命令里有结果是复用的（checks.run，同一个进程、同一个提交、干净的工作区）
 
     def as_dict(self) -> dict:
         out = {"id": self.id, "title": self.title, "status": self.status, "messages": self.messages}
         if self.owned:
             out["owned"] = self.owned
+        if self.reused:
+            out["reused"] = True
         return out
 
 
@@ -200,7 +205,11 @@ def g2_lane_fits(c: Context) -> Result:
     title = "变更符合当前通道的规则"
     v = lanes.verify(c.change)
     if not v["determinable"]:
-        return Result("G2", title, "skip", ["不在 git 仓库里或找不到主干分支，无法校验通道"])
+        if not c.change.project.uses_git:  # 13.7：不在 git 仓库里的试用项目没有分支，通道校验本来就做不了
+            return Result("G2", title, "skip", ["不在 git 仓库里，无法校验通道"])
+        # 在仓库里却判定不了：不能当成通过或跳过（审查报告 G6）
+        return Result("G2", title, "fail", [f"找不到主干分支 {c.change.project.base}，或变更分支和它没有共同的祖先：判定不了改动了什么，"
+                                            "无法校验通道。核对 aipm.yaml 的 base_branch"])
     errs = [f"需要升级到 {e['min_lane']} 通道：{e['reason']}" for e in v["escalations"]]
     if errs:
         errs.append("运行 aipm lane verify --apply 升级通道")
@@ -539,6 +548,8 @@ def _git_gate(c: Context, id: str, title: str, fn) -> Result:
         return _result(id, title, ["没有 baseline_commit 或不在 git 仓库里，无法核对提交"])
     try:
         return _result(id, title, fn(c.change, "HEAD"))
+    except GitFailure:
+        raise  # 判定不了：由 _timed 记成失败，写明是哪条查询（审查报告 G6）
     except AipmError as e:
         return _result(id, title, [str(e)])
 
@@ -705,19 +716,62 @@ def all_gate_ids() -> list[str]:
     return [*COMMON, *(gate_id(check) for checks in STAGE_CHECKS.values() for check in checks)]
 
 
+# git 查询超时或出错、判定不了的失败归谁（审查报告 G6，02-engine.md 19.1）：不是哪个角色的产出有问题，重试也不一定会好，
+# 交给人看（超时就调 git.timeout_seconds，仓库坏了就修仓库），人 aipm resume 之后重新判定。对所有闸门一样，优先于 OWNERS
+UNDETERMINED = "human"
+TITLES = {"G0": "status.yaml 和 trace.yaml 结构合法", "G1": "已批准的文档未被改动", "G2": "变更符合当前通道的规则",
+          "G3": "审批记录有审批人的有效签名，要人批准的阶段都批准过"}
+
+
+def _timed(change: Change, stage: str, gid: str, fn, c: "Context") -> Result:
+    """运行一个闸门：量用时，标明有没有复用的结果；git 查询超时或出错时结果是失败（不是通过，也不是跳过），说明写明是哪条查询。"""
+    from . import checks  # 避免循环导入
+
+    before, clock = len(checks.runs()), time.monotonic()
+    try:
+        r = fn(c)
+    except GitFailure as e:
+        msg = f"判定不了，按失败处理：{e}"
+        r = Result(gid, getattr(fn, "title", None) or TITLES.get(gid, gid), "fail", [msg], owned={UNDETERMINED: [msg]})
+    r.seconds = round(time.monotonic() - clock, 3)
+    r.reused = any(x["reused"] for x in checks.runs()[before:])
+    checks.timing(change.project, {"at": now(), "kind": "gate", "gate": r.id, "stage": stage, "change": change.id,
+                                   "seconds": r.seconds, "status": r.status, "reused": r.reused,
+                                   "purpose": _purpose_name()})
+    return r
+
+
+def _purpose_name() -> str | None:
+    from . import history  # 避免循环导入
+    return history._purpose()
+
+
+def _context(change: Change) -> "Context | GitFailure":
+    try:
+        return Context(change)
+    except GitFailure as e:
+        return e
+
+
 def run(change: Change, stage: str) -> list[Result]:
-    c = Context(change)
+    c = _context(change)
+    if isinstance(c, GitFailure):  # 连文档都读不出来（已关闭的变更从分支上读）：每个闸门都判定不了
+        msg = f"判定不了，按失败处理：{c}"
+        results = [Result(g, TITLES.get(g, g), "fail", [msg], owned={UNDETERMINED: [msg]})
+                   for g in [*COMMON, *(gate_id(x) for x in STAGE_CHECKS.get(stage, []))]]
+        _record(change, stage, results)
+        return results
     # 闸门是只读检查，期间仓库不变：分叉点、改动的文件这些查询各项检查共用一份结果
     with lanes.memoized():
-        results = [g0_structure(c), g1_approved_unchanged(c)]
+        results = [_timed(change, stage, "G0", g0_structure, c), _timed(change, stage, "G1", g1_approved_unchanged, c)]
         structure_ok = results[0].status == "pass"
         if structure_ok:
-            results.append(g3_approvals_signed(c))
+            results.append(_timed(change, stage, "G3", g3_approvals_signed, c))
         if structure_ok:
-            results.append(g2_lane_fits(c))
+            results.append(_timed(change, stage, "G2", g2_lane_fits, c))
         for check in STAGE_CHECKS.get(stage, []):
             if structure_ok:
-                results.append(check(c))
+                results.append(_timed(change, stage, gate_id(check), check, c))
                 c.results[results[-1].id] = results[-1]
             else:  # 结构不合法时，后面的检查读不到可靠的数据
                 results.append(Result(gate_id(check), "（因 G0 失败未运行）", "skip"))
@@ -742,11 +796,16 @@ def record_run(change: Change, stage: str, results: list[Result]) -> None:
 
 def run_stage(change: Change, stage: str) -> list[Result]:
     """只运行某个阶段自己的检查（不含 G1）。用于变更请求落实时重新核对上游文档。"""
-    c = Context(change)
-    structure = g0_structure(c)
+    c = _context(change)
+    if isinstance(c, GitFailure):
+        msg = f"判定不了，按失败处理：{c}"
+        results = [Result("G0", TITLES["G0"], "fail", [msg], owned={UNDETERMINED: [msg]})]
+        _record(change, stage, results)
+        return results
+    structure = _timed(change, stage, "G0", g0_structure, c)
     results = [structure] if structure.status == "fail" else []
     for check in STAGE_CHECKS.get(stage, []) if structure.status != "fail" else []:
-        results.append(check(c))
+        results.append(_timed(change, stage, gate_id(check), check, c))
         c.results[results[-1].id] = results[-1]
     _record(change, stage, results)
     return results

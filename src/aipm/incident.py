@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import proc
+from . import checks, proc
 from .maintain import parse_time, project_lock
 from .repo import Change, Project, command_env, git, now
 
@@ -198,19 +198,19 @@ def reproduction(change: Change, suite_passed: bool | None = None, findings: lis
     if missing:
         return "fail", [f"{t['id']}：复现测试文件 {t['path']} 不存在" for t in missing]
     head = git(root, "rev-parse", "HEAD")
-    fixed, error = evidence.run(change, root, paths)
+    fixed, error = evidence.run(change, root, paths, where="变更的工作区（修复之后）")
     if fixed is None:
         return "fail", [f"在修复后的代码上运行复现测试出错：{error}"]
     if "failed" in fixed.values():  # 修复还没做好是 dev 的事（V2），不退回写测试的角色；V2 过了却没过的，重跑区分偶发
         return evidence._rerun_now(change, root, paths, fixed, suite_passed, tests, findings, "V9", head)
     with tempfile.TemporaryDirectory(prefix="aipm-reproduce-") as tmp:
         tree = Path(tmp) / "tree"
-        if not evidence._export(root, bad, tree):
-            return "fail", [f"导出出问题的提交 {bad[:10]} 失败（git archive）"]
+        if not checks.export(change.project, root, bad, tree, change=change, purpose="V9 出问题的提交"):
+            return "fail", [f"摆不出出问题的提交 {bad[:10]} 的内容"]
         for rel in paths:
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / rel, tree / rel)
-        brokens, error = evidence.repeat(change, tree, paths, evidence.times(change))
+        brokens, error = evidence.repeat(change, tree, paths, evidence.times(change), where="出问题的提交")
     if brokens is None:
         return "fail", [f"{tests[0]['id']}：在出问题的提交 {bad[:10]} 上运行复现测试出错：{error}"]
     errors = []

@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""在一个真实的在线服务的代码仓（Pylons/waitress）上跑一次完整的循环：需求 → 方案 → 代码 → 测试 → 发布 →
+线上事故 → 回滚 → 修复 → 重新上线，出一份带真实用时的报告（审查报告 G4、G5、G6、E6）。
+
+机制和 run_scenario.py 是同一套（Scenario 类：扮演人审批、扮演定时任务、故障记分、报告；假 agent：照抄剧本里的产出），
+换的只是剧本：scripts/drill_waitress.py（项目、需求、假 agent 的产出、项目级的发布脚本）。
+
+    # 假 agent：各角色照抄预先写好的产出（真实的代码改动和真实的测试），几分钟跑完，不花钱
+    .venv/bin/python scripts/run_drill.py --agents fake --dir "$TMPDIR/aipm-drill-1/waitress"
+
+    # 真实 agent：只给需求文字，各角色由真实的 Claude Code 会话完成。在普通终端里运行（不要在沙箱里）；
+    # claude 不在 PATH 上时写它的完整路径
+    .venv/bin/python scripts/run_drill.py --agents real --claude /path/to/claude --dir "$TMPDIR/aipm-drill-real/waitress"
+
+项目从 --source 指定的本地克隆复制（默认 $TMPDIR/practice/waitress，不改动它），或用 --repo-url 和 --ref 自己克隆。
+“线上”是 127.0.0.1:--port 上的一个 waitress 进程，脚本结束时（成功、失败、被中断）一定停掉它。
+假 agent 模式下脚本自己的进程用一个临时的 HOME（在演练目录里），不碰真正的 ~；真实 agent 模式下 claude 要用你的 HOME。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # 不往 AIPM 仓库里写 __pycache__（假 agent 也是这个脚本）
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
+import yaml  # noqa: E402
+import drill_waitress as play  # noqa: E402
+import run_scenario  # noqa: E402
+from run_scenario import BASE_TAG, Halt, Scenario, say  # noqa: E402
+from run_real_change import agent_command  # noqa: E402
+
+DEFAULT_SOURCE = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "practice" / "waitress"
+STATES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
+
+
+def pytest_commands(python: str) -> list[str]:
+    return [f"{python} -m pytest", "python3 -m pytest", "python -m pytest"]
+
+
+class Drill(Scenario):
+    def __init__(self, args) -> None:
+        super().__init__(args, play)
+        self.live = self.root.parent / f"{self.root.name}-live"
+        self.port = args.port
+        self.env.update(DRILL_LIVE=str(self.live), DRILL_PORT=str(self.port), DRILL_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1")
+        if self.fake:  # 脚本和它启动的一切都用演练目录里的 HOME，不碰真正的 ~（真实 agent 要用你的 HOME 登录）
+            self.home = self.root.parent / "home"
+            self.home.mkdir(parents=True, exist_ok=True)
+            self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"), XDG_CACHE_HOME=str(self.home / ".cache"))
+        self.commands = play.test_commands(sys.executable, args.full_suite)
+        self.source_state: dict | None = None
+        self.setup_seconds: dict[str, float] = {}
+
+    # ---------- 准备项目：复制一个真实的仓库，接上 aipm ----------
+
+    def obtain(self) -> str:
+        """把项目放到 self.root：从本地克隆复制（不改动它），或从远端克隆。返回项目的提交。"""
+        clock = time.time()
+        if self.args.repo_url:
+            r = subprocess.run(["git", "clone", "-q", "--no-tags", self.args.repo_url, str(self.root)], env=self.env,
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise Halt(f"克隆 {self.args.repo_url} 失败：{(r.stderr or r.stdout).strip()[-400:]}")
+            ref = self.args.ref or "HEAD"
+            if self.args.ref and self.sh("git", "cat-file", "-e", f"{ref}^{{commit}}", check=False).returncode != 0:
+                r = self.sh("git", "fetch", "-q", "origin", ref, check=False)
+                if r.returncode != 0:
+                    raise Halt(f"取不到提交 {ref}：{(r.stderr or r.stdout).strip()[-300:]}")
+                ref = "FETCH_HEAD"
+        else:
+            source = Path(self.args.source).resolve()
+            if not (source / ".git").exists():
+                raise Halt(f"{source} 不是一个 git 仓库。用 --source 指定本地克隆，或用 --repo-url 自己克隆")
+            self.source_state = self.snapshot(source)
+            # --no-hardlinks：对象文件也复制，演练里的任何操作都碰不到原克隆
+            r = subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(source), str(self.root)], env=self.env,
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise Halt(f"从 {source} 复制失败：{(r.stderr or r.stdout).strip()[-400:]}")
+            ref = self.args.ref or "HEAD"
+        commit = self.git("rev-parse", f"{ref}^{{commit}}")
+        base = self.args.base_branch
+        self.git("checkout", "-q", "-B", base, commit)
+        self.git("remote", "remove", "origin")  # 演练不往任何远端推送：连远端都不留
+        self.setup_seconds["复制或克隆仓库"] = round(time.time() - clock, 2)
+        return commit
+
+    def snapshot(self, source: Path) -> dict:
+        """原克隆的状态：之后核对演练没有改动它。"""
+        run = lambda *a: subprocess.run(["git", "-C", str(source), *a], capture_output=True, text=True).stdout
+        return {"head": run("rev-parse", "HEAD").strip(), "status": run("status", "--porcelain", "--ignored"),
+                "refs": run("for-each-ref", "--format=%(refname) %(objectname)")}
+
+    def setup(self) -> None:
+        if self.root.exists() and any(self.root.iterdir()):
+            raise SystemExit(f"{self.root} 不是空目录。换一个 --dir，或删掉它。")
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        if not play.port_free(self.port):
+            raise SystemExit(f"端口 {self.port} 已被占用。换一个 --port")
+        self.bin.mkdir(parents=True, exist_ok=True)
+        wrapper = self.bin / "aipm"
+        engine = Path(self.args.engine).resolve() if self.args.engine else REPO  # --engine：用另一份引擎（例如改动之前的）对比
+        wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{engine / "src"}" exec "{sys.executable}" -B -m aipm "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        commit = self.obtain()
+        # 人的操作要签名：临时生成一把密钥，登记成审批人，只放在演练目录里（agent 会话拿不到：环境变量不传，路径读不到）
+        key = self.bin / "approver-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "drill-approver", "-f", str(key)], check=True,
+                       env=self.env)
+        self.env["AIPM_SIGNING_KEY"] = str(key)
+        approver = " ".join(Path(f"{key}.pub").read_text(encoding="utf-8").split()[:2])
+        self.git("config", "user.name", "aipm-drill")
+        self.git("config", "user.email", "aipm-drill@example.invalid")
+        clock = time.time()
+        init = self.aipm("init")
+        self.setup_seconds["aipm init（含建立状态分支）"] = round(time.time() - clock, 2)
+        self.note(f"aipm init：{init.stdout.strip()}")
+        self.configure(approver)
+        for rel, body in {**play.ops_files(), "CLAUDE.md": play.claude_md(self.commands)}.items():
+            path = self.root / rel
+            if path.exists() and rel == "CLAUDE.md":
+                raise Halt("仓库里已经有 CLAUDE.md：剧本要和它合并，不能覆盖")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "接入 aipm：流程配置、项目级的发布脚本和线上服务的配置")
+        self.git("tag", BASE_TAG)
+        self.test_command = self.commands["plain"]
+        # 线上先跑着接入时的版本（还没有这个功能）：人在接入之前就在运行的服务
+        start = self.sh("sh", "-c", f'. ./{play.RELEASE_DIR}/common.sh && start_server "$(git rev-parse HEAD)"', check=False)
+        if start.returncode != 0:
+            raise Halt(f"线上服务起不来：{(start.stdout + start.stderr).strip()[-400:]}")
+        ok, detail = play.probe(self.port)
+        self.note(f"项目已建好：waitress {commit[:10]}（来源 {self.args.repo_url or self.args.source}），线上 127.0.0.1:{self.port} {detail}")
+        if not ok:
+            raise Halt(f"线上服务起来了但不可用：{detail}")
+
+    def configure(self, approver: str) -> None:
+        """项目自己的配置：测试命令、各角色能写的路径、发布和回滚、健康探测、审批人。差异都在这里，不在引擎里。"""
+        command = f"{sys.executable} {Path(run_scenario.__file__).with_name('run_drill.py')} --fake-agent"
+        if not self.fake:
+            command = agent_command(self.args.claude, self.args.budget)
+        config = self.root / "aipm.yaml"
+        text = config.read_text(encoding="utf-8")
+        reasons = ("  # 这台机器不能绑定 unix 域套接字：tests/test_functional.py 会卡住，test_server.py 的 TestUnixWSGIServer 报 PermissionError。\n"
+                   "  # 这是运行环境的限制，不是项目的问题，所以 test 排除了它们（--ignore、--deselect）；能绑定的机器上去掉排除。\n"
+                   "  # pyproject.toml 的 addopts 带 --cov（没装 pytest-cov），用 -o addopts= 盖掉；导入路径用 -o pythonpath=src\n")
+        pairs = [
+            ('  test: ""', reasons + f"  test: {json.dumps(self.commands['test'])}"),
+            ('  test_report: ""', f"  test_report: {json.dumps(self.commands['test_report'])}"),
+            ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
+            ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/**"]'),
+            ('  e2e_tests: ["tests/e2e/**"]', '  e2e_tests: []'),
+            ('  release_scripts: ["scripts/release/**"]   # 发布、检查、回滚脚本', '  release_scripts: ["ops/**"]   # 发布、检查、回滚脚本和线上服务的配置'),
+            ("  skip: []                       # 可选 api、schema、ui", "  skip: [api, schema, ui]       # waitress 没有接口契约、数据库和页面清单"),
+            ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+            ('    command: ""                  # 退出码 0 表示可用', f'    command: "sh {play.RELEASE_DIR}/health.sh"   # 退出码 0 表示可用'),
+            ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
+            ('  - "@ai_config"\n', '  - "@ai_config"\n  - "@release_scripts"\n'),
+            ("  approvers: []", f'  approvers:\n    - name: {self.by}\n      key: "{approver}"\n      can: [all]'),
+            ("    dev: []                      # 例如", f"    dev: {json.dumps(pytest_commands(sys.executable))}  # 例如"),
+            ("    test: []                     # test、e2e", f"    test: {json.dumps(pytest_commands(sys.executable))}  # test、e2e"),
+        ]
+        if self.args.no_reuse:
+            pairs.append(("  reuse: true", "  reuse: false"))
+        for old, new in pairs:
+            if old not in text:
+                raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
+            text = text.replace(old, new)
+        config.write_text(text, encoding="utf-8")
+
+    # ---------- 报告：真实的用时 ----------
+
+    def timings(self) -> list[dict]:
+        path = self.root / ".aipm" / "timings.jsonl"
+        return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()] if path.is_file() else []
+
+    def stage_times(self) -> list[tuple[str, str, float]]:
+        """每个变更在每个阶段待了多久（流转记录里的 transition），按进入的顺序。"""
+        events = [json.loads(l) for l in (self.root / ".aipm" / "state" / "agents" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+                  if l.strip()]
+        when = lambda e: datetime.strptime(e["at"], "%Y-%m-%dT%H:%M:%SZ").timestamp()
+        out, entered = [], {}
+        for e in events:
+            if e.get("type") == "created" and e.get("change"):
+                entered[e["change"]] = (e["to"]["stage"], when(e))
+            elif e.get("type") == "transition" and e.get("change") and e["from"]["stage"] != e["to"]["stage"]:
+                stage, since = entered.get(e["change"], (e["from"]["stage"], when(e)))
+                out.append((e["change"], stage, when(e) - since))
+                entered[e["change"]] = (e["to"]["stage"], when(e))
+        return out
+
+    def extra_report(self) -> list[str]:
+        rows = self.timings()
+        gates = [r for r in rows if r["kind"] == "gate"]
+        checks = [r for r in rows if r["kind"] == "check"]
+        exports = [r for r in rows if r["kind"] == "export"]
+        secs = lambda v: f"{v:.1f} 秒"
+        lines = ["", "## 用时（真实时间）", "", f"- 复用检查结果：{'关（--no-reuse）' if self.args.no_reuse else '开（checks.reuse）'}；"
+                 f"测试命令：{'完整（--full-suite）' if self.args.full_suite else '排除了这台机器上起不来的 unix 套接字测试'}",
+                 *[f"- 接入：{k} {secs(v)}" for k, v in self.setup_seconds.items()]]
+        if self.drill:
+            d = self.drill
+            lines += [f"- 从判定事故到回滚完成：{d.get('seconds_to_roll_back')} 秒；到确认恢复：{d.get('seconds_to_recover')} 秒；"
+                      f"从判定事故到修复上线：{d.get('seconds_to_fix')} 秒"]
+        lines += ["", "### 每个阶段", "", "| 变更 | 阶段 | 用时 |", "|---|---|---|"]
+        lines += [f"| {c} | {s} | {secs(t)} |" for c, s, t in self.stage_times()]
+        lines += ["", "### 闸门（每个闸门所有运行的汇总；逐次的明细在 .aipm/drill-timings.json）", "",
+                  "| 闸门 | 运行次数 | 其中结果复用的 | 总用时 | 最长一次 | 失败次数 |", "|---|---|---|---|---|---|"]
+        by = defaultdict(list)
+        for g in gates:
+            by[g["gate"]].append(g)
+        order = ["G0", "G1", "G3", "G2", "P1", "P2", "P3", "D1", "D2", "D3", "A1", "A2", "A3", "A4", "A5", "A6",
+                 "V1", "V3", "V4", "V5", "V6", "V2", "V7", "V8", "V9", "R5", "R2", "R3", "R4", "R1"]
+        for gid in sorted(by, key=lambda x: order.index(x) if x in order else 99):
+            items = by[gid]
+            lines.append(f"| {gid} | {len(items)} | {sum(1 for x in items if x['reused'])} | {secs(sum(x['seconds'] for x in items))} | "
+                         f"{secs(max(x['seconds'] for x in items))} | {sum(1 for x in items if x['status'] == 'fail')} |")
+        lines += ["", "### 检查命令（经 checks.run）和导出", "",
+                  "| 命令 | 在哪里 | 真的运行 | 复用 | 真的运行的总用时 | 平均 |", "|---|---|---|---|---|---|"]
+        kinds = defaultdict(list)
+        for c in checks:
+            kinds[(c["check"], c.get("where") or "")].append(c)
+        for (kind, where), items in sorted(kinds.items()):
+            real = [x for x in items if not x["reused"]]
+            total = sum(x["seconds"] for x in real)
+            lines.append(f"| {kind} | {where} | {len(real)} | {len(items) - len(real)} | {secs(total)} | {secs(total / len(real)) if real else '—'} |")
+        lines.append(f"| 合计 | | {sum(1 for c in checks if not c['reused'])} | {sum(1 for c in checks if c['reused'])} | "
+                     f"{secs(sum(c['seconds'] for c in checks if not c['reused']))} | |")
+        lines += ["", "| 导出 | 次数 | 文件 | 总用时 |", "|---|---|---|---|"]
+        for purpose in sorted({e.get("purpose") or "" for e in exports}):
+            items = [e for e in exports if (e.get("purpose") or "") == purpose]
+            lines.append(f"| {purpose} | {len(items)} | {items[0]['files']} | {secs(sum(e['seconds'] for e in items))} |")
+        lines += [f"| 参照：改之前的做法（git archive 整个导出一份），量一次 | 1 | 全部 | {secs(self.archive_seconds())} |"]
+        (self.root / ".aipm" / "drill-timings.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        return lines
+
+    def archive_seconds(self) -> float:
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as tmp:
+            clock = time.time()
+            subprocess.run(f"git archive HEAD | tar -x -C {tmp}", shell=True, cwd=self.root, env=self.env, check=False)
+            return time.time() - clock
+
+    def extra_result(self) -> dict:
+        rows = self.timings()
+        checks = [r for r in rows if r["kind"] == "check"]
+        return {"timings": {"gate_runs": sum(1 for r in rows if r["kind"] == "gate"),
+                            "check_runs": sum(1 for c in checks if not c["reused"]), "check_reused": sum(1 for c in checks if c["reused"]),
+                            "check_seconds": round(sum(c["seconds"] for c in checks if not c["reused"]), 1),
+                            "export_seconds": round(sum(r["seconds"] for r in rows if r["kind"] == "export"), 2),
+                            "stages": [list(x) for x in self.stage_times()]}}
+
+    # ---------- 收尾：不留东西 ----------
+
+    def cleanup(self) -> list[str]:
+        notes = play.stop_live(self.live, self.port)
+        if self.source_state is not None:
+            now = self.snapshot(Path(self.args.source).resolve())
+            notes.append("原克隆：" + ("没有改动（HEAD、引用、工作区状态都和开始时一样）" if now == self.source_state else
+                                     f"和开始时不一样：{ {k: (self.source_state[k][:60], now[k][:60]) for k in now if now[k] != self.source_state[k]} }"))
+        return notes
+
+
+def main() -> int:
+    if "--fake-agent" in sys.argv[1:]:
+        return run_scenario.fake_agent(play)
+    parser = argparse.ArgumentParser(description="在真实的开源仓库（Pylons/waitress）上跑一次完整的循环，出一份带用时的报告")
+    parser.add_argument("--agents", choices=["fake", "real"], default="fake", help="fake：照抄剧本里的产出（默认）；real：真实的 agent 会话")
+    parser.add_argument("--claude", help="claude 命令的完整路径（--agents real 时用）")
+    parser.add_argument("--source", default=str(DEFAULT_SOURCE), help=f"本地克隆，从它复制（不改动它）。默认 {DEFAULT_SOURCE}")
+    parser.add_argument("--repo-url", help=f"不用本地克隆，从这里克隆，例如 {play.SOURCE_URL}")
+    parser.add_argument("--ref", help=f"用哪个提交。--repo-url 时默认 {play.SOURCE_REF[:12]}；--source 时默认它的 HEAD")
+    parser.add_argument("--base-branch", default="main", help="主干分支的名字（演练把它建在所选的提交上），默认 main")
+    parser.add_argument("--dir", help="项目建在哪里（要在 $TMPDIR 下）；默认在临时目录里新建")
+    parser.add_argument("--port", type=int, default=18750, help="线上服务的端口（127.0.0.1），默认 18750")
+    parser.add_argument("--engine", help="用这个目录里的引擎（它的 src/、templates/），默认是这个仓库的。用来和改动之前的引擎对比")
+    parser.add_argument("--no-reuse", action="store_true", help="关掉检查结果的复用（checks.reuse: false），用来对比用时")
+    parser.add_argument("--full-suite", action="store_true", help="不排除 unix 套接字的测试（能绑定 unix 套接字的机器上用）")
+    parser.add_argument("--budget", default="2.00", help="真实 agent：每次会话的费用上限（美元）")
+    parser.add_argument("--minutes", type=int, default=20, help="真实 agent：每次会话的时限（分钟）")
+    parser.add_argument("--max-rounds", type=int, default=30, help="每个变更最多推进多少轮")
+    parser.add_argument("--max-cost", default="15", help="真实 agent：一个变更的费用上限（美元）")
+    parser.add_argument("--approver", default="drill-approver", help="审批记录里的名字（不用你的用户名）")
+    parser.add_argument("--answers", help="人对待定问题的统一答复（文件，每行一条）；不给时用剧本里写好的决定")
+    parser.add_argument("--ask", action="store_true", help="遇到待定问题时停下来让你亲自回答")
+    parser.add_argument("--expect", help="JSON 文件：{故障: 结论}，与结果不一致时以非零退出")
+    args = parser.parse_args()
+    if args.repo_url and not args.ref:
+        args.ref = play.SOURCE_REF
+    if args.agents == "real":
+        if not args.claude or not Path(args.claude).is_file():
+            print("找不到 claude 命令。用 --claude 指定它的完整路径。", file=sys.stderr)
+            return 2
+        args.claude = str(Path(args.claude).resolve())
+    args.fake_first, args.upto = 0, len(play.CHANGES)
+
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+
+    run = Drill(args)
+    say(f"项目目录：{run.root}\n线上：127.0.0.1:{run.port}（{run.live}）\n模式：{args.agents}\n")
+    stopped, result = None, None
+    try:
+        try:
+            run.setup()
+        except Halt as e:
+            stopped = f"准备项目时停下：{e}"
+            say(stopped)
+            return 1
+        try:
+            for spec in play.CHANGES:
+                stopped = run.run_change(spec)
+                if stopped:
+                    break
+        except (KeyboardInterrupt, EOFError):
+            stopped = "被中断"
+        result = run.report(stopped, len(play.CHANGES))
+    except KeyboardInterrupt:
+        stopped = "被中断"
+    finally:
+        for line in run.cleanup():
+            say(f"收尾：{line}")
+    if args.expect and result is not None:
+        expected = json.loads(Path(args.expect).read_text(encoding="utf-8"))
+        diff = {k: (v, result["faults"].get(k)) for k, v in expected.items() if result["faults"].get(k) != v}
+        for key, (want, got) in diff.items():
+            say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
+        return 1 if diff or stopped or result["record_problems"] else 0
+    return 0 if result and not stopped and all(v == "ok" for v in result["faults"].values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

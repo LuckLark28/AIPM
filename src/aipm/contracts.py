@@ -9,13 +9,12 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import yaml
 
-from . import permissions, proc
-from .repo import parse_yaml, Change, command_env
+from . import permissions
+from .repo import parse_yaml, Change, git_show
 
 API, SCHEMA, UI = "contracts/api.openapi.yaml", "contracts/schema.sql", "contracts/ui-manifest.yaml"
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
@@ -229,8 +228,8 @@ def _load_yaml_text(text: str | None) -> dict | None:
 
 
 def _at(root: Path, rev: str, rel: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(root), "show", f"{rev}:{rel}"], capture_output=True)
-    return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+    found = git_show(root, rev, rel)
+    return found.decode("utf-8", errors="replace") if found is not None else None
 
 
 def _current(root: Path, rel: str) -> str | None:
@@ -264,8 +263,10 @@ def breaking_since(change: Change, rev: str) -> dict[str, list[str]]:
 
 # ---------- 实现与契约的一致性 ----------
 
-def _run(change: Change, command: str) -> subprocess.CompletedProcess:
-    return proc.run(command, cwd=change.workspace, env=command_env(change.project, change), timeout=600)
+def _run(change: Change, command: str, kind: str):
+    """经过检查命令的唯一入口（checks.run）：在项目指定的环境里运行，环境变量是白名单。"""
+    from . import checks  # 避免循环导入
+    return checks.run(change.project, kind, command, cwd=change.workspace, change=change, timeout=600, where="变更的工作区")
 
 
 def conformance(change: Change) -> tuple[list[str], list[str]]:
@@ -302,13 +303,13 @@ def conformance(change: Change) -> tuple[list[str], list[str]]:
             problems.append("契约里有接口定义，但没有配置 commands.export_openapi，无法核对实现。"
                             "配置它，或在 aipm.yaml 的 conformance.skip 里写明放弃 api 的核对")
         else:
-            r = _run(change, command)
+            r = _run(change, command, "export_openapi")
             try:
                 impl = parse_yaml(r.stdout) if r.returncode == 0 else None
             except yaml.YAMLError:
                 impl = None
             if not isinstance(impl, dict):
-                problems.append(f"导出实现的接口定义失败：{command}（退出码 {r.returncode}）")
+                problems.append(f"导出实现的接口定义失败：{command}（" + ("超过 600 秒没有结束" if r.timed_out else f"退出码 {r.returncode}") + "）")
             else:
                 contract = _load_yaml_text(api_text)
                 problems += [f"实现不符合接口契约：{p}" for p in openapi_breaking(contract, impl)]
@@ -322,10 +323,9 @@ def conformance(change: Change) -> tuple[list[str], list[str]]:
             problems.append("契约里有数据模型，但没有配置 commands.check_schema，无法核对实际的库结构。"
                             "配置它，或在 aipm.yaml 的 conformance.skip 里写明放弃 schema 的核对")
         else:
-            r = _run(change, command)
+            r = _run(change, command, "check_schema")
             if r.returncode != 0:
-                tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
-                problems.append(f"数据模型核对失败（退出码 {r.returncode}）：{command}\n{tail}")
+                problems.append(f"数据模型核对失败（" + ("超过 600 秒没有结束" if r.timed_out else f"退出码 {r.returncode}") + f"）：{command}\n{r.tail(8)}")
             else:
                 notes.append("数据模型：核对命令通过")
     notes += [f"已在配置中放弃核对：{s}" for s in sorted(skip)]

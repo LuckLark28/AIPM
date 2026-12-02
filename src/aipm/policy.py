@@ -16,9 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 
-from .repo import Change, Project, now, sha256
+from .repo import Change, Project, git_show, now, sha256
 
 CONDITIONS = [
     ("engine_incident", "来源是引擎判定的事故：这个变更是引擎在事故回滚之后自动建立的修复，变更、事故信号、事故的后续记录和被回滚的发布互相对得上"),
@@ -131,8 +130,7 @@ def _strings(v):
 
 
 def _show(project: Project, commit: str, path: str) -> bytes | None:
-    r = subprocess.run(["git", "-C", str(project.root), "show", f"{commit}:{path}"], capture_output=True, timeout=30)
-    return r.stdout if r.returncode == 0 else None
+    return git_show(project.root, commit, path)
 
 
 def procedure_problems(change: Change, commit: str) -> list[str]:
@@ -290,9 +288,8 @@ def record_problem(change: Change, rec: dict, records: list[dict]) -> str | None
     pair = next((r for r in records if r.get("via") == "policy" and r["artifact"] == "release" and r["at"] == rec["at"]), None)
     if pair is None:
         return "没有和它同时记下的发布确认"
-    r = subprocess.run(["git", "-C", str(project.root), "show", f"{pair['commit']}:changes/{change.id}/deploy-plan.yaml"],
-                       capture_output=True, timeout=30)
-    if r.returncode != 0 or hashlib.sha256(r.stdout).hexdigest() != rec["sha256"]:
+    found = git_show(project.root, pair["commit"], f"changes/{change.id}/deploy-plan.yaml")
+    if found is None or hashlib.sha256(found).hexdigest() != rec["sha256"]:
         return "记录的发布方案不是被确认的提交里的那一份"
     return None
 

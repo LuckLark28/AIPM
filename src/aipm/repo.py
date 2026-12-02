@@ -79,8 +79,9 @@ def _owning_checkout(work: Path) -> Path | None:
 
 
 def command_env(project: "Project", change: "Change | None" = None, **extra: str) -> dict:
-    """运行项目提供的命令（测试、发布、探测、取数等）时的环境变量：命令不在主检出里运行时，靠它们找到主检出和变更的工作区。"""
-    env = {**os.environ, "AIPM_PROJECT_ROOT": str(project.root)}
+    """运行发布类命令（发布、发布后检查、回滚、健康探测、取数、on_incident、on_urgent）时的环境变量：完整的环境
+    （发布凭据就在这里），加上找到主检出和变更工作区的几个。检查命令（测试、演练……）不用它，用 checks.env（白名单）。"""
+    env = {**os.environ, "AIPM_PROJECT_ROOT": str(project.root), "AIPM_BASE_BRANCH": project.base}
     if change is not None:
         env.update(AIPM_CHANGE=change.id, AIPM_WORKSPACE=str(change.workspace))
     env.update(extra)
@@ -215,18 +216,102 @@ def schema_errors(data, name: str) -> list[str]:
     return out
 
 
-def git(root: Path, *args: str) -> str | None:
-    """运行 git 命令；不在 git 仓库里或命令失败时返回 None。"""
+# ---------- git（审查报告 G6、H3） ----------
+# 引擎自己运行的 git 都经过 _spawn_git。三种结果分开：
+#   有答案：成功；或否定的回答（退出码 1：不是祖先、--verify --quiet 找不到、没有共同祖先），或“不存在”（不在仓库里、
+#           没有这个引用、提交、路径）。git() 对后两种返回 None，调用方照旧按“没有”处理。
+#   判定不了：超时、git 起不来、被信号结束、其余的致命错误（对象库坏了、锁、权限……）。抛 GitFailure，
+#           不能被当成“没有”，更不能当成通过或跳过（闸门把它记为失败，见 gates.run）。
+
+GIT_TIMEOUT = 60.0  # 秒。aipm.yaml 的 git.timeout_seconds；Project 建立时按它设置
+# 致命错误里表示“不存在”的说法（git 的信息用 LC_ALL=C 取英文的）。不在这里的致命错误一律算判定不了
+_ABSENT = re.compile(r"not a git repository|unknown revision|bad revision|not a valid object name|invalid object name|"
+                     r"needed a single revision|does not exist in|exists on disk, but not in|no such path|bad object|"
+                     r"not a valid commit name|ambiguous argument|cannot change to|no such ref|not a commit|"
+                     r"path '.*' does not exist|did not match any file|bad default revision|no merge base", re.I)
+
+
+# 引擎自己做的提交（合并、同步、状态分支）：引擎的身份，不签名。项目的提交钩子不跑（各处加 --no-verify）
+ENGINE_COMMIT = ("-c", "user.name=aipm", "-c", "user.email=aipm@localhost", "-c", "commit.gpgsign=false")
+
+
+class GitFailure(AipmError):
+    """git 查询超时或出错：判定不了。和“不在仓库里”“没有这个引用”不是一回事，不能按“没有”处理。"""
+
+    def __init__(self, args: tuple, kind: str, detail: str = "", timeout: float | None = None):
+        self.query, self.kind, self.detail = "git " + " ".join(str(a) for a in args), kind, detail.strip()
+        what = f"超过 {timeout:g} 秒没有结束（超时，aipm.yaml 的 git.timeout_seconds）" if kind == "timeout" else f"出错：{self.detail[:300]}"
+        super().__init__(f"git 查询判定不了：{self.query[:200]} {what}")
+
+
+def set_git_timeout(seconds) -> None:
+    global GIT_TIMEOUT
     try:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
+        GIT_TIMEOUT = max(1.0, float(seconds))
+    except (TypeError, ValueError):
+        pass
+
+
+def _spawn_git(argv: list[str], *, input=None, binary: bool = False, timeout: float, env: dict | None = None):
+    """引擎运行 git 的唯一一处（测试把它换成超时、出错）。信息取英文，好认出“不存在”；不读标准输入，要凭据时直接失败。"""
+    full = {**(env or os.environ), "LC_ALL": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}
+    kwargs = {} if binary else {"text": True, "errors": "replace"}
+    return subprocess.run(argv, input=input, capture_output=True, timeout=timeout, env=full,
+                          stdin=None if input is not None else subprocess.DEVNULL, **kwargs)
+
+
+def git_run(root: Path, *args: str, input=None, binary: bool = False, timeout: float | None = None,
+            env: dict | None = None) -> subprocess.CompletedProcess:
+    """运行一条 git 命令，返回 CompletedProcess，退出码由调用方看（合并冲突、撤销不存在的合并这类是正常的结果）。
+    超时、git 起不来、被信号结束时抛 GitFailure：那不是任何一种回答。"""
+    argv = ["git", "-C", str(root), *args]
+    limit = timeout or GIT_TIMEOUT
+    try:
+        r = _spawn_git(argv, input=input, binary=binary, timeout=limit, env=env)
+    except subprocess.TimeoutExpired:
+        raise GitFailure(args, "timeout", timeout=limit) from None
+    except OSError as e:
+        raise GitFailure(args, "error", f"git 起不来：{e}") from None
+    if r.returncode < 0:
+        raise GitFailure(args, "error", f"被信号 {-r.returncode} 结束")
+    return r
+
+
+def git(root: Path, *args: str, timeout: float | None = None) -> str | None:
+    """git 查询。成功返回输出；否定的回答和“不存在”（不在仓库里、没有这个引用或路径）返回 None；
+    超时和其余的错误抛 GitFailure（判定不了，调用方不能把它当成“没有”）。"""
+    r = git_run(root, *args, timeout=timeout)
+    if r.returncode == 0:
+        return r.stdout.strip()
+    err = (r.stderr or "").strip()
+    if r.returncode == 1 and not err.startswith(("fatal:", "error:")):
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    if _ABSENT.search(err) or (r.returncode == 1 and not err):
+        return None
+    raise GitFailure(args, "error", f"退出码 {r.returncode}：{err or r.stdout.strip()}")
+
+
+def git_show(root: Path, rev: str, rel: str) -> bytes | None:
+    """一个提交里某个文件的内容。没有这个提交或文件返回 None；超时、出错抛 GitFailure。"""
+    r = git_run(root, "show", f"{rev}:{rel}", binary=True)
+    if r.returncode == 0:
+        return r.stdout
+    err = r.stderr.decode("utf-8", errors="replace")
+    if _ABSENT.search(err):
+        return None
+    raise GitFailure(("show", f"{rev}:{rel}"), "error", f"退出码 {r.returncode}：{err}")
 
 
 @dataclass
 class Project:
     root: Path
+
+    def __post_init__(self) -> None:
+        # git 查询的超时（aipm.yaml 的 git.timeout_seconds）。每条命令开始时建一次 Project，按主检出的配置设置
+        try:
+            set_git_timeout(((self.config.get("git") or {}).get("timeout_seconds")) or 60)
+        except (OSError, yaml.YAMLError, AttributeError):
+            pass
 
     @property
     def config(self) -> dict:
@@ -347,9 +432,9 @@ class Change:
         """先看变更分支（取消后保留的、完成了还没进主干的），分支删了就看主干：完成的变更随发布进了主干。"""
         rel = f"changes/{self.id}/{name}"
         for ref in (f"refs/heads/{self.status['branch']}", f"refs/heads/{self.project.base}"):
-            r = subprocess.run(["git", "-C", str(self.project.root), "show", f"{ref}:{rel}"], capture_output=True, timeout=10)
-            if r.returncode == 0:
-                return r.stdout.decode("utf-8", errors="replace")
+            found = git_show(self.project.root, ref, rel)
+            if found is not None:
+                return found.decode("utf-8", errors="replace")
         return None
 
     @property

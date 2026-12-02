@@ -13,13 +13,15 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .repo import AipmError, Change, Project, git
+from . import repo
+from .repo import AipmError, Change, Project, git, git_run
 
 CATCH_UP_STAGES = ("plan", "design", "architect", "deploy")  # develop 期间不动基线，离开 develop 后再跟上
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace", timeout=300)
+    """退出码由调用方看；超时、git 起不来时抛 GitFailure（审查报告 H3、G6）。"""
+    return git_run(cwd, *args, timeout=max(300.0, repo.GIT_TIMEOUT))
 
 
 def _ref(project: Project, ref: str) -> str | None:
@@ -27,7 +29,8 @@ def _ref(project: Project, ref: str) -> str | None:
 
 
 def _contains(project: Project, ancestor: str, descendant: str) -> bool:
-    return _git(project.root, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+    """出错（不是“不是祖先”）时抛 GitFailure，不当成“不包含”。"""
+    return git(project.root, "merge-base", "--is-ancestor", ancestor, descendant) is not None
 
 
 # ---------- 建立和找回 ----------
@@ -94,7 +97,8 @@ def catch_up(change: Change) -> str:
     """把主干合进变更的工作区。冲突时撤销这次合并，报告冲突的文件：这不是哪个角色能修的，交给人。"""
     project, ws = change.project, change.workspace
     trunk = _ref(project, f"refs/heads/{project.base}")
-    r = _git(ws, "merge", "--no-ff", "--no-edit", "-m", f"aipm: {change.id} 跟上主干 {project.base}（{trunk[:10]}）", trunk)
+    r = _git(ws, *repo.ENGINE_COMMIT, "merge", "--no-verify", "--no-ff", "--no-edit", "-m",
+             f"aipm: {change.id} 跟上主干 {project.base}（{trunk[:10]}）", trunk)
     if r.returncode == 0:
         return f"已把主干 {project.base}（{trunk[:10]}）合进 {change.status['branch']}"
     conflicts = _git(ws, "diff", "--name-only", "--diff-filter=U").stdout.split()
@@ -121,7 +125,10 @@ def release_tree(change: Change, commit: str):
     try:
         yield path
     finally:
-        _git(project.root, "worktree", "remove", "--force", str(path))
+        try:
+            _git(project.root, "worktree", "remove", "--force", str(path))
+        except repo.GitFailure:
+            pass  # 清理不掉不能改变命令的结果（发布、回滚已经执行过了）：下次用之前会再清一遍
         shutil.rmtree(path, ignore_errors=True)
         _rmdir(path.parent)
 

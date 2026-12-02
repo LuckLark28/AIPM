@@ -18,10 +18,8 @@
 """
 from __future__ import annotations
 
-import tempfile
 import time
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 from . import permissions
 from .repo import Change, Project, git, now
@@ -39,24 +37,23 @@ def settings(project: Project) -> dict:
 
 # ---------- 运行 ----------
 
-def _read(report: Path) -> tuple[dict[str, str] | None, dict[str, str]]:
-    """JUnit XML → （{用例: passed | skipped | failed}，{用例: 文件}）。文件来自 testcase 的 file 属性（有的框架写）。"""
+def _read(report: str | None) -> tuple[dict[str, str] | None, dict[str, str]]:
+    """JUnit XML 的内容 → （{用例: passed | skipped | failed}，{用例: 文件}）。文件来自 testcase 的 file 属性（有的框架写）。"""
     from . import evidence  # 避免循环导入
 
     cases = evidence.read_report(report)
     files: dict[str, str] = {}
     if cases is not None:
-        try:
-            for case in ET.parse(report).getroot().iter("testcase"):
-                if case.get("file"):
-                    files[f"{case.get('classname') or ''}::{case.get('name') or ''}"] = case.get("file")
-        except (OSError, ET.ParseError):
-            pass
+        for case in ET.fromstring(report).iter("testcase"):
+            if case.get("file"):
+                files[f"{case.get('classname') or ''}::{case.get('name') or ''}"] = case.get("file")
     return cases, files
 
 
 def run_suite(change: Change) -> list[dict]:
-    """运行测试命令；失败时在同一个提交上重跑，直到通过、次数或时间用完。返回每一次运行：{ok, note, cases, files, seconds}。"""
+    """运行测试命令；失败时在同一个提交上重跑，直到通过、次数或时间用完。返回每一次运行：{ok, note, cases, files, seconds}。
+
+    第一次可以复用这个进程里同一个提交上的结果（checks.run）；重跑每次都真的运行，不然重跑就没有意义。"""
     from . import develop  # 避免循环导入
 
     conf = settings(change.project)
@@ -64,10 +61,8 @@ def run_suite(change: Change) -> list[dict]:
     started = time.time()
     while True:
         clock = time.time()
-        with tempfile.TemporaryDirectory(prefix="aipm-suite-") as tmp:
-            report = Path(tmp) / "report.xml"
-            ok, note = develop.run_tests(change, report)
-            cases, files = _read(report) if report.is_file() else (None, {})
+        ok, note, report = develop.run_tests(change, reuse=not runs)
+        cases, files = _read(report)
         runs.append({"ok": ok, "note": note, "cases": cases, "files": files, "seconds": round(time.time() - clock, 1)})
         if ok or len(runs) > conf["reruns"] or time.time() - started >= conf["max_seconds"]:
             return runs
@@ -78,7 +73,7 @@ def run_suite(change: Change) -> list[dict]:
 def _test_files(change: Change) -> list[str]:
     config = change.project.config
     globs = permissions.named(config, "unit_tests") + permissions.named(config, "e2e_tests")
-    listed = (git(change.workspace, "ls-files") or "").splitlines()
+    listed = (git(change.workspace, "ls-files", "-z") or "").split("\0")
     return [f for f in listed if permissions.matches(f, globs)]
 
 
@@ -108,7 +103,10 @@ def _own(change: Change, key: str, path: str | None) -> tuple[bool | None, str |
     if path is None:
         return None, None, None
     base = change.status.get("baseline_commit")
-    touched = set((git(change.workspace, "diff", "--name-only", base, "HEAD") or "").splitlines()) if base else set()
+    diff = git(change.workspace, "diff", "--name-only", "-z", base, "HEAD") if base else None
+    if diff is None:  # 判定不了这次变更改过哪些文件：分不清，不能当成“以前的测试”放过（审查报告 G6）
+        return None, None, None
+    touched = {f for f in diff.split("\0") if f}
     if path not in touched:
         return False, None, None
     roles = sorted({t["role"] for t in trace.get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})

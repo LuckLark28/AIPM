@@ -86,7 +86,7 @@ def test_project_test_command_that_hangs_is_stopped(started, monkeypatch):
     config.write_text(text.replace("  test_timeout_seconds: 1800", "  test_timeout_seconds: 1")
                       .replace(f"test: {json.dumps('test -f src/onboarding/impl.txt && test -f tests/unit/onboarding/case.txt')}",
                                f"test: {json.dumps(hang)}"), encoding="utf-8")
-    ok, why = develop.run_tests(Project(started.root).change(CHG))
+    ok, why, _ = develop.run_tests(Project(started.root).change(CHG))
     assert not ok and "超过 1 秒" in why and not grows(out)
 
 

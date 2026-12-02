@@ -27,13 +27,13 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .repo import AipmError, Project, count_write, now, read_jsonl
+from . import repo
+from .repo import AipmError, Project, count_write, git_run, now, read_jsonl
 
 VERSION = 2
 FILE = "agents/events.jsonl"
@@ -450,8 +450,14 @@ def gates(change, stage: str, results) -> None:
     if purpose is None:
         return
     from . import workspace  # 避免循环导入
-    head = workspace.head(change) if change.project.uses_git else None
-    rows = [{"id": r.id, "status": r.status, **({"note": clip("；".join(" ".join(m.split()) for m in r.messages), 200)} if r.messages else {})}
+    try:
+        head = workspace.head(change) if change.project.uses_git else None
+    except repo.GitFailure:  # 记不下提交不影响记下这次运行（失败的闸门里已经写明是哪条查询判定不了）
+        head = None
+    # seconds：这个闸门用了多久；reused：它运行的检查命令有结果是复用的（同一个进程、同一个提交、干净的工作区，checks.run）
+    rows = [{"id": r.id, "status": r.status, **({"note": clip("；".join(" ".join(m.split()) for m in r.messages), 200)} if r.messages else {}),
+             **({"seconds": r.seconds} if getattr(r, "seconds", None) is not None else {}),
+             **({"reused": True} if getattr(r, "reused", False) else {})}
             for r in results]
     record(change.project, "gates", change=change.id, stage=stage, purpose=purpose,
            passed=all(r.status != "fail" for r in results), commit=head, results=rows, refs=_refs(commits=head))
@@ -575,7 +581,7 @@ def append_only_problems(project: Project) -> tuple[list[str], str]:
     if not state.git_backed(project):
         return problems, "状态目录不在 git 里：只核对了每一行都是完整的记录，改没改过、有没有被截断核对不了"
     root = project.state_root
-    run = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, timeout=600)
+    run = lambda *a: git_run(root, *a, binary=True, timeout=max(600.0, repo.GIT_TIMEOUT))
     log = run("log", "--first-parent", "--reverse", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--text",
               "--format=%x00%H", "--", FILE)
     if log.returncode != 0:

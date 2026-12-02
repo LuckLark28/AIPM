@@ -27,11 +27,11 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, flaky, handoff, health, history, incident, maintain, owners, policy, release, workspace
+from . import agents, checks, contracts, evals, flaky, handoff, health, history, incident, maintain, owners, policy, release, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, gates, guard, lanes, md, permissions, review, signing
-from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git,
+from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
@@ -178,15 +178,39 @@ def cmd_init(args) -> int:
     if not (root / "prompts").exists():
         shutil.copytree(resource_root() / "templates" / "prompts", root / "prompts")
         created.append("prompts/")
+    git_repo = (root / ".git").exists()
+    if "aipm.yaml" in created and git_repo:
+        # 已有的仓库，主干不一定叫 main：用现在检出的分支（在主干上运行 init），并说出来。仓库里另有一个 main 也一样：
+        # 它可能是早就不用的旧分支，从它切出变更会悄悄丢掉主干上后来的提交（演练里实测过：发布脚本都“不存在”）
+        branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if branch and branch != "main":
+            text = (root / "aipm.yaml").read_text(encoding="utf-8")
+            (root / "aipm.yaml").write_text(text.replace("base_branch: main\n", f"base_branch: {branch}\n", 1), encoding="utf-8")
+            created.append(f"aipm.yaml 的 base_branch 设为现在检出的分支 {branch}（主干不是它的话，改 base_branch）")
     ignore = root / ".gitignore"
     lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
-    if ".aipm/" not in lines:
+    if ".aipm/" not in lines and ".aipm" not in lines and "/.aipm/" not in lines and "/.aipm" not in lines:
         ignore.write_text("\n".join([*lines, ".aipm/"]) + "\n", encoding="utf-8")
         created.append(".gitignore 中的 .aipm/")
+    warnings = _ignored_engine_paths(root) if git_repo else []
     notes = store.ensure(Project(root))  # 状态分支检出在 .aipm/state/，所以要在忽略 .aipm/ 之后建
+    notes += warnings
     text = ("已创建：" + "、".join(created) if created else "项目已初始化，无需改动。") + "".join(f"\n{n}" for n in notes)
     emit(args, {"created": created, "notes": notes}, text)
     return 0
+
+
+def _ignored_engine_paths(root: Path) -> list[str]:
+    """仓库自己的 .gitignore（或全局的忽略规则）会不会把引擎和角色要提交的文件忽略掉。忽略了的话 git add -A 加不进去，
+    文档、方案、发布方案就只在一个工作区里，别的工作区、主干、审批核对都看不到。只提示，不改项目的 .gitignore。"""
+    probes = ["aipm.yaml", "lanes.yaml", "prompts/dev.md", "changes/CHG-0001/intent.md", "changes/CHG-0001/trace.yaml",
+              "changes/CHG-0001/deploy-plan.yaml", "contracts/api.openapi.yaml"]
+    r = git_run(root, "check-ignore", "--no-index", "-v", "--", *probes)
+    hit = [line for line in r.stdout.splitlines() if line.strip()]
+    if not hit:
+        return []
+    return [f"注意：仓库的忽略规则会忽略引擎要提交的文件（{'；'.join(h.split(chr(9))[-1] + ' ← ' + h.split(chr(9))[0] for h in hit)}）。"
+            "这些文件提交不进去，别的工作区和审批核对都看不到它们：改 .gitignore 放开它们（例如加一行 !changes/）"]
 
 
 def cmd_new(args) -> int:
@@ -1390,7 +1414,12 @@ def _health_check(project: Project, at: str | None = None) -> dict:
     auto = (project.config.get("monitoring") or {}).get("auto_rollback", False)
     if auto:
         started = at or now()
-        ok, notes, urgent = _rollback(project, change, "health", f"事故 {sig['id']}：服务不可用", sig["id"])
+        try:
+            ok, notes, urgent = _rollback(project, change, "health", f"事故 {sig['id']}：服务不可用", sig["id"])
+        except AipmError as e:
+            # 回滚途中引擎自己出错（状态写不了、git 判定不了……）。事故已经记下，之后的探测不会再回滚：
+            # 不能只留一行错误就结束，记成回滚失败、交给人、照常发提醒
+            ok, notes, urgent = False, [f"{change.id} 的回滚没有做完，需要人马上处理：{e}"], None
         found["rollback"] = {"ok": ok, "started_at": started, "finished_at": at or now(), "urgent": urgent}
         health.save_open(project, found)
         incident.update(project, sig["id"], rollback={"ok": ok, "at": found["rollback"]["finished_at"]})
@@ -1909,6 +1938,8 @@ def _dispatch(args, project: Project) -> int:
                          "（见 docs/design/02-engine.md 第 14 节）")
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
             results = list(pool.map(lambda j: agents.launch(project, j), sessions))
+        if sessions:  # 会话可能改了被 git 忽略的文件（提交和干净与否看不出来）：之前的检查结果不再复用（审查报告 G5）
+            checks.forget()
         for job, result in zip(sessions, results):
             entry["results"].append(result)
             if result.get("skipped"):
@@ -2546,6 +2577,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:  # 参数不对：调度器代执行待办箱里的命令时，不能让它把调度器也退出了
         return e.code if isinstance(e.code, int) else 2
     session, code, error = None, 2, None
+    checks.forget()  # 检查结果只在一条命令里复用（一条命令通常就是一个进程；测试和调度器代执行待办箱时会在同一个进程里调用）
     with history.command(argv) as context:  # 流转记录里的“谁”和“哪条命令”
         try:
             _own_change_only(args)

@@ -13,7 +13,8 @@ import subprocess
 from pathlib import Path
 
 from . import handoff, history, permissions
-from .repo import AipmError, Change, dump_yaml, git, load_yaml, now, schema_errors, sha256, yaml_text
+from . import repo
+from .repo import AipmError, Change, dump_yaml, git, git_run, git_show, load_yaml, now, schema_errors, sha256, yaml_text
 
 TARGET_LEVEL = {"test": "dispute", "tech-plan": "L1", "contract": "L2", "spec": "L3", "intent": "L4"}
 RANK = {"dispute": 0, "L1": 1, "L2": 2, "L3": 3, "L4": 4}
@@ -335,9 +336,9 @@ def brief(change: Change, cr_id: str) -> Path:
     target = out / "disputed-test" / Path(test["path"]).name
     target.parent.mkdir()
     # 测试还没合并时在该角色的分支上
-    r = subprocess.run(["git", "-C", str(root), "show", f"wt/{change.id}/{owner_role}:{test['path']}"], capture_output=True)
-    if r.returncode == 0:
-        target.write_bytes(r.stdout)
+    found = git_show(root, f"wt/{change.id}/{owner_role}", test["path"])
+    if found is not None:
+        target.write_bytes(found)
     elif (ws / test["path"]).is_file():
         shutil.copyfile(ws / test["path"], target)
     else:
@@ -410,7 +411,7 @@ def resolve(change: Change, cr_id: str, *, accept: bool, reason: str, by: str,
 # ---------- 落实 ----------
 
 def _git_out(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+    return git_run(root, *args, timeout=max(120.0, repo.GIT_TIMEOUT))
 
 
 def apply(change: Change, cr_id: str, *, by: str, signed: dict | None = None) -> tuple[dict, list[str]]:

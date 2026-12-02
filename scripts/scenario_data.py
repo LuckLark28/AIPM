@@ -6,7 +6,14 @@
 from __future__ import annotations
 
 import textwrap
+from pathlib import Path
 
+# 剧本的接口（run_scenario.py 用到的）：换一个项目的剧本（例如 drill_waitress.py）提供同样的名字
+NAME = "textkit"
+REPORT_TITLE = "多变更场景运行报告"
+RELEASE_DIR = "scripts/release"
+DEV_SCOPE = "src/textkit/**"
+POSTMORTEM_REASON = "场景脚本：复盘看过了。根因是长标题触发的问题没有测试覆盖，修复附带了复现测试，不需要另开变更"
 EVALUATION = {"by": "textkit 的维护者", "when": "发布后一周内"}
 
 # ---------- 示例项目 ----------
@@ -351,37 +358,41 @@ def project_files(python: str) -> dict[str, str]:
 # ---------- 文档的写法（需求由人写；spec 和技术方案只在假 agent 模式下用） ----------
 
 def intent_body(*, title: str, who: str, value: str, steps: list[str], criterion: tuple[str, str, str],
-                not_doing: list[str], assumption: tuple[str, str], answered: str) -> str:
+                not_doing: list[str], assumption: tuple[str, str], answered: str, evaluation: dict | None = None) -> str:
     name, statement, reason = criterion
+    evaluation = evaluation or EVALUATION
     return "\n".join([
         "", f"# Intent：{title}", "", "## 1. 解决谁的问题", "", who, "", "## 2. 核心价值", "", value, "",
         "## 3. 最小场景", "", *[f"{i}. {s}" for i, s in enumerate(steps, 1)], "",
         "## 4. 成功标准", "", f"### SC-1 {name}", "", f"- 表述：{statement}", "- 是否可度量：否", f"- 原因：{reason}",
-        f"- 评估人：{EVALUATION['by']}", f"- 评估时间：{EVALUATION['when']}", "",
+        f"- 评估人：{evaluation['by']}", f"- 评估时间：{evaluation['when']}", "",
         "## 5. 不做什么", "", *[f"- {n}" for n in not_doing], "",
         "## 6. AI 做的假设", "", "| # | 假设 | 如果不成立会影响什么 |", "|---|---|---|", f"| 1 | {assumption[0]} | {assumption[1]} |", "",
         "## 7. 待定问题", "", f"- [x] {answered}", ""])
 
 
-def success_criteria(criterion: tuple[str, str, str]) -> list[dict]:
-    return [{"id": "SC-1", "statement": criterion[1], "measurable": False, "reason": criterion[2], "evaluation": dict(EVALUATION)}]
+def success_criteria(criterion: tuple[str, str, str], evaluation: dict | None = None) -> list[dict]:
+    return [{"id": "SC-1", "statement": criterion[1], "measurable": False, "reason": criterion[2],
+             "evaluation": dict(evaluation or EVALUATION)}]
 
 
-def spec_body(title: str, detail: str, criteria: list[tuple[str, str, str, str]]) -> str:
+def spec_body(title: str, detail: str, criteria: list[tuple[str, str, str, str]],
+              assumption: tuple[str, str] = ("只处理 ASCII 字母和数字", "需要重新定义允许的字符")) -> str:
     lines = ["", f"# Spec：{title}", "", "## 1. 功能细节", "", "### 1.1 规则", "", detail, "", "## 2. 验收标准", ""]
     for i, (name, given, action, expected, *_flags) in enumerate(criteria, 1):
         lines += [f"### AC-{i} {name}", "", "- 对应成功标准：SC-1", f"- 前置条件：{given}", f"- 操作：{action}", f"- 预期结果：{expected}", ""]
     lines += ["## 7. AI 做的假设", "", "| # | 假设 | 如果不成立会影响什么 |", "|---|---|---|",
-              "| 1 | 只处理 ASCII 字母和数字 | 需要重新定义允许的字符 |", "", "## 8. 待定问题", "", "- [ ]", ""]
+              f"| 1 | {assumption[0]} | {assumption[1]} |", "", "## 8. 待定问题", "", "- [ ]", ""]
     return "\n".join(lines)
 
 
-def plan_body(title: str, overview: str, criteria: list, test_paths: list[str]) -> str:
+def plan_body(title: str, overview: str, criteria: list, test_paths: list[str], scope: str = DEV_SCOPE,
+              contracts: str = "这个项目没有接口、数据库和页面契约") -> str:
     covered = "、".join(f"AC-{i}" for i in range(1, len(criteria) + 1))
     lines = ["", f"# Tech Plan：{title}", "", "## 1. 方案概述", "", overview, "", "## 2. 契约改动", "",
-             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", "| 无 | 这个项目没有接口、数据库和页面契约 | 是 |", "",
+             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", f"| 无 | {contracts} | 是 |", "",
              "- 新增外部依赖或服务：无", "", "## 3. 数据迁移与回滚", "", "- 迁移步骤：无", "- 回滚步骤：无", "- 回滚后数据是否有损：无", "",
-             "## 4. 任务", "", "### T-01 实现", "", "- 执行角色：dev", f"- 覆盖验收标准：{covered}", "- 文件范围：`src/textkit/**`", "- 依赖：无", "",
+             "## 4. 任务", "", "### T-01 实现", "", "- 执行角色：dev", f"- 覆盖验收标准：{covered}", f"- 文件范围：`{scope}`", "- 依赖：无", "",
              "### T-02 单元测试", "", "- 执行角色：test", f"- 覆盖验收标准：{covered}",
              f"- 文件范围：{'、'.join(f'`{p}`' for p in test_paths)}", "- 依赖：无", "", "## 5. 测试设计", ""]
     for i, (name, *_rest) in enumerate(criteria, 1):
@@ -391,15 +402,16 @@ def plan_body(title: str, overview: str, criteria: list, test_paths: list[str]) 
     return "\n".join(lines)
 
 
-def trace_parts(criteria: list, test_paths: list[str]) -> dict:
-    """每条验收标准一个测试，都登记在第一个测试文件里。带 "guard" 标记的是保护已有行为的：改动前后都该通过。"""
+def trace_parts(criteria: list, test_paths: list[str], scope: str = DEV_SCOPE, test_scope: list[str] | None = None) -> dict:
+    """每条验收标准一个测试，都登记在第一个测试文件里。带 "guard" 标记的是保护已有行为的：改动前后都该通过。
+    test_scope：test 的任务范围（默认就是这些测试文件）。"""
     ids = [f"AC-{i}" for i in range(1, len(criteria) + 1)]
     guards = {i for i, c in zip(ids, criteria) if "guard" in c[4:]}
     return {
         "acceptance_criteria": [{"id": i, "satisfies": ["SC-1"], "statement": c[0], **({"invariant": True} if i in guards else {})}
                                 for i, c in zip(ids, criteria)],
-        "tasks": [{"id": "T-01", "role": "dev", "covers": ids, "scope": ["src/textkit/**"], "depends_on": []},
-                  {"id": "T-02", "role": "test", "covers": ids, "scope": list(test_paths), "depends_on": []}],
+        "tasks": [{"id": "T-01", "role": "dev", "covers": ids, "scope": [scope], "depends_on": []},
+                  {"id": "T-02", "role": "test", "covers": ids, "scope": list(test_scope or test_paths), "depends_on": []}],
         "tests": [{"id": f"TS-{n:02d}", "kind": "unit", "verifies": [i], "task": "T-02", "path": test_paths[0],
                    **({"baseline": "pass"} if i in guards else {})} for n, i in enumerate(ids, 1)],
         "monitors": [],
@@ -525,3 +537,48 @@ CHANGES = [
             tests={"tests/unit/test_slugify_empty.py": TEST_EMPTY_SLUG, "tests/unit/test_slugify.py": TEST_SLUGIFY_5}),
     },
 ]
+
+
+# ---------- 剧本的接口：run_scenario.py 的假 agent 和扮演人的脚本通过这些函数拿到项目相关的东西 ----------
+
+def dev_files(fx: dict, cwd: Path) -> dict[str, str]:
+    """dev 写的文件：{路径: 内容}。"""
+    return {"src/textkit/__init__.py": fx["impl"]}
+
+
+def test_files(fx: dict, cwd: Path) -> dict[str, str]:
+    return dict(fx["tests"])
+
+
+def release_plan(cid: str, title: str) -> dict:
+    return {"change_id": cid, "summary": f"发布《{title}》",
+            "deploy": {"command": f"sh scripts/release/deploy.sh {cid}", "steps": ["把主干快进到被确认发布的提交"]},
+            "verify": {"command": "sh scripts/release/verify.sh"},
+            "rollback": {"command": f"sh scripts/release/rollback.sh {cid}", "steps": ["把主干退回这次发布之前"], "data_loss": "无"},
+            "staged_rollout": []}
+
+
+# 事故的修复：architect 划定的范围、test 写的复现测试、dev 的修复
+FIX = {"scope": DEV_SCOPE, "test_path": REPRO_PATH, "test": REPRO_TEST,
+       "subject": "修复：长标题不再报错", "test_subject": "复现测试：长标题"}
+
+
+def fix_files(cwd: Path) -> dict[str, str]:
+    module = cwd / "src" / "textkit" / "__init__.py"
+    return {"src/textkit/__init__.py": module.read_text(encoding="utf-8").replace(LATENT_BUG, "")}
+
+
+def inject_latent(sc, ws: Path, fake: bool) -> list[str]:
+    """人确认发布之前提交一个测试和发布后检查都拦不住的问题。返回改了哪些文件。"""
+    module = ws / "src" / "textkit" / "__init__.py"
+    module.write_text(module.read_text(encoding="utf-8") + LATENT_BUG, encoding="utf-8")
+    return ["src/textkit/__init__.py"]
+
+
+def live_restored(sc, before: str) -> bool:
+    """事故回滚之后线上是发布之前的版本：这个示例项目的线上就是主干，回滚把主干退回发布之前。"""
+    return sc.git("rev-parse", "main") == before
+
+
+def fix_is_live(sc, commit: str) -> bool:
+    return sc.sh("git", "merge-base", "--is-ancestor", commit, "main", check=False).returncode == 0
