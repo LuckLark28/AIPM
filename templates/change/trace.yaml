@@ -26,6 +26,24 @@ acceptance_criteria:
     satisfies: [SC-1, SC-2]
     statement: 引导流程可以随时跳过，跳过后可从设置页重新进入
 
+# develop 阶段的工作单元（可选，docs/design/02-engine.md 第 23 节）。不写时每个有任务的角色（dev、test、e2e）就是一个单元。
+# 改动跨几个组件、或任务多到一个会话做不完时按组件或按任务分：每个单元一个工作区、一个会话（任务多时分几次会话），
+# 按这里列出的顺序合并。role 决定单元属于哪一类：dev 是实现类（写实现、看得到测试），test、e2e 是验证类（看不到实现）。
+# 不同单元的任务文件范围不能重叠（A3），任务不能依赖别的单元的任务（A1）。写了 units，每个任务就用 unit 指明属于哪个单元：
+# units:
+#   - id: api
+#     role: dev
+#   - id: web
+#     role: dev
+#   - id: checks
+#     role: test
+# tasks:
+#   - id: T-01
+#     unit: api
+#     covers: [AC-1]
+#     scope: ["src/api/**"]
+#     depends_on: []
+
 tasks:
   - id: T-01
     role: dev                    # dev | test | e2e
@@ -43,6 +61,9 @@ tasks:
     scope: ["tests/e2e/onboarding/**"]
     depends_on: []
 
+# 测试的编号在每个变更里都从 TS-01 开始；整个项目里唯一指出一个测试的是“变更:编号”（例如 CHG-0007:TS-01）。
+# 用例名里带唯一编号（test_chg0007_ts01_…）；测试框架的用例名不好改时，用 cases 列出这个测试的用例名（要在 path 这个文件里）：
+#     cases: [test_header_is_echoed, test_header_is_optional]
 tests:
   - id: TS-01
     kind: unit                   # unit | integration | e2e

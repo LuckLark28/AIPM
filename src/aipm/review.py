@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 
-from . import md, permissions
+from . import md, permissions, units
 from .repo import AipmError, Change, git, load_yaml, now, yaml_text
 
 LEVELS = ("阻断", "建议")
@@ -40,6 +40,14 @@ EMPTY = {"status": "未开始", "requested": None, "rounds": [], "counted_from":
 # 依据里认得的引用：条目、任务、测试、监控项的编号，和文件（可以带 :行 或 :起-止）
 _ID = re.compile(r"\b(AC|SC|TS|T|M)-\d+\b")
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]+)(?::(\d+)(?:-(\d+))?)?")
+
+
+def _producers(change: Change, kind: str) -> tuple[str, ...]:
+    """不满足的条目、意见能交给谁。代码审查：dev、test，以及这个变更的各个工作单元（审查报告 G1，名字就是 units 里的 id）。"""
+    base = _kind(kind)["producers"]
+    if kind != "code":
+        return base
+    return tuple(dict.fromkeys([*base, *(u.id for u in units.with_tasks(change.trace))]))
 
 
 def _kind(kind: str) -> dict:
@@ -275,7 +283,7 @@ def request(change: Change, role: str | None, by: str, kind: str = "plan", conte
 
 
 def comment(change: Change, role: str | None, by: str, level: str, text: str, kind: str = "plan", to: str | None = None) -> dict:
-    producers = _kind(kind)["producers"]
+    producers = _producers(change, kind)
     _require(change, role, ("reviewer", "architect") if kind == "plan" else ("reviewer",), "提审查意见", kind)
     if level not in LEVELS:
         raise AipmError(f"级别只能是 {' 或 '.join(LEVELS)}。")
@@ -336,7 +344,7 @@ def verdict(change: Change, role: str | None, by: str, item: str, value: str, ev
     bad = _ref_problems(change, kind, evidence or "")
     if bad:
         raise AipmError(f"{item} 的依据核对不上：{'；'.join(bad)}。依据写文件和位置（例如 src/x.py:12）、测试编号（TS-01）或条目编号。")
-    producers = _kind(kind)["producers"]
+    producers = _producers(change, kind)
     owner = owner or producers[0]
     if value == "fail" and owner not in producers:
         raise AipmError(f"不满足的条目只能交给被审内容的作者：{'、'.join(producers)}。")
@@ -420,10 +428,10 @@ def gate(change: Change, kind: str) -> tuple[list[str], dict[str, list[str]]]:
                 add("review", f"{item}：依据核对不上（{'；'.join(bad)[:300]}）")
             elif v["verdict"] == "fail":
                 owner = v.get("owner") or spec["producers"][0]
-                add(f"role:{owner}", _fail_line(kind, item, v, owner))
+                add(_owner_key(change, kind, owner), _fail_line(kind, item, v, owner, change))
     for c in unresolved_blockers(data):
         owner = c.get("to") or spec["producers"][0]
-        add(f"role:{owner}", _blocker_line(kind, c, owner))
+        add(_owner_key(change, kind, owner), _blocker_line(kind, c, owner, change))
     # 审查过、内容没变、仍然没通过：轮数用完就交给人裁决（人 aipm resume 之后轮数从头计）。来回由轮数限制，不会转不完
     used, most = rounds(change, kind), limit(change)
     if owned and most and used >= most:
@@ -434,16 +442,32 @@ def gate(change: Change, kind: str) -> tuple[list[str], dict[str, list[str]]]:
     return [m for ms in owned.values() for m in ms], owned
 
 
-def _fail_line(kind: str, item: str, v: dict, owner: str) -> str:
-    if kind == "code" and owner in ("test", "e2e"):
+def _owner_key(change: Change, kind: str, owner: str) -> str:
+    """归属：角色名是 role:<角色>（develop 里由 owners.route 落到这个角色的全部单元）；单元的名字是 unit:<单元>。"""
+    if kind == "code" and owner not in _kind(kind)["producers"] and units.unit(change.trace, owner):
+        return f"unit:{owner}"
+    return f"role:{owner}"
+
+
+def _hidden(kind: str, owner: str, change: Change | None) -> bool:
+    """代码审查的原话不转给看不到实现的（验证类的单元，test、e2e）。认不出是哪一类的也不转。"""
+    if kind != "code":
+        return False
+    if change is None:
+        return owner in ("test", "e2e")
+    return not units.sees_implementation(change.trace, owner)
+
+
+def _fail_line(kind: str, item: str, v: dict, owner: str, change: Change | None = None) -> str:
+    if _hidden(kind, owner, change):
         # test、e2e 看不到实现：审查者看过实现，它写的话不转给它们（和上报问题的原文一样，第 19.2 节）
         return (f"{item}：代码审查认为这条验收标准规定的行为没有被测试检验到。审查意见的原文不转给 {owner}（审查者看过实现）。"
                 f"对照 spec 的 {item}，补上能区分对错的断言")
     return f"{item}：审查结论是不满足。{(v.get('note') or '').strip()[:600]}（依据：{str(v.get('evidence'))[:300]}）"
 
 
-def _blocker_line(kind: str, c: dict, owner: str) -> str:
-    if kind == "code" and owner in ("test", "e2e"):
+def _blocker_line(kind: str, c: dict, owner: str, change: Change | None = None) -> str:
+    if _hidden(kind, owner, change):
         return f"代码审查的阻断意见 {c['id']} 交给了 {owner}：原文不转给你（审查者看过实现）。对照 spec 核对你的测试是否覆盖了每条验收标准"
     return f"未解决的阻断意见 {c['id']}：{c['text'][:600]}（改完用 aipm review respond --kind {kind} {c['id']} 回应）"
 
@@ -460,6 +484,11 @@ def task_lines(change: Change, kind: str) -> list[str]:
         base = change.status.get("baseline_commit")
         if base:
             out.append(f"这次变更的全部改动：git diff {base[:12]} HEAD（实现、测试都在变更的工作区里）")
+        found = units.with_tasks(change.trace)
+        if any(u.id != u.role for u in found):  # 按单元分的变更：不满足的条目交给负责的单元
+            out.append("不满足的条目、阻断意见用 --owner（意见用 --to）交给负责的工作单元：" + "；".join(
+                f"{u.id}（{units.CLASS_TEXT[u.cls]}，任务 {'、'.join(t['id'] for t in units.tasks(change.trace, u.id))}）" for u in found)
+                + "。交给验证类单元的，引擎不转你的原话（它们看不到实现）")
     out += [f"引擎给的材料：{x}" for x in (data.get("requested") or {}).get("context") or []]
     open_ = [c for c in data["comments"] if c["status"] != "已解决"]
     if open_:
@@ -475,7 +504,7 @@ def a4_errors(change: Change) -> list[str]:
 
 def lines(change: Change, kind: str = "plan", role: str | None = None) -> list[str]:
     """给人看的审查记录。代码审查的记录对 test、e2e 不显示（里面可能有实现的内容）。"""
-    if kind == "code" and role in ("test", "e2e"):
+    if kind == "code" and role in ("test", "e2e"):  # 验证类的单元的角色只有 test、e2e
         return []
     data = load(change, kind)
     if data["status"] == "未开始" and not data["comments"] and not data["rounds"]:

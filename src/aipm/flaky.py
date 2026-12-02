@@ -19,9 +19,8 @@
 from __future__ import annotations
 
 import time
-import xml.etree.ElementTree as ET
 
-from . import permissions
+from . import permissions, units
 from .repo import Change, Project, git, now
 
 DEFAULTS = {"reruns": 2, "max_seconds": 900, "max_per_test": 2}
@@ -38,16 +37,11 @@ def settings(project: Project) -> dict:
 # ---------- 运行 ----------
 
 def _read(report: str | None) -> tuple[dict[str, str] | None, dict[str, str]]:
-    """JUnit XML 的内容 → （{用例: passed | skipped | failed}，{用例: 文件}）。文件来自 testcase 的 file 属性（有的框架写）。"""
+    """逐用例结果（JUnit XML 或约定的 JSON）→ （{用例: passed | skipped | failed}，{用例: 文件}）。文件来自结果里写了的（有的框架写）。"""
     from . import evidence  # 避免循环导入
 
-    cases = evidence.read_report(report)
-    files: dict[str, str] = {}
-    if cases is not None:
-        for case in ET.fromstring(report).iter("testcase"):
-            if case.get("file"):
-                files[f"{case.get('classname') or ''}::{case.get('name') or ''}"] = case.get("file")
-    return cases, files
+    cases = evidence.parse_report(report)
+    return (None, {}) if cases is None else (dict(cases), dict(cases.files))
 
 
 def run_suite(change: Change) -> list[dict]:
@@ -89,36 +83,43 @@ def case_file(key: str, files: dict[str, str], known: list[str]) -> str | None:
     return None
 
 
-def _own(change: Change, key: str, path: str | None) -> tuple[bool | None, str | None, str | None]:
-    """（是不是这次变更自己新写或改过的测试，登记的测试 ID，写它的角色）。分不清时第一项是 None。
+def _own(change: Change, key: str, path: str | None, match=None) -> tuple[bool | None, str | None, str | None]:
+    """（是不是这次变更自己新写或改过的测试，登记的测试的唯一编号，写它的工作单元）。分不清时第一项是 None。
 
-    这次变更登记的测试（文件对得上、用例名带它的 ID），或这次变更改过的测试文件里的用例，算这次变更的。"""
+    用例属于哪个登记的测试按唯一编号认（evidence.Matcher，审查报告 G3）：这次变更登记的测试算这次变更的；
+    以前交付的测试的用例，所在的文件没被这次变更改过就是以前的测试；其余的，这次变更改过的测试文件里的用例算这次变更的。"""
     from . import evidence  # 避免循环导入
 
     trace = change.trace or {}
-    role_of = {t["id"]: t["role"] for t in trace.get("tasks") or []}
-    for t in trace.get("tests") or []:
-        if evidence.case_pattern(t["id"]).search(key) and (path is None or path == t["path"]):
-            return True, t["id"], role_of.get(t.get("task"))
+    task_of = {t["id"]: t.get("task") for t in trace.get("tests") or []}
+    owned, _ = match.owners(key, path) if match else ([], [])
+    for r in owned:
+        if r.change == change.id:
+            found = units.of_task(trace, task_of.get(r.id))
+            return True, r.qid, found.id if found else None
     if path is None:
-        return None, None, None
+        return None, owned[0].qid if owned else None, None
     base = change.status.get("baseline_commit")
     diff = git(change.workspace, "diff", "--name-only", "-z", base, "HEAD") if base else None
     if diff is None:  # 判定不了这次变更改过哪些文件：分不清，不能当成“以前的测试”放过（审查报告 G6）
         return None, None, None
     touched = {f for f in diff.split("\0") if f}
+    earlier = owned[0].qid if owned else None
     if path not in touched:
-        return False, None, None
-    roles = sorted({t["role"] for t in trace.get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})
-    writers = [r for r in roles if r in ("test", "e2e")] or roles
-    return True, None, writers[0] if writers else None
+        return False, earlier, None
+    found = [u for u in units.with_tasks(trace) if any(permissions.matches(path, t.get("scope") or []) for t in units.tasks(trace, u.id))]
+    writers = [u.id for u in found if u.verifies] or [u.id for u in found]
+    return True, earlier, writers[0] if writers else None
 
 
-def seen_before(project: Project, test: str) -> int:
-    """这个测试以前被判为偶发过几次（全部变更的记录）。只读状态文件，不读流转记录。"""
+def seen_before(project: Project, test: str, case: str | None = None) -> int:
+    """这个测试以前被判为偶发过几次（全部变更的记录）。只读状态文件，不读流转记录。
+    test 是登记的测试的唯一编号（CHG-0003:TS-01）或用例；记录里的 case 是用例。旧的记录只有用例，也按用例认。"""
     if test == WHOLE:
         return 0
-    return sum(1 for cid in project.change_ids() for f in project.change(cid).status.get("flaky") or [] if f["test"] == test)
+    names = {test, case} - {None}
+    return sum(1 for cid in project.change_ids() for f in project.change(cid).status.get("flaky") or []
+               if f["test"] in names or f.get("case") in names)
 
 
 # ---------- V2、R1 ----------
@@ -137,8 +138,33 @@ def suite_result(change: Change, gate: str, title: str):
             steady = _always_failed(runs)
             note += (f"\n同一个提交上又重跑了 {len(runs) - 1} 次，都失败，按稳定失败处理"
                      + (f"（每次都失败的用例：{'、'.join(k.split('::', 1)[-1] for k in steady[:5])}）" if steady else ""))
-        return Result(gate, title, "fail", [note])
+        r = Result(gate, title, "fail", [note])
+        if gate == "V2":
+            r.owned = _stable_owners(change, runs, note)
+        return r
     return _flaky_result(change, gate, title, runs)
+
+
+def _stable_owners(change: Change, runs: list[dict], note: str) -> dict[str, list[str]] | None:
+    """稳定失败落到哪些实现类的工作单元上（审查报告 G1）：每次都失败的用例都认得出是这次变更登记的测试时，
+    退回任务覆盖了这些测试所验证的验收标准的实现类单元；认不出（没有逐用例结果、失败的是以前的测试或没登记的用例）时
+    返回 None，按 gates.OWNERS 交给全部实现类的单元（owners._suite）。"""
+    from . import evidence, owners  # 避免循环导入
+
+    steady = _always_failed(runs)
+    if not steady:
+        return None
+    files = {k: f for r in runs for k, f in (r.get("files") or {}).items()}
+    match = evidence.Matcher(evidence.registry(change), steady, files)
+    verifies = {t["id"]: set(t.get("verifies") or []) for t in (change.trace or {}).get("tests") or []}
+    acs: set[str] = set()
+    for key in steady:
+        own = [r for r in match.owners(key, case_file(key, files, _test_files(change)))[0] if r.change == change.id]
+        if not own:
+            return None
+        acs |= {a for r in own for a in verifies.get(r.id, ())}
+    found = owners.implementers(change, acs)
+    return {f"unit:{u}": [note] for u in found} or None
 
 
 def _always_failed(runs: list[dict]) -> list[str]:
@@ -182,15 +208,19 @@ def _flaky_result(change: Change, gate: str, title: str, runs: list[dict]):
         r = Result(gate, title, "fail", [msg], owned={"human": [msg]})
         r.findings = [finding]
         return r
+    from . import evidence  # 避免循环导入
+
     known = _test_files(change)
+    match = evidence.Matcher(evidence.registry(change), list(tally), files)
     owned: dict[str, list[str]] = {}
     findings, passed_notes = [], []
     for key, (bad, good) in sorted(flaky.items()):
         path = case_file(key, files, known)
-        own, test_id, role = _own(change, key, path)
+        own, test_id, unit = _own(change, key, path, match)
         name = f"{test_id or path or key}：用例 {key.split('::', 1)[-1]}"
         said = f"{name} 时过时不过：同一个提交 {(head or '')[:10]} 上失败 {bad} 次、通过 {good} 次"
-        finding = {"gate": gate, "test": key, "file": path, "commit": head, "failed": bad, "passed": good, "own": own, "where": where}
+        finding = {"gate": gate, "test": test_id or key, "case": key, "file": path, "commit": head, "failed": bad, "passed": good,
+                   "own": own, "where": where}
         if own is None:
             msg = (f"{said}。认不出它在哪个测试文件里，分不清是不是这次变更写的测试，引擎不放过，交给人"
                    "（测试结果里写上 file 属性，或用例的 classname 对得上文件路径，引擎就能分清）")
@@ -198,13 +228,13 @@ def _flaky_result(change: Change, gate: str, title: str, runs: list[dict]):
         elif own:
             msg = (f"{said}。这是这次变更自己新写或改过的测试，偶发失败也是这次变更的问题，不能放过："
                    "找出不稳定的原因（时间、顺序、随机数、共享状态、外部依赖），改到每次结果都一样")
-            if gate == "V2" and role:
-                owner, finding["verdict"] = f"role:{role}", "sent_back"
+            if gate == "V2" and unit:
+                owner, finding["verdict"] = f"unit:{unit}", "sent_back"
             else:
                 owner, finding["verdict"] = "human", "handed_over"
                 msg += "。deploy 阶段没有写测试的角色，交给人" if gate != "V2" else "。找不到写它的角色，交给人"
         else:
-            times = seen_before(project, key) + 1
+            times = seen_before(project, test_id or key, key) + 1
             if times > conf["max_per_test"]:
                 msg = (f"{said}。这是以前就有的测试，算上这次已经偶发 {times} 次，超过 flaky_tests.max_per_test"
                        f"（{conf['max_per_test']}），不再放过，交给人：修好或换掉这个测试")
@@ -251,7 +281,7 @@ def record_findings(change: Change, findings: list[dict]) -> list[str]:
             open_one = next((s for s in maintain.signals(project) if s["type"] == "reminder" and s["status"] == "new"
                              and s["summary"].startswith(label + " ")), None)
             if open_one is None:
-                times = seen_before(project, f["test"]) + 1
+                times = seen_before(project, f["test"], f.get("case")) + 1
                 open_one = maintain.ingest(
                     project, type="reminder", source="engine", change=change.id, severity="medium",
                     summary=f"{label} 在 {change.id} 的 {f['gate']} 里时过时不过（提交 {(f['commit'] or '')[:10]}，失败 {f['failed']} 次、"

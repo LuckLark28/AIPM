@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在同一个仓库里连续跑五个互相依赖的变更，中途注入故障，看引擎拦不拦得住、能不能自己恢复。
+"""在同一个仓库里连续跑六个互相依赖的变更（第六个按工作单元分），中途注入故障，看引擎拦不拦得住、能不能自己恢复。
 
 单个变更走通只说明顺路没问题。这个脚本检验的是另外两件事：
 
@@ -261,6 +261,8 @@ class Scenario:
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+            # 每个 develop 会话只做一个任务：按工作单元分的变更里，任务多的单元分几次会话做（审查报告 G1）
+            ("  max_tasks_per_session: 5", "  max_tasks_per_session: 1"),
             ('    command: ""                  # 退出码 0 表示可用', '    command: "sh scripts/release/health.sh"   # 退出码 0 表示可用'),
             # 发布脚本是项目级的，由人维护：releaser 只填发布方案，谁都不能改脚本
             ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
@@ -960,6 +962,35 @@ class Scenario:
         return {"reviews": reviews, "mutation_runs": len(runs("mutation")), "mutation_seconds": round(sum(r["seconds"] for r in runs("mutation")), 1),
                 "quality_runs": len(runs("quality")), "quality_failed": sum(1 for r in runs("quality") if r.get("code") != 0)}
 
+    def units_summary(self) -> dict:
+        """工作单元（审查报告 G1）：按单元分的变更各分了几个单元、每个单元几次会话、合并的顺序；
+        测试的标识（G3）：登记的测试里用例名带唯一编号的、用 cases 登记的、只有编号的（旧写法）各几个。"""
+        from aipm import units
+        from aipm.agents import tasks_per_session as agents_tasks_per_session
+        from aipm.repo import Project
+
+        project = Project(self.root)
+        rows = [json.loads(l) for l in (self.root / STATE / "agents" / "events.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        split, tests = {}, {"tagged": 0, "cases": 0, "bare": 0}
+        for cid in project.change_ids():
+            change = project.change(cid)
+            trace = change.trace or {}
+            if units.declared(trace):
+                sessions = {u.id: sum(1 for r in rows if r.get("type") == "session" and r.get("change") == cid and r.get("unit") == u.id)
+                            for u in units.with_tasks(trace)}
+                merged = [m["unit"] for m in change.status.get("merges") or []]
+                split[cid] = {"units": {u.id: u.role for u in units.with_tasks(trace)}, "sessions": sessions, "merge_order": merged}
+            if trace.get("tests"):
+                folder = self.root / WORKTREES / cid / "change"
+                for t in trace["tests"]:
+                    path = folder / t["path"]
+                    if not path.is_file():
+                        path = self.root / t["path"]
+                    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+                    tag = f"chg{cid.split('-')[1]}_ts{t['id'].split('-')[1]}"
+                    tests["cases" if t.get("cases") else "tagged" if tag in text else "bare"] += 1
+        return {"changes": split, "tests": tests, "per_session": agents_tasks_per_session(project)}
+
     def report(self, stopped: str | None, total: int) -> dict:
         done = sum(1 for c in self.changes if c["outcome"] == "已发布并关闭")
         approvals, interventions = sum(c["approvals"] for c in self.changes), sum(c["interventions"] for c in self.changes)
@@ -968,6 +999,9 @@ class Scenario:
         record = self.record_check()
         quality = self.quality_summary()
         rv = quality["reviews"]
+        split = self.units_summary()
+        unit_lines = [f"{cid} 分成 {len(u['units'])} 个单元（" + "、".join(f"{k}［{v}］{u['sessions'][k]} 次会话" for k, v in u["units"].items())
+                      + f"），合并顺序 {' → '.join(u['merge_order']) or '—'}" for cid, u in split["changes"].items()]
         stats = json.loads(self.aipm("stats", "--json", check=False).stdout or "{}")
         asked = (stats.get("interventions") or {})
         lines = [
@@ -983,6 +1017,10 @@ class Scenario:
             f"变异检查（C3）真的运行 {quality['mutation_runs']} 次，共 {quality['mutation_seconds']} 秒；"
             f"可配置的检查（C7）真的运行 {quality['quality_runs']} 次，没通过 {quality['quality_failed']} 次。"
             "假 agent 的审查者照抄“满足”：验证的是引擎的流程，不是审查者的判断力",
+            f"- 工作单元（审查报告 G1）：" + ("；".join(unit_lines) if unit_lines else "没有按单元分的变更")
+            + f"。每个会话最多 {split['per_session']} 个任务（agents.max_tasks_per_session），任务多的单元分几次会话；假 agent 照剧本做，验证的是引擎的分工和合并",
+            f"- 测试的标识（审查报告 G3）：登记的测试里用例名带唯一编号的 {split['tests']['tagged']} 个、用 cases 登记的 {split['tests']['cases']} 个、"
+            f"只有编号的（旧写法）{split['tests']['bare']} 个",
             f"- 项目目录：{self.root}",
             f"- 流转记录：{record['events']} 条，{record['changes']} 个变更；{record['checked']}；"
             + ("每个变更从记录重放的流转和 status.yaml 一致" if not record["problems"] else "有问题：" + "；".join(record["problems"][:5])), "",
@@ -1031,7 +1069,7 @@ class Scenario:
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
                   **self.extra_result(),
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
-                  "quality": quality,
+                  "quality": quality, "units": split,
                   "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
@@ -1077,7 +1115,8 @@ def fake_agent(data=data) -> int:
     spec = next(c for c in data.CHANGES if c["title"] == status["title"])  # 变更号会被引擎建立的修复变更占掉，按标题对应
     fx, rel, folder = spec["fake"], f"changes/{cid}", cwd / "changes" / cid
     stage = status["stage"]
-    parts = data.trace_parts(fx["criteria"], list(fx["tests"]))
+    units_mode = bool(fx.get("units"))  # 按工作单元分的变更（审查报告 G1）
+    parts = data.units_trace_parts(fx["criteria"]) if units_mode else data.trace_parts(fx["criteria"], list(fx["tests"]))
 
     def write_body(name: str, body: str) -> None:
         text = (folder / name).read_text(encoding="utf-8")
@@ -1114,8 +1153,12 @@ def fake_agent(data=data) -> int:
     elif role == "architect" and stage == "architect":
         review = json.loads(run("aipm", "review", "show", "--json").stdout)["status"]  # 审查结论是引擎状态
         if review == "未开始":
-            write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
-            update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
+            if units_mode:
+                write_body("tech-plan.md", data.units_plan_body(spec["title"], fx["overview"]))
+                update_trace(units=parts["units"], tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
+            else:
+                write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
+                update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
             commit(f"{cid} tech-plan", rel)
             run("aipm", "review", "request")
         elif review == "已完成" and "G1 " not in prompt:
@@ -1123,6 +1166,18 @@ def fake_agent(data=data) -> int:
             run("aipm", "review", "request")
     elif role == "reviewer":
         fake_review(run, cid, stage)
+    elif role in ("dev", "test", "e2e") and units_mode:
+        # 工作单元：只做任务说明里这一次列出的任务（单元的任务多于每个会话的上限时，引擎分几次会话给）
+        unit = os.environ.get("AIPM_UNIT") or role
+        listed = re.search(r"要做的事：完成任务 ([T0-9, -]+)", prompt)
+        for task in re.findall(r"T-\d{2,}", listed.group(1) if listed else ""):
+            run("aipm", "task", "start", task, check=False)
+            files = data.unit_files(cid, task, cwd)
+            for path, content in files.items():
+                (cwd / path).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / path).write_text(content, encoding="utf-8")
+            commit(f"{task} {unit}", *files)
+            run("aipm", "task", "done", task, check=False)
     elif role in ("dev", "test"):
         task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")
         files = data.dev_files(fx, cwd) if role == "dev" else data.test_files(fx, cwd)

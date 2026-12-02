@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, guard, handoff, history, maintain, owners, proc, review, workspace
+from . import develop, gates, guard, handoff, history, maintain, owners, proc, review, units, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -51,10 +51,15 @@ class Job:
     # 决定这件事时的那次闸门运行：观察到的偶发失败（调度器执行时记下来），交给人时据以行动的结果
     findings: list[dict] = field(default_factory=list)
     results: list = field(default_factory=list)
+    # develop：这个会话属于哪个工作单元（审查报告 G1），和这一次会话要做的任务（一个会话装不下单元的全部任务时分几次做）
+    unit: str | None = None
+    batch: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         out = {"key": self.key, "kind": self.kind, "role": self.role, "change_id": self.change_id,
                "cwd": str(self.cwd), "reason": self.reason, "details": self.details, "action": self.action}
+        if self.unit:
+            out["unit"], out["batch"] = self.unit, self.batch
         if self.failures:
             out["failures"] = self.failures
         return out
@@ -142,8 +147,17 @@ REWORK_ADVICE = {
 }
 
 
+def tasks_per_session(project: Project) -> int:
+    """一个 develop 会话最多做几个任务（agents.max_tasks_per_session，默认 5）。单元的任务更多时，引擎分几次会话接着做。"""
+    try:
+        return max(1, int(settings(project).get("max_tasks_per_session") or 5))
+    except (TypeError, ValueError):
+        return 5
+
+
 def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[str]) -> list[str]:
-    """这个角色被退回返工时，要带给它的话：为什么没通过、怎么改，以及它提的争议被驳回的结论。"""
+    """这个工作单元（role 是单元的名字）被退回返工时，要带给它的话：为什么没通过、怎么改，以及它提的争议被驳回的结论。
+    别的单元的返工原因不带（里面可能有实现的内容）。"""
     lines = []
     entry = (change.status.get("rework") or {}).get(role)
     if entry and entry["reasons"]:
@@ -155,8 +169,10 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
             lines.append(f"引擎核对的是变更分支 {branch} 上合并后的测试文件，不是你工作区里的那一份。"
                          f"两边不一样时，用 git diff {branch} -- <测试文件> 看差别")
         lines.append(REWORK_ADVICE[entry["kind"]])
+    found = units.unit(change.trace, role)
     for c in crs.all_crs(change):
-        if c["raised_by"] != role or c["status"] != "rejected" or not set(c["blocking_tasks"]) & set(open_tasks):
+        if c["raised_by"] not in (role, found.role if found else role) or c["status"] != "rejected" \
+                or not set(c["blocking_tasks"]) & set(open_tasks):
             continue
         if c["level"] == "dispute":
             if (c.get("arbitration") or {}).get("verdict") == "code_wrong":
@@ -288,17 +304,27 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         else:
             jobs.append(agent("reviewer", f"裁决变更请求 {c['id']}", f"resolve-{c['id']}", details=[line, f"建议：{c['proposed_change']}"]))
 
-    missing = [r for r in develop.roles_with_tasks(change) if not develop.wt_path(change, r).exists()]
+    missing = [u.id for u in develop.change_units(change) if not develop.wt_path(change, u.id).exists()]
     if missing:
         return [Job(f"{cid}:engine:start", "engine", None, cid, root, "为各角色创建工作区", action="start")] + jobs, waiting
 
-    by_id = {t["id"]: t for t in tasks}
-    for role in develop.roles_with_tasks(change):
-        open_tasks = [t for t, s in status["tasks"].items() if by_id.get(t, {}).get("role") == role and s["status"] in ("pending", "in_progress")]
-        if open_tasks:
-            details = [f"{t}：允许修改 {', '.join(by_id[t]['scope'])}" for t in sorted(open_tasks)]
-            details += _rework_lines(project, change, role, open_tasks)
-            jobs.append(agent(role, f"完成任务 {', '.join(sorted(open_tasks))}", "tasks", cwd=develop.wt_path(change, role), details=details))
+    per = tasks_per_session(project)
+    for u in develop.change_units(change):  # 每个工作单元一个会话；单元的任务多于一个会话的上限时分几次做，每次带上还没做完的
+        mine = {t["id"]: t for t in units.tasks(change.trace, u.id)}
+        open_tasks = [t for t, s in status["tasks"].items() if t in mine and s["status"] in ("pending", "in_progress")]
+        if not open_tasks:
+            continue
+        queue = units.ordered(change.trace, u.id, open_tasks)
+        batch, later = queue[:per], queue[per:]
+        details = [f"{t}：允许修改 {', '.join(mine[t]['scope'])}" for t in batch]
+        if later:
+            details.append(f"这一次只做上面 {len(batch)} 个任务（每个会话最多 {per} 个，agents.max_tasks_per_session）。"
+                           f"单元 {u.id} 还有 {len(later)} 个任务（{'、'.join(later)}）留给下一次会话：做完这一批、逐个 aipm task done 之后就可以结束")
+        details += _rework_lines(project, change, u.id, open_tasks)
+        label = "" if u.id == u.role else f"（工作单元 {u.id}，{units.CLASS_TEXT[u.cls]}）"
+        job = agent(u.role, f"完成任务 {', '.join(batch)}{label}", "tasks", cwd=develop.wt_path(change, u.id), details=details)
+        job.key, job.unit, job.batch = f"{cid}:{u.id}:tasks", u.id, batch
+        jobs.append(job)
     all_done = all(s["status"] == "done" for s in status["tasks"].values())
     if all_done and not requests and review.state(change, "code")[0] == "待审查":
         # 其余 develop 闸门都通过了，引擎请了独立的代码审查：启动 reviewer（在变更的工作区里，看得到 spec、方案、实现、测试）
@@ -417,7 +443,10 @@ def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
 
     resumed：接着这个角色上一次的会话继续。提示词和读过的文件已经在会话里，只发这一次的任务。"""
     local = project.root / "prompts" / f"{job.role}.md"
-    base = local if local.is_file() else resource_root() / "templates" / "prompts" / f"{job.role}.md"
+    # 按工作单元的名字单独写的提示词（prompts/units/<单元>.md）优先，其次按角色（单元的种类），最后是引擎自带的
+    special = project.root / "prompts" / "units" / f"{job.unit}.md" if job.unit and job.unit != job.role else None
+    base = special if special and special.is_file() else local if local.is_file() \
+        else resource_root() / "templates" / "prompts" / f"{job.role}.md"
     if not base.is_file():
         raise AipmError(f"没有角色 {job.role} 的提示词（{local}）。")
     lines = [base.read_text(encoding="utf-8").rstrip(), "", "## 这一次的任务", ""]
@@ -426,6 +455,11 @@ def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
     if job.change_id:
         status = project.change(job.change_id).status
         lines.append(f"变更：{job.change_id}《{status['title']}》，通道 {status['lane']}，阶段 {status['stage']}。")
+        if job.unit:
+            u = units.unit(project.change(job.change_id).trace, job.unit)
+            kind = units.CLASS_TEXT[u.cls] if u else ""
+            lines.append(f"你是工作单元 {job.unit}（角色 {job.role}，{kind}）：只做这个单元的任务、只写它的任务范围，提交信息带任务 ID；"
+                         "别的单元的任务、文件和分支都不归你。")
     lines += [f"要做的事：{job.reason}。", ""]
     if job.details:
         lines += ["相关信息：", *[f"- {d}" for d in job.details], ""]
@@ -458,7 +492,8 @@ def fingerprint(project: Project, job: Job) -> str:
 # 会话的环境变量只给白名单里的：调度器所在的环境里可能有密钥、云厂商和 CI 的凭据、SSH agent 的套接字
 SESSION_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TERM", "TZ", "__CF_USER_TEXT_ENCODING",
                "CLAUDE_CONFIG_DIR")
-NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY", "AIPM_WORK_ROOT", "AIPM_CLAUDE_SETTINGS")
+NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY", "AIPM_WORK_ROOT",
+                    "AIPM_CLAUDE_SETTINGS")
 
 
 def session_env(project: Project) -> dict:
@@ -528,7 +563,8 @@ def launch(project: Project, job: Job) -> dict:
         # 审查的价值在于独立：reviewer 每次新开会话，不接续上一次（配置里列了也不接续）
         resumable = job.role in (conf.get("resume_roles") or []) and job.role != "reviewer"
         last = load_state(project).get(job.key) or {}
-        previous = last.get("session") if resumable else None
+        # 分批做的单元：换了一批任务就新开会话，不接着上一批的会话（一个会话装不下才分批，接续会把上一批的内容带进来）
+        previous = last.get("session") if resumable and last.get("batch", []) == job.batch else None
         billed = last.get("session_cost_usd") if previous else None  # 这个会话到上次为止的累计费用
         session = previous or str(uuid.uuid4())
         session_args = "--no-session-persistence" if not resumable else f"--resume {session}" if previous else f"--session-id {session}"
@@ -538,8 +574,10 @@ def launch(project: Project, job: Job) -> dict:
         env = session_env(project)
         env.update(AIPM_ROLE=job.role, AIPM_STATE_ROOT=str(project.root), AIPM_PROMPT_FILE=str(prompt_file), AIPM_PROMPT=prompt,
                    AIPM_WORK_ROOT=str(job.cwd), AIPM_CLAUDE_SETTINGS=str(claude_settings(project)))
+        if job.unit:  # develop 的会话属于哪个工作单元：守卫、任务状态、待办箱按它判定只能做自己单元的事
+            env["AIPM_UNIT"] = job.unit
         env["AIPM_SESSION_ARGS"] = session_args
-        model, effort = model_for(project, job), str(role_setting(conf, "efforts", job.role, ""))
+        model, effort = model_for(project, job), str(unit_setting(conf, "efforts", job, ""))
         env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
         if job.change_id:
             env["AIPM_CHANGE"] = job.change_id
@@ -562,7 +600,8 @@ def launch(project: Project, job: Job) -> dict:
             text += f"[接续的会话：上面的费用是整个会话的累计，本次 {cost:.4f} 美元]\n"
         log.write_text(text, encoding="utf-8")
         progressed = fingerprint(project, job) != before
-    return {"key": job.key, "role": job.role, "change_id": job.change_id, "exit": code, "timed_out": code is None,
+    return {"key": job.key, "role": job.role, "unit": job.unit, "batch": job.batch, "change_id": job.change_id,
+            "exit": code, "timed_out": code is None,
             "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
             "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
             "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
@@ -577,6 +616,8 @@ def model_for(project: Project, job: Job) -> str:
     一个变更全程用同一种模型，会话之间才能共用缓存。通道被升级后，之后的会话自动用新通道的模型。"""
     conf = settings(project)
     table = conf.get("models") or {}
+    if job.unit and f"unit:{job.unit}" in table:  # 按工作单元的名字单独配置的
+        return str(table[f"unit:{job.unit}"])
     if job.role in table:
         return str(table[job.role])
     lane = project.change(job.change_id).status["lane"] if job.change_id else None
@@ -587,6 +628,14 @@ def role_setting(conf: dict, key: str, role: str | None, fallback):
     """按角色取配置：agents.<key>.<role>，没有就取 agents.<key>.default。"""
     table = conf.get(key) or {}
     return table.get(role, table.get("default", fallback))
+
+
+def unit_setting(conf: dict, key: str, job: Job, fallback):
+    """develop 的会话先看按工作单元的名字配置的（agents.<key>."unit:<单元>"），再按角色（单元的种类）。"""
+    table = conf.get(key) or {}
+    if job.unit and f"unit:{job.unit}" in table:
+        return table[f"unit:{job.unit}"]
+    return role_setting(conf, key, job.role, fallback)
 
 
 def own_cost(reported: float | None, billed: float | None) -> float | None:
@@ -702,7 +751,8 @@ def enqueue(work_root: Path, argv: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"argv": argv, "role": os.environ.get("AIPM_ROLE"), "change": os.environ.get("AIPM_CHANGE"),
-                            "task": os.environ.get("AIPM_TASK"), "at": now()}, ensure_ascii=False) + "\n")
+                            "task": os.environ.get("AIPM_TASK"), "unit": os.environ.get("AIPM_UNIT"), "at": now()},
+                           ensure_ascii=False) + "\n")
     return path
 
 
@@ -718,16 +768,17 @@ def drain(project: Project, run_command) -> list[dict]:
             if refused:  # 待办箱在会话自己的目录里：会话写得到它，所以里面写的身份和命令都不能直接当真
                 done.append({"argv": e.get("argv"), "role": e.get("role"), "change": e.get("change"), "ok": False, "output": refused})
                 continue
-            saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_STATE_ROOT")}
+            saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_STATE_ROOT")}
             try:
                 for key, value in (("AIPM_ROLE", e.get("role")), ("AIPM_CHANGE", e.get("change")), ("AIPM_TASK", e.get("task")),
-                                   ("AIPM_STATE_ROOT", str(project.root))):
+                                   ("AIPM_UNIT", e.get("unit")), ("AIPM_STATE_ROOT", str(project.root))):
                     os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
                 code, output = run_command(e["argv"])
             finally:
                 for key, value in saved.items():
                     os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
-            done.append({"argv": e["argv"], "role": e.get("role"), "change": e.get("change"), "ok": code == 0, "output": output.strip()})
+            done.append({"argv": e["argv"], "role": e.get("role"), "unit": e.get("unit"), "change": e.get("change"), "ok": code == 0,
+                         "output": output.strip()})
     return done
 
 
@@ -742,9 +793,16 @@ def _outbox_refusal(project: Project, path: Path, entry: dict) -> str | None:
         return f"aipm {' '.join(positional[:2])} 不是 agent 能运行的命令，没有执行"
     folder = path.parent.parent  # <工作区>/.aipm/outbox.jsonl
     owner = folder.name
-    if owner in develop.ROLES and role != owner:
-        return f"{owner} 的工作区里的待办箱不能代 {role} 执行命令"
     change = folder.parent.name
+    if owner != "change":  # 工作单元的工作区：只能代这个单元执行（审查报告 G1）。单元写在记录里，记录在会话够得着的地方，所以按目录核对
+        trace = project.change(change).trace if change in project.change_ids() else None
+        found = units.unit(trace, owner)
+        named_unit = entry.get("unit") or role
+        if owner in develop.ROLES and found is None and role != owner:
+            return f"{owner} 的工作区里的待办箱不能代 {role} 执行命令"
+        if found is not None and (role != found.role or named_unit != owner):
+            return f"工作单元 {owner}（{found.role}）的工作区里的待办箱不能代 {named_unit}（{role}）执行命令"
+        entry["unit"] = owner if found is not None else entry.get("unit")
     named = [a.split("=", 1)[1] for a in argv if a.startswith("--change=")]
     named += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--change"]
     if any(c != change for c in [entry.get("change"), *named] if c):
@@ -763,6 +821,8 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
         entry["last"] = {k: result[k] for k in ("exit", "timed_out", "progressed", "log", "started_at")}
         entry.pop("session", None)  # 失败或超时的会话不接续，下次从头开始
         entry.pop("session_cost_usd", None)
+        if job.unit:
+            entry["batch"] = list(job.batch)
         if result.get("session") and result["ok"]:
             entry["session"] = result["session"]
             if result.get("session_cost_usd") is not None:
@@ -802,6 +862,8 @@ def log_event(project: Project, type: str, job: Job | None = None, **fields) -> 
     entry = {"type": type}
     if job:
         entry.update(key=job.key, change=job.change_id, role=job.role, reason=job.reason)
+        if job.unit:
+            entry.update(unit=job.unit, batch=job.batch)
     entry.update({k: v for k, v in fields.items() if v is not None})
     history.log(project, entry)
 

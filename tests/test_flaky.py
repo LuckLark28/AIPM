@@ -138,7 +138,9 @@ def test_a_flaky_test_written_by_this_change_goes_back_to_its_writer(started, mo
     s = started.status()
     assert s["stage"] == "develop" and list(s["rework"]) == ["test"]  # 不是 dev 的事
     assert s["rework"]["test"]["kind"] == "flaky" and "这是这次变更自己新写或改过的测试" in s["rework"]["test"]["reasons"][0]
-    assert [(f["test"], f["own"], f["verdict"]) for f in s["flaky"]] == [("tests.unit.onboarding.redirect.test::test_ts01_redirect", True, "sent_back")]
+    # 记录用登记的测试的唯一编号（审查报告 G3），用例另记
+    assert [(f["test"], f["case"], f["own"], f["verdict"]) for f in s["flaky"]] == [
+        ("CHG-0001:TS-01", "tests.unit.onboarding.redirect.test::test_ts01_redirect", True, "sent_back")]
     [job] = dispatch(started, "--dry-run")[0]["jobs"]
     assert job["role"] == "test" and any("找出不稳定的原因" in d for d in job["details"])
 

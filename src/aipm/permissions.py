@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from . import units
 from .repo import STATE_DIR, Project
 
 # 角色只在对应的阶段工作
@@ -19,7 +20,7 @@ ROLE_STAGE = {
     "dev": "develop", "test": "develop", "e2e": "develop", "arbiter": "develop", "releaser": "deploy",
 }
 STAGELESS_ROLES = {"triager"}
-TASK_ROLES = ("dev", "test", "e2e")
+TASK_ROLES = units.TASK_ROLES  # develop 的任务只由这三种角色做；按任务、组件分的工作单元见 units.py
 
 
 @dataclass
@@ -66,9 +67,13 @@ def named(config: dict, name: str) -> list[str]:
     return list((config.get("paths") or {}).get(name, []))
 
 
-def task_scopes(trace: dict, role: str, task_id: str | None = None) -> list[str] | None:
-    """该角色（或指定任务）允许修改的文件范围。任务不存在或不属于该角色时返回 None。"""
-    tasks = [t for t in (trace or {}).get("tasks") or [] if t.get("role") == role]
+def task_scopes(trace: dict, role: str, task_id: str | None = None, unit: str | None = None) -> list[str] | None:
+    """这个会话（角色加单元，单元没写时按旧写法就是角色）的任务、或指定任务允许修改的文件范围。
+    单元不存在、和角色对不上，或任务不属于这个单元时返回 None：只能写自己单元的任务的范围（审查报告 G1）。"""
+    found = units.session_unit(trace, role, unit)
+    if found is None:
+        return None
+    tasks = units.tasks(trace, found.id)
     if task_id:
         tasks = [t for t in tasks if t.get("id") == task_id]
         if not tasks:
@@ -90,8 +95,9 @@ def _in_temp(path: Path) -> bool:
 
 
 def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
-           task_id: str | None, target: Path) -> Decision:
-    """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区：变更的工作区、角色的工作区或仲裁材料目录。"""
+           task_id: str | None, target: Path, unit: str | None = None) -> Decision:
+    """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区：变更的工作区、单元的工作区或仲裁材料目录。
+    unit：develop 的会话属于哪个工作单元（AIPM_UNIT），没有时按旧写法就是角色。"""
     if not role:
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
 
@@ -192,13 +198,15 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
             hint = f"{role} 不能写 {rel}。可写范围：{', '.join(allowed) or '无'}。"
         return Decision(False, hint)
 
-    # 6. 开发角色还要落在任务的文件范围内
+    # 6. 开发角色还要落在自己单元的任务的文件范围内
     if role in TASK_ROLES:
-        scopes = task_scopes(change.trace or {}, role, task_id)
+        scopes = task_scopes(change.trace or {}, role, task_id, unit)
+        who = unit or role
         if scopes is None:
-            return Decision(False, f"任务 {task_id} 不存在，或不是 {role} 的任务。")
+            return Decision(False, f"任务 {task_id} 不存在，或不是 {who} 的任务（只能做自己单元的任务）。" if task_id else
+                                   f"{rel} 不在任何任务的文件范围内：追溯链里没有角色是 {role} 的工作单元 {who}，它没有任务，也就没有可写的范围。")
         if not matches(rel, scopes):
-            which = f"任务 {task_id}" if task_id else f"{role} 的全部任务"
+            which = f"任务 {task_id}" if task_id else f"单元 {who} 的全部任务"
             return Decision(False, f"{rel} 不在{which}的文件范围内（{', '.join(scopes) or '无'}）。"
                                    f"范围不够用，请提 target: tech-plan 的变更请求（aipm cr new --target tech-plan ...）。")
     return Decision(True)

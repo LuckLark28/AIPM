@@ -58,6 +58,38 @@
         }
       }
     },
+    "units": {
+      "type": "array",
+      "minItems": 1,
+      "description": "develop 阶段的工作单元（审查报告 G1，02-engine.md 第 23 节）。不写时按旧写法：每个有任务的角色（dev、test、e2e）就是一个单元，名字就是角色名。写了：每个单元一个工作区、一个分支，按这里列出的顺序合并；任务用 unit 指明属于哪个单元",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,39}$",
+            "description": "单元的名字：小写字母开头，只用小写字母、数字和连字符。不能是 change、release；是角色名时 role 只能是它自己"
+          },
+          "role": {
+            "enum": [
+              "dev",
+              "test",
+              "e2e"
+            ],
+            "description": "dev：实现类（写实现，看得到测试）；test、e2e：验证类（只照 spec 和契约写测试，看不到实现）"
+          },
+          "description": {
+            "type": "string",
+            "description": "给人和会话看的说明，引擎不读"
+          }
+        }
+      }
+    },
     "tasks": {
       "type": "array",
       "items": {
@@ -65,7 +97,6 @@
         "additionalProperties": false,
         "required": [
           "id",
-          "role",
           "covers",
           "scope",
           "depends_on"
@@ -79,7 +110,13 @@
               "dev",
               "test",
               "e2e"
-            ]
+            ],
+            "description": "执行的角色。旧写法（没有 units）必须写；列出了 units 时可以不写，写了要和单元的一致"
+          },
+          "unit": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,39}$",
+            "description": "属于哪个工作单元（units 里的 id）"
           },
           "covers": {
             "type": "array",
@@ -102,7 +139,19 @@
               "$ref": "#/$defs/taskId"
             }
           }
-        }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "role"
+            ]
+          },
+          {
+            "required": [
+              "unit"
+            ]
+          }
+        ]
       }
     },
     "tests": {
@@ -142,6 +191,15 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "cases": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "这个测试的用例在逐用例结果里的名字（测试框架自己的名字，例如 test_header_is_echoed，或 classname::name）。写了就按名字认用例（还要在 path 这个文件里），用例名里不用带编号；不写时用例名里要带编号（02-engine.md 第 23.4 节）"
           },
           "replaces": {
             "type": "array",

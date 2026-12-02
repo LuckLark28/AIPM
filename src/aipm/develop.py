@@ -1,4 +1,8 @@
-"""develop 阶段的编排：为三个角色建互相隔离的 worktree，合并它们的产出，并核对提交。"""
+"""develop 阶段的编排：为每个工作单元建互相隔离的 worktree，按确定的顺序合并它们的产出，并核对提交。
+
+工作单元由追溯链决定（units.py）：旧写法就是 dev、test、e2e 三个角色各一个。实现类的单元看得到测试，
+验证类的单元看不到实现（工作区、git 的读取、同步、任务说明都分开）。规则见 docs/design/02-engine.md 第 6、23 节。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import permissions
+from . import permissions, units
 from . import repo
 from .repo import ENGINE_COMMIT, AipmError, Change, git, git_run, git_show
 from .state import LEGACY_CHANGE_GLOBS
@@ -15,18 +19,27 @@ ROLES = permissions.TASK_ROLES
 TASK_ID = re.compile(r"\bT-\d{2,}\b")
 
 
-def wt_branch(change_id: str, role: str) -> str:
-    # 不能用 chg/<id>/<role>：chg/<id> 已经是一个分支，git 不允许它同时是目录
-    return f"wt/{change_id}/{role}"
+def wt_branch(change_id: str, unit: str) -> str:
+    # 不能用 chg/<id>/<单元>：chg/<id> 已经是一个分支，git 不允许它同时是目录
+    return f"wt/{change_id}/{unit}"
 
 
-def wt_path(change: Change, role: str) -> Path:
-    return change.project.worktrees_root / change.id / role
+def wt_path(change: Change, unit: str) -> Path:
+    return change.project.worktrees_root / change.id / unit
+
+
+def change_units(change: Change) -> list[units.Unit]:
+    """有任务的工作单元，按合并的顺序。"""
+    return units.with_tasks(change.trace)
 
 
 def roles_with_tasks(change: Change) -> list[str]:
-    tasks = (change.trace or {}).get("tasks") or []
-    return [r for r in ROLES if any(t.get("role") == r for t in tasks)]
+    """有任务的工作单元的名字（旧写法就是角色名），按合并的顺序。名字是历史原因。"""
+    return [u.id for u in change_units(change)]
+
+
+def unit_of(change: Change, name: str) -> units.Unit | None:
+    return units.unit(change.trace, name)
 
 
 def _git_ok(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -53,7 +66,7 @@ def require_develop(change: Change) -> dict:
 
 
 def start(change: Change) -> list[dict]:
-    """为有任务的每个角色建一个 worktree，起点都是 baseline。已存在的不重复创建。"""
+    """为有任务的每个工作单元建一个 worktree，起点都是 baseline。已存在的不重复创建。"""
     status = change.status
     if status["stage"] == "develop" and not roles_with_tasks(change):
         raise AipmError(f"{change.id} 还没有任务。紧急 hotfix 要先划定范围：aipm hotfix scope --scope <实现文件> --test-path <回归测试>")
@@ -69,19 +82,19 @@ def start(change: Change) -> list[dict]:
     status = require_develop(change)
     root = change.workspace
     out = []
-    for role in roles_with_tasks(change):
-        path, branch = wt_path(change, role), wt_branch(change.id, role)
+    for u in change_units(change):
+        path, branch = wt_path(change, u.id), wt_branch(change.id, u.id)
         created = False
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             r = _git_ok(root, "worktree", "add", "-b", branch, str(path), status["baseline_commit"])
             if r.returncode != 0:
-                raise AipmError(f"创建 {role} 的工作区失败：{r.stderr.strip()}")
+                raise AipmError(f"创建单元 {u.label} 的工作区失败：{r.stderr.strip()}")
             created = True
         out.append({
-            "role": role, "path": str(path), "branch": branch, "created": created,
-            "tasks": [t["id"] for t in change.trace["tasks"] if t["role"] == role],
-            "env": {"AIPM_ROLE": role, "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(change.project.root)},
+            "unit": u.id, "role": u.role, "class": u.cls, "path": str(path), "branch": branch, "created": created,
+            "tasks": [t["id"] for t in units.tasks(change.trace, u.id)],
+            "env": {"AIPM_ROLE": u.role, "AIPM_UNIT": u.id, "AIPM_CHANGE": change.id, "AIPM_STATE_ROOT": str(change.project.root)},
         })
     return out
 
@@ -104,16 +117,20 @@ def _commits(root: Path, base: str, tip: str, exclude: str | None = None) -> lis
     return out
 
 
-def commit_scope_errors(change: Change, tip: str, only_role: str | None = None, exclude: str | None = None) -> list[str]:
-    """每个提交都要带任务 ID，且只改这些任务声明范围内的文件。
+def commit_scope_errors(change: Change, tip: str, only_unit: str | None = None, exclude: str | None = None,
+                        base: str | None = None) -> list[str]:
+    """每个提交都要带任务 ID，且只改这些任务声明范围内的文件；一个提交只能引用同一个工作单元的任务。
 
     上游文档和契约不在这里核对，由 V5 管。引擎状态不在代码分支上；旧版本放状态的位置也不核对，
     迁移时删除它们的那个提交没有任务 ID。
-    exclude 指定一个分支，它已包含的提交不再核对（用于只看某个角色分支自己的提交）。
+    exclude 指定一个分支，它已包含的提交不再核对（用于只看某个单元分支自己的提交）。
+    only_unit：这些提交都是这个单元的，只能引用它的任务（不能替别的单元提交）。base 不写时是 baseline_commit。
     """
     config = change.project.config
-    base = change.status["baseline_commit"]
-    tasks = {t["id"]: t for t in (change.trace or {}).get("tasks") or []}
+    base = base or change.status["baseline_commit"]
+    trace = change.trace or {}
+    tasks = {t["id"]: t for t in trace.get("tasks") or []}
+    unit_of_task = {i: units.task_unit_id(trace, t) for i, t in tasks.items()}
     housekeeping = LEGACY_CHANGE_GLOBS + permissions.named(config, "upstream_docs") + permissions.named(config, "contracts")
     errs = []
     for sha, message, files in _commits(change.workspace, base, tip, exclude):
@@ -129,8 +146,13 @@ def commit_scope_errors(change: Change, tip: str, only_role: str | None = None, 
         if unknown:
             errs.append(f"提交 {short} 引用了不存在的任务：{', '.join(unknown)}")
             continue
-        if only_role and any(tasks[i]["role"] != only_role for i in ids):
-            errs.append(f"提交 {short} 引用了不属于 {only_role} 的任务")
+        if only_unit and any(unit_of_task[i] != only_unit for i in ids):
+            errs.append(f"提交 {short} 引用了不属于 {only_unit} 的任务（单元 {only_unit} 只能提交自己的任务，不能替别的单元提交）："
+                        f"{', '.join(i for i in ids if unit_of_task[i] != only_unit)}")
+            continue
+        owners_ = sorted({str(unit_of_task[i]) for i in ids})
+        if len(owners_) > 1:
+            errs.append(f"提交 {short} 同时引用了几个单元的任务（{', '.join(ids)}，单元 {'、'.join(owners_)}）：每个单元只提交自己的任务")
             continue
         scopes = [g for i in ids for g in tasks[i].get("scope") or []]
         outside = [f for f in files if not permissions.matches(f, scopes)]
@@ -165,42 +187,42 @@ def upstream_change_errors(change: Change, tip: str) -> list[str]:
     return errs
 
 
-def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
-    """把变更分支上的最新内容带进各角色的工作区，让它们看到经变更请求修改后的上游文档。
+def sync(change: Change, only: tuple[str, ...] | None = None) -> list[str]:
+    """把变更分支上的最新内容带进各单元的工作区，让它们看到经变更请求修改后的上游文档。
 
-    dev 合并整个变更分支：它本来就能看测试，测试不过退回 dev 时它要看到测试才能修。
-    test、e2e 只拿上游文档和契约：变更分支上可能已经合并了实现，合并进来的话实现就进了它们的工作区和历史（审查报告 B5）。
-    roles 指定只同步哪些角色。"""
+    实现类的单元合并整个变更分支：它本来就能看测试，测试不过退回它时它要看到测试才能修。
+    验证类的单元只拿上游文档和契约：变更分支上可能已经合并了实现，合并进来的话实现就进了它们的工作区和历史（审查报告 B5）。
+    only 指定只同步哪些单元。"""
     root = change.workspace
     branch = change.status["branch"]
     notes = []
-    for role in roles_with_tasks(change):
-        if roles is not None and role not in roles:
+    for u in change_units(change):
+        if only is not None and u.id not in only:
             continue
-        wt = wt_path(change, role)
+        wt = wt_path(change, u.id)
         if not wt.exists():
             continue
-        if role != "dev":
-            note = sync_upstream(change, role)
+        if u.verifies:
+            note = sync_upstream(change, u.id)
             if note:
                 notes.append(note)
             continue
-        if _git_ok(root, "merge-base", "--is-ancestor", branch, wt_branch(change.id, role)).returncode == 0:
+        if _git_ok(root, "merge-base", "--is-ancestor", branch, wt_branch(change.id, u.id)).returncode == 0:
             continue  # 已经是最新
         if _git_ok(wt, "status", "--porcelain").stdout.strip():
-            notes.append(f"{role} 的工作区有未提交的改动，没有同步。提交后运行 aipm develop sync")
+            notes.append(f"{u.id} 的工作区有未提交的改动，没有同步。提交后运行 aipm develop sync")
             continue
         r = _git_ok(wt, *ENGINE_COMMIT, "merge", "--no-verify", "--no-edit", "-m", f"aipm: 同步 {change.id} 的上游改动", branch)
         if r.returncode != 0:
             _git_ok(wt, "merge", "--abort")
-            notes.append(f"{role} 的工作区同步时冲突，已撤销。需要人处理：{wt}")
+            notes.append(f"{u.id} 的工作区同步时冲突，已撤销。需要人处理：{wt}")
         else:
-            notes.append(f"{role} 的工作区已同步上游改动")
+            notes.append(f"{u.id} 的工作区已同步上游改动")
     return notes
 
 
 def sync_upstream(change: Change, role: str) -> str | None:
-    """只把变更分支上的上游文档和契约拿进这个角色的工作区，做成一个提交；不合并变更分支，别的角色的产出进不来。
+    """只把变更分支上的上游文档和契约拿进这个单元（role 是单元的名字）的工作区，做成一个提交；不合并变更分支，别的单元的产出进不来。
 
     之后这个角色的分支合并进变更分支时，这些文件两边内容一样，不会冲突。合并之前（precheck）引擎会再同步一次，
     中间漏掉的同步（例如当时工作区有未提交的改动）也补上。没有要同步的返回 None。"""
@@ -230,19 +252,19 @@ def sync_upstream(change: Change, role: str) -> str | None:
 
 # ---------- 合并 ----------
 
-def merge_subject(change_id: str, role: str) -> str:
-    return f"aipm: 合并 {change_id} 的 {role} 产出"
+def merge_subject(change_id: str, unit: str) -> str:
+    return f"aipm: 合并 {change_id} 的 {unit} 产出"
 
 
-def merged_tip(change: Change, role: str) -> str | None:
-    """这个角色的分支上一次合并进变更分支时的提交，记在引擎状态里。进入 develop 以来没有合并过时返回 None。"""
-    return (change.status.get("merged") or {}).get(role)
+def merged_tip(change: Change, unit: str) -> str | None:
+    """这个单元的分支上一次合并进变更分支时的提交，记在引擎状态里。进入 develop 以来没有合并过时返回 None。"""
+    return (change.status.get("merged") or {}).get(unit)
 
 
 def rewritten_history_error(change: Change, role: str, branch: str) -> str | None:
-    """已经合并进变更分支的提交不能从角色分支里拿掉，只能用新的提交修改。
+    """已经合并进变更分支的提交不能从单元的分支里拿掉，只能用新的提交修改（role 是单元的名字）。
 
-    拿掉之后两边的历史对不上：再合并要么冲突，要么悄悄保留变更分支上的旧内容，角色在自己工作区里看到的和引擎核对的不再是同一份文件。"""
+    拿掉之后两边的历史对不上：再合并要么冲突，要么悄悄保留变更分支上的旧内容，单元在自己工作区里看到的和引擎核对的不再是同一份文件。"""
     tip = merged_tip(change, role)
     if tip is None or _git_ok(change.workspace, "merge-base", "--is-ancestor", tip, branch).returncode == 0:
         return None
@@ -267,7 +289,7 @@ def workspace_problems(change: Change) -> list[str]:
 
 
 def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
-    """合并前逐个分支核对。返回（要合并的角色和分支，每个角色的问题）。问题按角色分开，便于退回给对应的角色。"""
+    """合并前逐个分支核对。返回（要合并的单元和分支，按合并的顺序；每个单元的问题）。问题按单元分开，便于退回给对应的单元。"""
     status = require_develop(change)
     root = change.workspace
     blocked = workspace_problems(change)
@@ -276,56 +298,85 @@ def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]
     pending = sorted(t for t, s in status["tasks"].items() if s["status"] != "done")
     if pending:
         raise AipmError(f"还有未完成的任务：{', '.join(pending)}。")
+    orphans = [t["id"] for t in (change.trace or {}).get("tasks") or [] if units.of_task(change.trace, t["id"]) is None]
+    if orphans:  # A1 本该拦住：不属于任何单元的任务没人做、也没人能核对，不能合并
+        raise AipmError(f"这些任务不属于追溯链里的任何工作单元：{', '.join(orphans)}。追溯链有问题，要回 architect 调整")
 
     branches = []
     problems: dict[str, list[str]] = {}
-    for role in roles_with_tasks(change):
-        if role != "dev" and wt_path(change, role).exists():
-            sync_upstream(change, role)  # 补上漏掉的同步：合并时上游文件两边一样，不冲突，V5 也对得上
-        branch = wt_branch(change.id, role)
-        found = problems.setdefault(role, [])
+    for u in change_units(change):
+        uid = u.id
+        if u.verifies and wt_path(change, uid).exists():
+            sync_upstream(change, uid)  # 补上漏掉的同步：合并时上游文件两边一样，不冲突，V5 也对得上
+        branch = wt_branch(change.id, uid)
+        found = problems.setdefault(uid, [])
         if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
-            found.append(f"{role} 的分支 {branch} 不存在。先运行 aipm develop start")
+            found.append(f"{uid} 的分支 {branch} 不存在。先运行 aipm develop start")
             continue
-        wt = wt_path(change, role)
+        wt = wt_path(change, uid)
         dirty = _git_ok(wt, "status", "--porcelain").stdout.splitlines() if wt.exists() else []
         if dirty:  # 列出是哪些文件：常见的是没被 .gitignore 忽略的缓存目录
             listed = "、".join(line[3:] for line in dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
-            found.append(f"{role} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
-        rewritten = rewritten_history_error(change, role, branch)
+            found.append(f"{uid} 的工作区有未提交的改动（{listed}）：{wt}。该提交的提交，是缓存或临时文件就加进 .gitignore")
+        rewritten = rewritten_history_error(change, uid, branch)
         if rewritten:
             found.append(rewritten)
-        found += [f"[{role}] {e}" for e in commit_scope_errors(change, branch, only_role=role, exclude=status["branch"])]
-        found += [f"[{role}] {e}" for e in upstream_change_errors(change, branch)]
-        branches.append((role, branch))
-    return branches, {role: found for role, found in problems.items() if found}
+        found += [f"[{uid}] {e}" for e in commit_scope_errors(change, branch, only_unit=uid, exclude=status["branch"])]
+        found += [f"[{uid}] {e}" for e in upstream_change_errors(change, branch)]
+        branches.append((uid, branch))
+    return branches, {uid: found for uid, found in problems.items() if found}
 
 
 def merge(change: Change) -> list[str]:
-    """把各角色的分支合并进变更的工作区。合并前逐个分支核对提交。每个角色合并进来的提交记进引擎状态。"""
+    """把各单元的分支按追溯链里的顺序（旧写法：dev、test、e2e）合并进变更的工作区。合并前逐个分支核对提交，
+    任何一个核对不过就一个都不合并；中途冲突时撤销这一次合并，交给人（不留半合并的状态）。
+    每个单元合并进来的提交记进引擎状态（merged），每次合并记一条 merges：V4 据此核对每个单元只提交了自己的任务。"""
     branches, problems = precheck(change)
     root = change.workspace
     if problems:
         raise AipmError("合并前检查未通过，未做任何合并：\n  " + "\n  ".join(p for found in problems.values() for p in found))
 
     notes = []
-    for role, branch in branches:
+    for uid, branch in branches:
         if _git_ok(root, "merge-base", "--is-ancestor", branch, "HEAD").returncode == 0:
-            notes.append(f"{role}：已合并过，跳过")
+            notes.append(f"{uid}：已合并过，跳过")
             continue
         tip = git(root, "rev-parse", branch)
         # 引擎自己的合并：用引擎的身份、不跑项目的提交钩子（commit-msg、pre-merge-commit 管的是人和角色写的提交，
         # 合并进来的提交在角色提交时已经过了钩子），不签名（要口令的签名会让无人值守的合并挂住）
-        r = _git_ok(root, *ENGINE_COMMIT, "merge", "--no-verify", "--no-ff", "-m", merge_subject(change.id, role), branch)
+        r = _git_ok(root, *ENGINE_COMMIT, "merge", "--no-verify", "--no-ff", "-m", merge_subject(change.id, uid), branch)
         if r.returncode != 0:
             conflicts = _git_ok(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git_ok(root, "merge", "--abort")
-            raise AipmError(f"合并 {role} 时冲突，已撤销这次合并：{', '.join(conflicts) or r.stderr.strip()}\n"
-                            "  三个角色的文件范围本不该重叠。这说明任务划分有问题，需要回 architect 调整。")
+            raise AipmError(f"合并 {uid} 时冲突，已撤销这次合并：{', '.join(conflicts) or r.stderr.strip()}\n"
+                            "  各单元的文件范围本不该重叠（A3 本该拦住）。这说明任务划分有问题，需要回 architect 调整。")
+        commit = git(root, "rev-parse", "HEAD")
         with change.locked_status() as status:
-            status.setdefault("merged", {})[role] = tip
-        notes.append(f"{role}：已合并 {branch}")
+            status.setdefault("merged", {})[uid] = tip
+            status.setdefault("merges", []).append({"unit": uid, "commit": commit})
+        notes.append(f"{uid}：已合并 {branch}")
     return notes
+
+
+def unit_commit_errors(change: Change, tip: str) -> list[str]:
+    """V4 的一部分：引擎每次合并一个单元时记下了合并提交（merges）。合并提交的两个父提交之间的就是那个单元这次带进来的提交，
+    它们只能引用这个单元的任务。合并前已经逐个分支核对过（precheck）；这里在合并之后的变更分支上再核对一遍。"""
+    errs = []
+    for m in change.status.get("merges") or []:
+        commit, uid = m.get("commit"), m.get("unit")
+        if not commit or git(change.workspace, "merge-base", "--is-ancestor", commit, tip) is None:
+            continue  # 不在这个提交的历史上（例如退回 architect 之后重新进入 develop 前的旧记录）
+        parents = (git(change.workspace, "rev-list", "--parents", "-n", "1", commit) or "").split()[1:]
+        if len(parents) != 2:
+            errs.append(f"引擎记下的合并提交 {commit[:10]}（单元 {uid}）不是一个合并提交，核对不了这个单元的提交")
+            continue
+        errs += commit_scope_errors(change, parents[1], only_unit=uid, base=parents[0])
+    return errs
+
+
+def scope_and_unit_errors(change: Change, tip: str) -> list[str]:
+    """V4：每个提交都在所属任务的范围内、只引用一个单元的任务，并且每个单元合并进来的提交只引用它自己的任务。"""
+    return list(dict.fromkeys(commit_scope_errors(change, tip) + unit_commit_errors(change, tip)))
 
 
 def run_tests(change: Change, reuse: bool = True) -> tuple[bool, str, str | None]:

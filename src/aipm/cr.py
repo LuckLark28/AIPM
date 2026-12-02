@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import handoff, history, permissions
+from . import handoff, history, permissions, units
 from . import repo
 from .repo import AipmError, Change, dump_yaml, git, git_run, git_show, load_yaml, now, schema_errors, sha256, yaml_text
 
@@ -261,7 +261,8 @@ def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], rea
         test = status["tests"].setdefault(test_id, {"status": "disputed", "fix_attempts": 0, "disputes": 1})
         cr["arbitration"] = {"verdict": verdict, "cited_clauses": cited, "reasoning": reasoning}
         # 提出方如果是因为测试不过被引擎退回返工的，结论会影响它的返工
-        role_of = {t["id"]: t["role"] for t in (change.trace or {}).get("tasks") or []}
+        trace = change.trace or {}
+        role_of = {t["id"]: units.task_unit_id(trace, t) for t in trace.get("tasks") or []}  # 任务 → 工作单元（返工按单元记）
         rework = status.get("rework") or {}
         sent_back = {role_of.get(t) for t in cr["blocking_tasks"] if rework.get(role_of.get(t), {}).get("kind") == "tests"}
 
@@ -332,7 +333,7 @@ def brief(change: Change, cr_id: str) -> Path:
     dump_yaml(cr, out / f"{cr_id}.yaml")
 
     test = next(t for t in change.trace["tests"] if t["id"] == cr["disputed_test"])
-    owner_role = next(t["role"] for t in change.trace["tasks"] if t["id"] == test["task"])
+    owner_role = units.task_unit_id(change.trace, next(t for t in change.trace["tasks"] if t["id"] == test["task"]))  # 写它的工作单元
     target = out / "disputed-test" / Path(test["path"]).name
     target.parent.mkdir()
     # 测试还没合并时在该角色的分支上

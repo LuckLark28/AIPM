@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import develop, lanes, md, permissions
+from . import develop, lanes, md, permissions, units
 from .repo import parse_yaml, AipmError, Change, GitFailure, git, load_yaml, now, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
@@ -91,7 +91,7 @@ def g0_structure(c: Context) -> Result:
         errs += [f"trace.yaml {e}" for e in schema_errors(c.trace, "trace")]
         if c.trace.get("change_id") != c.change.id:
             errs.append(f"trace.yaml 的 change_id 应为 {c.change.id}")
-        for key in ("success_criteria", "acceptance_criteria", "tasks", "tests", "monitors"):
+        for key in ("success_criteria", "acceptance_criteria", "units", "tasks", "tests", "monitors"):
             ids = _ids(c.trace.get(key))
             dup = sorted({i for i in ids if ids.count(i) > 1})
             if dup:
@@ -364,11 +364,14 @@ def a1_trace_complete(c: Context) -> Result:
 
     # 规则 1：SC → AC
     errs += d1_sc_covered(c).messages
-    # 规则 2：AC → dev 任务、测试
-    dev_cover = {a for x in tasks if x.get("role") == "dev" for a in x.get("covers") or []}
+    # 工作单元（审查报告 G1）：每个任务属于一个写对了的单元，单元的类由角色决定，跨单元不依赖
+    errs += units.problems(t)
+    # 规则 2：AC → 实现类单元（dev）的任务、测试
+    impl = {u.id for u in units.all_units(t) if u.cls == "impl"}
+    dev_cover = {a for x in tasks if units.task_unit_id(t, x) in impl for a in x.get("covers") or []}
     test_cover = {a for x in tests for a in x.get("verifies") or []}
     if acs - dev_cover:
-        errs.append(f"没有 dev 任务覆盖的验收标准：{', '.join(sorted(acs - dev_cover))}")
+        errs.append(f"没有 dev 任务覆盖的验收标准：{', '.join(sorted(acs - dev_cover))}（实现类单元的任务都没有覆盖它们）")
     if acs - test_cover:
         errs.append(f"没有测试验证的验收标准：{', '.join(sorted(acs - test_cover))}")
     # 新的行为至少要有一个“改动之前会失败”的测试来验证，否则 V7 没有东西可以核对
@@ -488,17 +491,27 @@ def _may_overlap(a: str, b: str) -> bool:
 
 
 def a3_scopes_disjoint(c: Context) -> Result:
-    tasks = c.trace.get("tasks") or []
+    """可并行的任务文件范围不重叠。列出了工作单元（units）时，不同单元的任何两个任务都不能重叠（审查报告 G1）：
+    不同单元在各自的工作区里同时工作、只在合并时相遇，依赖关系不能让它们错开（跨单元的依赖 A1 就不认），
+    重叠就一定在合并时冲突或互相覆盖，所以在方案阶段就拦住，不留到合并。
+    旧写法（dev、test、e2e 各一个单元）照旧：有先后依赖的任务不算并行，各角色的可写范围本来就分开。"""
+    tasks = [x for x in c.trace.get("tasks") or [] if isinstance(x, dict)]
     closure, _ = _closure(tasks)
+    split = units.declared(c.trace)
     errs = []
     for i, x in enumerate(tasks):
         for y in tasks[i + 1:]:
-            if y["id"] in closure.get(x["id"], ()) or x["id"] in closure.get(y["id"], ()):
+            ux, uy = units.task_unit_id(c.trace, x), units.task_unit_id(c.trace, y)
+            across = split and ux != uy
+            if not across and (y["id"] in closure.get(x["id"], ()) or x["id"] in closure.get(y["id"], ())):
                 continue  # 有先后依赖的任务不会并行
             hit = [(p, q) for p in x.get("scope") or [] for q in y.get("scope") or [] if _may_overlap(p, q)]
-            if hit:
+            if hit and across:
+                errs.append(f"{x['id']} 和 {y['id']} 属于不同的单元（{ux}、{uy}），文件范围可能重叠：{hit[0][0]} 与 {hit[0][1]}。"
+                            "不同单元在各自的工作区里同时工作，重叠的文件合并时会冲突：把范围分开，或把这些任务放进同一个单元")
+            elif hit:
                 errs.append(f"{x['id']} 和 {y['id']} 可并行但文件范围可能重叠：{hit[0][0]} 与 {hit[0][1]}")
-    return _result("A3", "并行任务的文件范围不重叠", errs)
+    return _result("A3", "可并行的任务、不同单元的任务，文件范围不重叠", errs)
 
 
 def a4_review_clean(c: Context) -> Result:
@@ -572,7 +585,7 @@ def _git_gate(c: Context, id: str, title: str, fn) -> Result:
 
 
 def v4_commits_in_scope(c: Context) -> Result:
-    return _git_gate(c, "V4", "每个提交都在所属任务的文件范围内", develop.commit_scope_errors)
+    return _git_gate(c, "V4", "每个提交都在所属任务的文件范围内，每个单元只提交了自己的任务", develop.scope_and_unit_errors)
 
 
 def v5_upstream_untouched(c: Context) -> Result:

@@ -51,7 +51,9 @@ forge:
 commands:
   test: ""                       # 例如 "npm test" 或 "pytest -q"
   test_timeout_seconds: 1800
-  # 只运行指定的测试文件，并把逐个用例的结果写成 JUnit XML（闸门 V7）。
+  # 只运行指定的测试文件，并把逐个用例的结果写成 JUnit XML（闸门 V7）。测试框架不产出 JUnit XML 时，命令自己把结果转换成
+  # 约定的 JSON 写到 {report}：{"format": "aipm-cases/1", "cases": [{"file": "<测试文件>", "classname": "<可选>", "name": "<用例名>",
+  # "status": "passed|failed|skipped|error"}]}。引擎判定用的是逐个用例的结果，不是退出码。用例怎么对上登记的测试见第 23.4 节
   # {tests} 会被替换成这个变更在 trace.yaml 里登记的测试文件，{report} 会被替换成结果文件的路径（也在环境变量 AIPM_TEST_REPORT 里）。
   # 例如 "pytest -q --junitxml={report} {tests}"。它会运行两次：一次在当前代码上，一次在“实现退回到改动之前”的临时副本里
   test_report: ""
@@ -284,6 +286,9 @@ agents:
   max_minutes: 30                # 单次会话的时限，超过即终止
   max_parallel: 3                # 同时运行的会话数
   max_no_progress: 2             # 同一件事连续几次没有进展后暂停，交给人
+  # develop 阶段一个会话最多做几个任务。方案把开发分成工作单元（trace.yaml 的 units，第 23 节），每个单元一个会话；
+  # 单元的任务比这多时，引擎分几次会话接着做，每次带上还没做完的（按单元里的依赖排好）。换了一批任务就新开会话，不接续
+  max_tasks_per_session: 5
   # 各角色在 Bash 里还能运行的程序（按词匹配命令的开头，可以用通配符）。没列出的一律不能运行；aipm 和 git 由引擎判定，不用列。
   # 注意：放开测试命令就等于让 agent 运行它自己写的代码（测试、被测的实现），那些代码做什么 hook 管不到。
   # 需要更强的隔离，打开 Claude Code 自己的沙箱（下面的 claude_settings），或把会话放进容器
@@ -292,6 +297,7 @@ agents:
     test: []                     # test、e2e 运行测试只能看到自己的工作区：那里没有实现，测试会失败，这是预期的
     e2e: []
     releaser: []                 # 例如 ["bash -n scripts/release/*"]
+    # 按工作单元的名字单独加的（在它的角色的清单之外再加），键写成 unit:<单元>，例如 "unit:web": ["npm test"]
   # 除了引擎自己的 AIPM_* 和运行所必需的几个（HOME、PATH、USER、SHELL、TMPDIR、LANG、LC_*、TERM、TZ、CLAUDE_CONFIG_DIR），
   # 会话还能拿到的环境变量。名字，或以 * 结尾的前缀。SSH_AUTH_SOCK、云厂商和 CI 的凭据默认都不传。
   # 用 API 密钥登录 Claude Code 时要列出 ANTHROPIC_API_KEY；公司网络要代理时列出 HTTPS_PROXY 等
@@ -309,6 +315,8 @@ agents:
   # 用哪个模型。一个变更全程用同一种模型，会话之间才能共用缓存，所以按变更的通道来选，而不是按角色。
   # 取值的顺序：models 里单独列出的角色 > lane_models 里变更所在的通道 > models.default。
   # planner 和 triager 工作时通道还没定（通道就是它们提出来的），固定用最强的。
+  # develop 的工作单元先看按名字单独列的（键写成 unit:<单元>，例如 "unit:web": opus），再按它的角色（dev、test、e2e）。
+  # efforts 同样。提示词按名字单独写的放在 prompts/units/<单元>.md，没有就用 prompts/<角色>.md
   models:
     default: fable
     planner: fable

@@ -492,16 +492,23 @@
     },
     "rework": {
       "type": "object",
-      "description": "被引擎退回返工的角色和次数（审查报告 C4）。develop 阶段：合并前核对不过、合并后测试不过、登记的测试核对不上；plan、design、architect、deploy 阶段：调度器带着这个角色该修的闸门失败再次启动它。离开阶段时清除。人解除暂停时次数清零",
+      "description": "被引擎退回返工的角色（develop 阶段是工作单元，旧写法就是 dev、test、e2e）和次数（审查报告 C4）。develop 阶段：合并前核对不过、合并后测试不过、登记的测试核对不上；plan、design、architect、deploy 阶段：调度器带着这个角色该修的闸门失败再次启动它。离开阶段时清除。人解除暂停时次数清零",
       "propertyNames": {
-        "enum": [
-          "planner",
-          "designer",
-          "architect",
-          "releaser",
-          "dev",
-          "test",
-          "e2e"
+        "anyOf": [
+          {
+            "enum": [
+              "planner",
+              "designer",
+              "architect",
+              "releaser",
+              "dev",
+              "test",
+              "e2e"
+            ]
+          },
+          {
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          }
         ]
       },
       "additionalProperties": {
@@ -547,17 +554,35 @@
     },
     "merged": {
       "type": "object",
-      "description": "develop 阶段每个角色的分支上一次合并进变更分支时的提交。合并前据此核对角色没有改写已经合并的历史。进入 develop 时清除",
+      "description": "develop 阶段每个工作单元的分支上一次合并进变更分支时的提交（旧写法的单元就是 dev、test、e2e）。合并前据此核对单元没有改写已经合并的历史。进入 develop 时清除",
       "propertyNames": {
-        "enum": [
-          "dev",
-          "test",
-          "e2e"
-        ]
+        "pattern": "^[a-z][a-z0-9-]{0,39}$"
       },
       "additionalProperties": {
         "type": "string",
         "pattern": "^[0-9a-f]{40}$"
+      }
+    },
+    "merges": {
+      "type": "array",
+      "description": "develop 阶段引擎每次把一个工作单元合并进变更分支的合并提交（审查报告 G1）。V4 据此核对每个单元带进来的提交只引用它自己的任务。进入 develop 时清除",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "commit"
+        ],
+        "properties": {
+          "unit": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          }
+        }
       }
     },
     "incident": {
@@ -796,7 +821,7 @@
           "test": {
             "type": "string",
             "minLength": 1,
-            "description": "用例（JUnit 的 classname::name），或登记的测试 ID；没有逐用例结果时是 *"
+            "description": "登记的测试的唯一编号（变更:测试，例如 CHG-0003:TS-01，02-engine.md 23.4），认不出是哪个登记的测试时是用例（classname::name）；没有逐用例结果时是 *"
           },
           "file": {
             "type": [
@@ -842,6 +867,13 @@
           "where": {
             "type": "string",
             "description": "在哪份代码上运行的：变更的工作区、改动之前的代码、出问题的提交"
+          },
+          "case": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "用例（classname::name）。test 是登记的测试的编号时，这里是它的哪个用例"
           }
         }
       }

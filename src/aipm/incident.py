@@ -214,13 +214,16 @@ def reproduction(change: Change, suite_passed: bool | None = None, findings: lis
     if brokens is None:
         return "fail", [f"{tests[0]['id']}：在出问题的提交 {bad[:10]} 上运行复现测试出错：{error}"]
     errors = []
+    registered = evidence.registry(change)  # 用例按唯一编号认（审查报告 G3）：同一个文件里以前交付的同号测试不会被当成复现测试
     for t in tests:
-        pattern = evidence.case_pattern(t["id"])
-        after = sorted(k for k in fixed if pattern.search(k))
-        before = sorted({k for broken in brokens for k in broken if pattern.search(k)})
+        reg = evidence.find(change, t["id"])
+        after, rivals = evidence.Matcher(registered, fixed, fixed.files, paths).cases(reg, fixed) if reg else ([], [])
+        seen = sorted({k for broken in brokens for k in broken})
+        files = {k: f for broken in brokens for k, f in getattr(broken, "files", {}).items()}
+        before = evidence.Matcher(registered, seen, files, paths).cases(reg, seen)[0] if reg else []
         names = lambda keys: "、".join(k.split("::", 1)[1] for k in keys[:5])
         if not after:
-            errors.append(f"{t['id']}：测试结果里没有名字带 {t['id']} 的用例（登记的文件是 {t['path']}）")
+            errors.append(evidence.missing_line(change, reg, rivals) if reg else f"{t['id']}：登记得不完整，认不出它的用例")
         elif any(fixed[k] != "passed" for k in after):
             errors.append(f"{t['id']}：修复之后有用例被跳过了：{names([k for k in after if fixed[k] != 'passed'])}")
         # 一次运行里有用例失败，这次就算失败；结果里没有它的用例（跑不起来）不算失败
@@ -233,8 +236,8 @@ def reproduction(change: Change, suite_passed: bool | None = None, findings: lis
             errors.append(evidence.unstable_line(t["id"], f"出问题的提交 {bad[:10]} ", failed, passed,
                                                  "。不算复现，也不算没复现：复现测试要在出问题的提交上每次都失败"))
             if findings is not None:
-                findings.append({"gate": "V9", "test": t["id"], "file": t["path"], "commit": bad, "failed": failed, "passed": passed,
-                                 "own": True, "verdict": "sent_back", "where": "出问题的提交"})
+                findings.append({"gate": "V9", "test": evidence.qualified(change.id, t["id"]), "file": t["path"], "commit": bad,
+                                 "failed": failed, "passed": passed, "own": True, "verdict": "sent_back", "where": "出问题的提交"})
         elif not failed:
             errors.append(f"{t['id']}：在出问题的提交 {bad[:10]} 上也通过了（{names(before)}"
                           + (f"，运行了 {passed} 次" if passed > 1 else "") + "），没有复现故障。"

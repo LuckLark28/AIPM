@@ -134,6 +134,7 @@ class Who:
     work_root: Path
     cwd: Path
     extra_roots: list[Path] = field(default_factory=list)
+    unit: str | None = None  # develop 的会话属于哪个工作单元（AIPM_UNIT）；没有时按旧写法就是角色
 
     def __post_init__(self) -> None:
         real = lambda p: Path(os.path.realpath(p))
@@ -329,7 +330,7 @@ def decide_bash(who: Who, command: str) -> str | None:
 
 
 def _allowed_text(who: Who) -> str:
-    extra = configured(who.project, who.role)
+    extra = configured(who.project, who.role, who.unit)
     return ("能运行的命令：aipm 里给 agent 用的子命令（aipm status、aipm check、aipm submit、aipm task、aipm cr、aipm review、"
             "aipm test result 等）；git 在自己工作区里的日常操作（status、diff、log、show、add、commit、restore、"
             "checkout <提交> -- <文件>、reset、rebase --onto、revert）；cd、pwd、echo" +
@@ -337,11 +338,13 @@ def _allowed_text(who: Who) -> str:
             "。读文件用 Read、Glob、Grep 工具，写文件用 Edit、Write 工具。需要别的程序，请在任务说明里写明原因，由人在 aipm.yaml 的 agents.bash 里配置")
 
 
-def configured(project: Project, role: str) -> list[str]:
+def configured(project: Project, role: str, unit: str | None = None) -> list[str]:
+    """项目在 agents.bash 里给这个角色列出的（按角色，也就是单元的种类），加上给这个工作单元单独列出的（键 unit:<单元>），加上 all。"""
     if role in NO_CONFIGURED_COMMANDS:
         return []
     table = (project.config.get("agents") or {}).get("bash") or {}
-    return [str(x) for x in (table.get(role) or [])] + [str(x) for x in (table.get("all") or [])]
+    mine = table.get(f"unit:{unit}") if unit and unit != role else None
+    return [str(x) for x in (table.get(role) or [])] + [str(x) for x in (mine or [])] + [str(x) for x in (table.get("all") or [])]
 
 
 def _expand(word: str, globby: bool, cwd: Path) -> list[str]:
@@ -385,7 +388,7 @@ def _segment(who: Who, words: list[tuple[str, bool]], cwds: list[Path]) -> list[
     if prog == "git":
         _git(who, args, cwds)
         return cwds
-    for entry in configured(who.project, who.role):
+    for entry in configured(who.project, who.role, who.unit):
         pattern = entry.split()
         argv = [prog, *args]
         if len(argv) >= len(pattern) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, pattern)):
@@ -453,8 +456,14 @@ class _Git:
         if self._tips is None:
             self._tips = [x for x in [self.commit("HEAD")] if x]
             if self.who.change_id and self.who.role in permissions.TASK_ROLES:
-                status = self.who.project.change(self.who.change_id).status
-                merged = (status.get("merged") or {}).get(self.who.role)
+                change = self.who.project.change(self.who.change_id)
+                status = change.status
+                key = self.who.unit or self.who.role
+                if self.who.unit:  # 单元和会话的角色对不上（例如验证类的会话报了一个实现类单元的名字）：只认工作区自己的 HEAD
+                    from . import units  # 避免循环导入
+                    if units.session_unit(change.trace, self.who.role, self.who.unit) is None:
+                        key = None
+                merged = (status.get("merged") or {}).get(key) if key else None
                 if merged:
                     self._tips.append(merged)
         return self._tips
@@ -472,7 +481,7 @@ class _Git:
 def _scope(who: Who) -> list[str]:
     if not who.change_id or who.role not in permissions.TASK_ROLES:
         return []
-    return permissions.task_scopes(who.project.change(who.change_id).trace or {}, who.role) or []
+    return permissions.task_scopes(who.project.change(who.change_id).trace or {}, who.role, unit=who.unit) or []
 
 
 def _in_scope(who: Who, raw: str, base: Path) -> bool:
@@ -615,7 +624,7 @@ def _git_in(who: Who, sub: str, rest: list[str], g: _Git) -> None:
             raise Refused(f"git {sub} 要写明具体的文件。")
         for raw in paths:
             d = permissions.decide(who.project, who.work_root, who.role, who.change_id, who.task,
-                                   Path(raw) if os.path.isabs(raw) else g.cwd / raw)
+                                   Path(raw) if os.path.isabs(raw) else g.cwd / raw, who.unit)
             if not d.allowed:
                 raise Refused(f"git {sub} 会改写 {raw}：{d.reason}")
 

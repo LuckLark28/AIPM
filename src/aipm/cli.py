@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, workspace
 from . import state as store
 from . import cr as crs
-from . import develop, gates, guard, lanes, md, permissions, quality, review, signing
+from . import develop, gates, guard, lanes, md, permissions, quality, review, signing, units
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -88,6 +88,7 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
         status["baseline_commit"] = git(change.workspace, "rev-parse", "HEAD") if change.project.uses_git else None
         status.pop("rework", None)
         status.pop("merged", None)
+        status.pop("merges", None)
         trace = change.trace or {}
         # 因变更请求退回后重新进入时，保留没有被作废的任务和测试的状态
         old_tasks, old_tests = status["tasks"], status["tests"]
@@ -347,10 +348,14 @@ def cmd_status(args) -> int:
             line += (f"\n          事故 {inc['signal']} 的修复：出问题的是 {inc['responsible']['change']} 发布的 {inc['responsible']['commit'][:10]}，"
                      f"从{'主干' if inc['trunk_had_bad_commit'] else '出问题的提交'}切出")
         viewer = os.environ.get("AIPM_ROLE")
+        mine = None
+        if viewer in ("test", "e2e"):  # 单元和角色对不上时谁的返工原因都不显示（不按它报的名字来）
+            found = units.session_unit(c.trace, viewer, os.environ.get("AIPM_UNIT") or None)
+            mine = found.id if found else "\0"
         for role, entry in (s.get("rework") or {}).items():
             if not entry["attempts"]:  # 第一次启动（起草），还没有被退回过
                 continue
-            if viewer in ("test", "e2e") and role != viewer:  # 别的角色被退回的原因里可能有实现的内容（测试输出、审查意见）
+            if mine and role != mine:  # 验证类的单元只看自己的：别的单元被退回的原因里可能有实现的内容（测试输出、审查意见）
                 continue
             first = (entry["reasons"] or [""])[0].splitlines()[0] if entry["reasons"] else ""
             line += f"\n          {role} 被退回返工 {entry['attempts']} 次：{first[:120]}"
@@ -669,7 +674,7 @@ def _guard_who(role: str, payload: dict) -> guard.Who:
     extra = [Path(payload["transcript_path"]).parent / payload["session_id"]] \
         if payload.get("transcript_path") and payload.get("session_id") else []
     return guard.Who(Project(find_project_root()), role, os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"),
-                     work, Path(payload.get("cwd") or work), extra)
+                     work, Path(payload.get("cwd") or work), extra, os.environ.get("AIPM_UNIT") or None)
 
 
 def _verdict(role: str, kind: str, target, reason: str | None) -> int:
@@ -695,7 +700,8 @@ def cmd_guard_write(args) -> int:
         if not role or not target:
             return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
         decision = permissions.decide(Project(find_project_root()), _work_root(), role,
-                                      os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target))
+                                      os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target),
+                                      os.environ.get("AIPM_UNIT") or None)
         reason = None if decision.allowed else decision.reason
     except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
         if not role:
@@ -840,7 +846,8 @@ def cmd_develop_start(args) -> int:
     lines = [f"{change.id}：develop 工作区"]
     for i in infos:
         env = " ".join(f"{k}={v}" for k, v in i["env"].items())
-        lines += [f"  {i['role']:<5} {'新建' if i['created'] else '已存在'}  {i['path']}",
+        label = i["unit"] if i["unit"] == i["role"] else f"{i['unit']}（{i['role']}，{units.CLASS_TEXT[i['class']]}）"
+        lines += [f"  {label:<5} {'新建' if i['created'] else '已存在'}  {i['path']}",
                   f"        分支 {i['branch']}，任务 {', '.join(i['tasks'])}",
                   f"        启动 agent 时设置：{env}"]
     lines.append("每个 agent 在各自的工作区里工作，提交信息带任务 ID，完成后运行 aipm task done <任务>。")
@@ -863,9 +870,16 @@ def _set_task(args, new: str) -> int:
     if task is None:
         raise AipmError(f"{change.id} 没有任务 {args.task}。")
     role = os.environ.get("AIPM_ROLE")
-    if role and role != task["role"]:
-        raise AipmError(f"{args.task} 是 {task['role']} 的任务，当前会话的角色是 {role}。")
-    if not role:  # 人可以改任何角色的任务：要签名
+    owner = units.of_task(change.trace, args.task)
+    if role:  # 会话只能改自己单元的任务（审查报告 G1）：角色要对得上，单元也要对得上（没写单元时按旧写法就是角色）
+        mine = units.session_unit(change.trace, role, os.environ.get("AIPM_UNIT") or None)
+        if owner is None:
+            raise AipmError(f"{args.task} 不属于追溯链里的任何工作单元，没有会话能改它的状态。")
+        if mine is None or mine.id != owner.id:
+            raise AipmError(f"{args.task} 是 {owner.id} 的任务（工作单元 {owner.id}，角色 {owner.role}），当前会话的角色是 {role}"
+                            + (f"、单元是 {os.environ.get('AIPM_UNIT')}" if os.environ.get("AIPM_UNIT") else "")
+                            + "。只能改自己单元的任务。")
+    if not role:  # 人可以改任何单元的任务：要签名
         signing.human(change.project, args, "task", {"change": change.id, "task": args.task, "status": new})
     with change.locked_status() as status:
         entry = status["tasks"].setdefault(args.task, {"status": "pending", "blocked_by": None})
@@ -1757,7 +1771,7 @@ def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict
     try:
         if job.action == "start":
             infos = develop.start(change)
-            return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["role"] for i in infos)}
+            return {"key": job.key, "ok": True, "note": "已创建工作区：" + "、".join(i["unit"] for i in infos)}
         if job.action == "catch_up":
             return {"key": job.key, **_catch_up(change)}
         if job.action == "auto_release":
@@ -1841,14 +1855,15 @@ def _merge_and_submit(change: Change) -> dict:
         return {"ok": True, "note": "；".join(notes) + "。" + text}
     results = [gates.Result(c["id"], c["title"], c["status"], c["messages"], owned=c.get("owned")) for c in data["checks"]]
     routed = owners.route(change, "develop", results)
-    if routed.human or routed.engine or routed.approval:  # 没有哪个角色能修，重试也不会变：带着原话直接交给人，不空转到“没有进展”
-        nobody = {**routed.human, **routed.engine, **routed.approval}
+    stray = {g: ms for o, gs in routed.roles().items() for g, ms in gs.items()}  # develop 里落不到工作单元上的角色（例如 architect）
+    if routed.human or routed.engine or routed.approval or stray:  # 没有哪个单元能修，重试也不会变：带着原话直接交给人，不空转到“没有进展”
+        nobody = {**routed.human, **routed.engine, **routed.approval, **stray}
         if found and "V9" in nobody:  # 复现测试没法核对（没有登记、没配置逐个核对的命令、找不到出问题的提交）：复现不了，交给人
             incident.hand_over(change.project, found["signal"], "not_reproducible",
                                f"修复变更 {change.id} 的复现测试没法核对：{'；'.join(nobody['V9'])[:600]}", change.id)
         return owners.hand_over(change, "develop 阶段的闸门没有通过，而且不是哪个角色能修的", nobody, routed.titles,
                                 "；".join(notes) + "。" + text)
-    if not routed.roles() and routed.review:
+    if not routed.units() and routed.review:
         # 其余 develop 闸门都通过了，只差独立的代码审查：引擎请 reviewer 审这个提交（下一轮启动 reviewer）。审查只能拦，不能放：
         # 审查通过之后照样重新运行全部闸门
         context = [f"{c['id']} {c['title']}：{MARK[c['status']]}" + (f"（{'；'.join(c['messages'])[:200]}）" if c["messages"] else "")
@@ -1856,15 +1871,16 @@ def _merge_and_submit(change: Change) -> dict:
         asked = review.request(change, None, "engine", "code", context=context)
         return {"ok": False, "handed_off": True, "note": "；".join(notes) + "。其余闸门都通过了：" + "；".join(asked)}
     sent = []
-    for role, failed in sorted(routed.roles().items()):  # 同一个角色只退回一次，原因合在一起
+    for uid, failed in sorted(routed.units().items()):  # 同一个工作单元只退回一次，原因合在一起
         reasons = [m for ms in failed.values() for m in ms]
         flaky = any("时过时不过" in m for m in reasons)
-        if role == "dev" and ("V2" in failed or "V10" in failed):
-            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试（和审查者看到的合并后的内容）才能修
-        kind = ("reproduce" if "V9" in failed else "flaky" if flaky else "tests" if set(failed) == {"V2"} and role == "dev"
+        impl = (develop.unit_of(change, uid) or units.Unit(uid, "test")).cls == "impl"
+        if impl and ("V2" in failed or "V10" in failed):
+            notes += develop.sync(change, only=(uid,))  # 实现类要看到测试（和审查者看到的合并后的内容）才能修
+        kind = ("reproduce" if "V9" in failed else "flaky" if flaky else "tests" if set(failed) == {"V2"} and impl
                 else "review" if set(failed) == {"V10"} else "quality" if all(quality.ID.match(g) for g in failed)
                 else "evidence")
-        sent.append(owners.send_back(change, role, kind, reasons, gate="、".join(failed)))
+        sent.append(owners.send_back(change, uid, kind, reasons, gate="、".join(failed)))
     return {"ok": False, "handed_off": all(ok for ok, _ in sent),
             "note": "；".join(notes) + "。" + text + "\n" + "；".join(note for _, note in sent)}
 
@@ -1964,7 +1980,7 @@ def _dispatch(args, project: Project) -> int:
         if failed:  # 留给下一次启动这个角色时告诉它
             state = agents.load_state(project)
             for d in failed:
-                state.setdefault("_outbox_errors", {}).setdefault(f"{d['change']}:{d['role']}", []).append(
+                state.setdefault("_outbox_errors", {}).setdefault(f"{d['change']}:{d.get('unit') or d['role']}", []).append(
                     f"上次你运行的 aipm {' '.join(d['argv'])} 没有成功：{d['output'][-300:]}")
             agents.save_state(project, state)
         return done
@@ -1982,7 +1998,7 @@ def _dispatch(args, project: Project) -> int:
         jobs, waiting = agents.plan(project, args.change, args.role)
         errors = agents.load_state(project).get("_outbox_errors") or {}
         for j in jobs:
-            j.details += errors.get(f"{j.change_id}:{j.role}", [])
+            j.details += errors.get(f"{j.change_id}:{j.unit or j.role}", [])
         costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
         for cid in sorted(c for c in costly if c):
             total, limit = agents.spent(project, cid), conf["max_cost_usd_per_change"]
@@ -2077,13 +2093,14 @@ def _dispatch(args, project: Project) -> int:
             cost = f"，{result['cost_usd']:.2f} 美元（{result['model']}，{result['turns']} 轮）" if result.get("cost_usd") is not None else ""
             count, hit = agents.record(project, job, result)
             quota = agents.quota_text(result.get("quota"), result.get("quota_used"))
-            lines.append(f"  {job.role}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}{'，' + quota if quota else ''}。日志 {result['log']}")
+            who = job.role if not job.unit or job.unit == job.role else f"{job.role}（{job.unit}）"
+            lines.append(f"  {who}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}{'，' + quota if quota else ''}。日志 {result['log']}")
             if hit:
                 lines.append(f"  {job.role} 连续 {count} 次没有进展：已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
         if sessions:  # 这些角色的问题已经带给它们了
             state = agents.load_state(project)
             for j in sessions:
-                (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.role}", None)
+                (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.unit or j.role}", None)
             agents.save_state(project, state)
         entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
         lines += [f"  {n}" for n in incident.sync(project)]

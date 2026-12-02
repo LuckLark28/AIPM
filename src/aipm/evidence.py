@@ -21,18 +21,222 @@ import re
 import shlex
 import tempfile
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import permissions
 from .repo import Change, git
 
 RANK = {"passed": 0, "skipped": 1, "failed": 2}
+# 用例名里的唯一编号（审查报告 G3）：变更号加测试编号，例如 test_chg0007_ts01_…、“CHG-0007:TS-01 …”。整个项目的历史里只指一个测试
+QUALIFIED = re.compile(r"(?<![A-Za-z0-9])(?i:chg)[-_ ]?0*(\d+)[-_: ]{0,2}(?i:ts)[-_ ]?0*(\d+)(?!\d)")
+# 只有测试编号（旧写法，test_ts01_…）：编号在每个变更里都从 TS-01 开始，只在它所在的文件里没有歧义时才认
+BARE = re.compile(r"(?:(?<![A-Za-z])(?i:ts)|TS)[-_ ]?0*(\d+)(?!\d)")
+CASE_REPORT = "aipm-cases/1"  # 不产出 JUnit XML 的测试框架：项目的命令把逐用例结果转换成这个格式（02-engine.md 23.4）
 
 
 def case_pattern(test_id: str) -> re.Pattern:
-    """用例的名字里怎样算带了这个测试 ID：TS-01 可以写成 test_ts01_…、TS-01、ts_1、TestTS01…。"""
+    """用例的名字里怎样算带了这个测试 ID：TS-01 可以写成 test_ts01_…、TS-01、ts_1、TestTS01…。
+    只看编号，不知道是哪个变更的：登记的测试认用例用 Matcher（唯一编号、cases、或在文件里没有歧义的编号）。"""
     number = int(test_id.split("-")[1])
     return re.compile(rf"(?:(?<![A-Za-z])(?i:ts)|TS)[-_ ]?0*{number}(?!\d)")
+
+
+def qualified(change_id: str, test_id: str) -> str:
+    """登记的测试的唯一编号：CHG-0007:TS-01。和 trace.yaml 里 replaces 的写法一样。"""
+    return f"{change_id}:{test_id}"
+
+
+def name_tag(change_id: str, test_id: str) -> str:
+    """建议写进用例名里的唯一编号：chg7_ts01 这样的写法都认，这里给最短的一种（chg0007_ts01）。"""
+    return f"chg{change_id.split('-')[1]}_ts{test_id.split('-')[1]}"
+
+
+@dataclass(frozen=True)
+class Registered:
+    """一个登记的测试：哪个变更的哪个编号，在哪个文件里，trace.yaml 里列出的用例名（没有列时是空的）。"""
+    change: str
+    id: str
+    path: str
+    cases: tuple[str, ...] = ()
+
+    @property
+    def qid(self) -> str:
+        return qualified(self.change, self.id)
+
+    @property
+    def number(self) -> int:
+        return int(self.id.split("-")[1])
+
+    @property
+    def change_number(self) -> int:
+        return int(self.change.split("-")[1])
+
+
+def own_registered(change: Change) -> list[Registered]:
+    return [Registered(change.id, t["id"], t["path"], tuple(t.get("cases") or ()))
+            for t in (change.trace or {}).get("tests") or [] if isinstance(t, dict) and t.get("id") and t.get("path")]
+
+
+def registry(change: Change) -> list[Registered]:
+    """在这个变更的工作区里会遇到的登记的测试：它自己登记的，加上以前的变更交付的（没有被取代的）。"""
+    return own_registered(change) + [Registered(t["change"], t["id"], t["path"], tuple(t.get("cases") or ()))
+                                     for t in delivered_tests(change)]
+
+
+def find(change: Change, test_id: str) -> Registered | None:
+    return next((r for r in own_registered(change) if r.id == test_id), None)
+
+
+def _norm(path: str | None) -> str | None:
+    if not path:
+        return None
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+class Matcher:
+    """一次运行的逐用例结果里，哪个用例属于哪个登记的测试（审查报告 G3）。一个用例属于测试 T，当且仅当：
+
+    1. 用例名里有唯一编号（chg0007_ts01），就是那个变更的那个测试；
+    2. 否则 T 在 trace.yaml 里用 cases 列出了用例名，用例在 T 的文件里、名字在列表里（或写全了 classname::name）；
+    3. 否则用例名里只有编号（ts01，旧写法）：在用例所在的文件里，没有列 cases、这次也没有用唯一编号的登记的测试中，
+       编号是 01 的只有 T 一个。不止一个就有歧义，谁的都不算（检查会说清楚，要用唯一编号）。
+
+    用例在哪个文件：结果里写了（JUnit 的 file 属性、约定格式的 file）就用它，否则按 classname 对路径；
+    都认不出、而这次只运行了一个文件时就是那个文件。"""
+
+    def __init__(self, registered: list[Registered], keys, files: dict[str, str] | None = None, run_paths=()):
+        self.registered = list(registered)
+        self.files = {k: _norm(v) for k, v in (files or {}).items()}
+        self.run_paths = [p for p in dict.fromkeys(run_paths)]
+        self.known = sorted({r.path for r in self.registered} | set(self.run_paths), key=len, reverse=True)
+        keys = list(keys)
+        # 这次的结果里有用唯一编号写的用例的测试，不再按只有编号的旧写法认用例
+        self.tagged = {r.qid for r in self.registered for k in keys if self._qualified(k, r)}
+
+    @staticmethod
+    def _qualified(key: str, r: Registered) -> bool:
+        return any(int(m.group(1)) == r.change_number and int(m.group(2)) == r.number for m in QUALIFIED.finditer(key))
+
+    def file_of(self, key: str, given: str | None = None) -> str | None:
+        f = _norm(given) or self.files.get(key)
+        if f in self.known:
+            return f
+        classname = key.split("::", 1)[0].replace(".", "/")
+        for path in self.known:
+            stem = path.rsplit(".", 1)[0]
+            if classname == stem or classname.startswith(stem + "/"):
+                return path
+        return self.run_paths[0] if len(self.run_paths) == 1 else None
+
+    def owners(self, key: str, file: str | None = None) -> tuple[list[Registered], list[Registered]]:
+        """（这个用例属于哪些登记的测试，有歧义时争它的那几个）。"""
+        if QUALIFIED.search(key):
+            return [r for r in self.registered if self._qualified(key, r)], []
+        name = key.split("::", 1)[-1]
+        where = self.file_of(key, file)
+        explicit = [r for r in self.registered if r.cases and (key in r.cases or (name in r.cases and where == r.path))]
+        if explicit:
+            return explicit, []
+        numbers = {int(m.group(1)) for m in BARE.finditer(key)}
+        if not numbers:
+            return [], []
+        found = [r for r in self.registered if not r.cases and r.qid not in self.tagged and r.number in numbers
+                 and (where == r.path if where else r.path in self.run_paths)]
+        return (found, []) if len(found) <= 1 else ([], found)
+
+    def cases(self, test: Registered, keys) -> tuple[list[str], list[Registered]]:
+        """（属于这个测试的用例，和它争同一个用例的别的登记的测试）。"""
+        mine, rivals = [], []
+        for k in keys:
+            owned, contested = self.owners(k)
+            if test in owned:
+                mine.append(k)
+            elif test in contested:
+                rivals += [r for r in contested if r != test and r not in rivals]
+        return sorted(mine), rivals
+
+
+def missing_line(change: Change, test: Registered, rivals: list[Registered]) -> str:
+    """一个登记的测试找不到自己的用例时说什么。以测试编号开头（调度器据此退回写它的单元）。"""
+    tag = name_tag(test.change, test.id)
+    if rivals:
+        return (f"{test.id}：用例名里只有编号 {test.id}，而文件 {test.path} 里还登记着同样编号的测试"
+                f"（{'、'.join(r.qid for r in rivals)}），认不出哪些用例是 {test.qid} 的。编号在每个变更里都从 TS-01 开始，"
+                f"用例名里要带唯一编号（例如 test_{tag}_…），或在 trace.yaml 里用 cases 列出这个测试的用例名")
+    if test.cases:
+        return (f"{test.id}：测试结果里没有 trace.yaml 为它列出的用例（{'、'.join(test.cases[:5])}，登记的文件是 {test.path}）。"
+                "用例名要和测试框架报告里的一样，并且在登记的文件里")
+    return (f"{test.id}：测试结果里没有名字带 {test.id} 的用例（登记的文件是 {test.path}）。"
+            f"用例的名字里要带测试的唯一编号，例如 test_{tag}_…（只写 test_ts{test.number:02d}_… 也认，但同一个文件里有别的变更的同号测试时认不出来）；"
+            "或在 trace.yaml 里用 cases 列出这个测试的用例名")
+
+
+class Cases(dict):
+    """一次运行的逐用例结果 {用例: passed | skipped | failed}，files 是 {用例: 文件}（结果里写了文件的）。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.files: dict[str, str] = {}
+
+
+def parse_report(text: str | None) -> Cases | None:
+    """逐用例结果的两种格式：JUnit XML，或约定的 JSON（不产出 JUnit 的测试框架由项目的命令转换）：
+    {"format": "aipm-cases/1", "cases": [{"file": "tests/x_test.go", "classname": "pkg", "name": "TestFoo",
+                                         "status": "passed|failed|skipped|error"}]}
+    没有或读不了返回 None。引擎判定用的是逐个用例的结果，不是退出码。"""
+    if not text or not text.strip():
+        return None
+    if text.lstrip().startswith("{"):
+        return _parse_json(text)
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    out = Cases()
+    for case in root.iter("testcase"):
+        key = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+        tags = {child.tag for child in case}
+        state = "failed" if tags & {"failure", "error"} else "skipped" if "skipped" in tags else "passed"
+        _add(out, key, state, case.get("file"))
+    return out
+
+
+def _parse_json(text: str) -> Cases | None:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("format") != CASE_REPORT or not isinstance(data.get("cases"), list):
+        return None
+    out = Cases()
+    for c in data["cases"]:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not c["name"]:
+            return None  # 格式不对的一项：整份不认，不当成“没有这个用例”
+        raw = str(c.get("status") or "").lower()
+        state = {"passed": "passed", "pass": "passed", "ok": "passed", "skipped": "skipped", "skip": "skipped",
+                 "failed": "failed", "fail": "failed", "error": "failed"}.get(raw)
+        if state is None:
+            return None
+        file = c.get("file") if isinstance(c.get("file"), str) else None
+        key = f"{c.get('classname') or file or ''}::{c['name']}"
+        _add(out, key, state, file)
+    return out
+
+
+def _add(out: Cases, key: str, state: str, file: str | None) -> None:
+    if RANK[state] >= RANK.get(out.get(key, "passed"), 0):
+        out[key] = state
+    if file:
+        out.files[key] = file
+
+
+def read_report(text: str | None) -> Cases | None:
+    """逐用例结果 → {用例: passed | skipped | failed}（files 里是结果写了的文件）。没有或读不了返回 None。"""
+    return parse_report(text)
 
 
 def expectation(test: dict, trace: dict) -> str:
@@ -43,25 +247,7 @@ def expectation(test: dict, trace: dict) -> str:
     return "pass" if set(test.get("verifies") or []) <= invariant else "fail"
 
 
-def read_report(text: str | None) -> dict[str, str] | None:
-    """JUnit XML 的内容 → {用例: passed | skipped | failed}。没有或读不了返回 None。"""
-    if not text:
-        return None
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
-        return None
-    cases: dict[str, str] = {}
-    for case in root.iter("testcase"):
-        key = f"{case.get('classname') or ''}::{case.get('name') or ''}"
-        tags = {child.tag for child in case}
-        state = "failed" if tags & {"failure", "error"} else "skipped" if "skipped" in tags else "passed"
-        if RANK[state] >= RANK.get(cases.get(key, "passed"), 0):
-            cases[key] = state
-    return cases
-
-
-def run(change: Change, cwd: Path, paths: list[str], reuse: bool = True, where: str = "") -> tuple[dict[str, str] | None, str]:
+def run(change: Change, cwd: Path, paths: list[str], reuse: bool = True, where: str = "") -> tuple[Cases | None, str]:
     """在 cwd 里运行 commands.test_report，只跑 paths 这些测试文件。返回（逐用例的结果，出错时的说明）。
 
     cwd 是变更的工作区，或“没有这次改动的代码”的临时副本；两种情况下 AIPM_WORKSPACE 都指向变更的工作区。
@@ -76,7 +262,8 @@ def run(change: Change, cwd: Path, paths: list[str], reuse: bool = True, where: 
         return None, f"超过 {timeout} 秒未结束：{ran.command}"
     cases = read_report(ran.report)
     if cases is None:
-        return None, f"没有生成可读的 JUnit 结果文件（退出码 {ran.returncode}）：{ran.command}\n{ran.tail(8)}"
+        return None, (f"没有生成可读的逐用例结果文件（JUnit XML，或约定的 JSON 格式 {CASE_REPORT}；退出码 {ran.returncode}）："
+                      f"{ran.command}\n{ran.tail(8)}")
     return cases, ""
 
 
@@ -136,8 +323,12 @@ def _rerun_now(change: Change, root: Path, paths: list[str], first: dict[str, st
     more, error = repeat(change, root, paths, times(change) - 1, where="变更的工作区（重跑）")
     runs = [first, *(more or [])]
     errors = []
+    every = sorted({k for cases in runs for k in cases})
+    files = {k: f for cases in runs for k, f in getattr(cases, "files", {}).items()}
+    match = Matcher(registry(change), every, files, paths)
     for t in tests:
-        keys = sorted({k for cases in runs for k in cases if case_pattern(t["id"]).search(k)})
+        reg = find(change, t["id"])
+        keys = match.cases(reg, every)[0] if reg else []
         if not keys:
             continue
         bad, good = outcomes(runs, keys, lambda cases, ks: any(cases.get(k) == "failed" for k in ks))
@@ -146,8 +337,8 @@ def _rerun_now(change: Change, root: Path, paths: list[str], first: dict[str, st
         if good:
             errors.append(unstable_line(t["id"], "当前代码", bad, good, "。测试命令（V2）通过了，但这个登记的测试单独运行时时过时不过"))
             if findings is not None:
-                findings.append({"gate": gate, "test": t["id"], "file": t["path"], "commit": head, "failed": bad, "passed": good,
-                                 "own": True, "verdict": "sent_back", "where": "变更的工作区"})
+                findings.append({"gate": gate, "test": qualified(change.id, t["id"]), "file": t["path"], "commit": head, "failed": bad,
+                                 "passed": good, "own": True, "verdict": "sent_back", "where": "变更的工作区"})
         else:
             errors.append(f"{t['id']}：单独运行登记的测试文件时没有通过（{bad} 次都失败），测试命令（V2）却通过了。"
                           f"核对测试命令是否包含 {t['path']}，以及测试是否依赖运行顺序")
@@ -186,12 +377,13 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
         return _rerun_now(change, root, paths, now, suite_passed, tests, findings, "V7", head)
 
     errors, mine = [], {}
+    match = Matcher(registry(change), now, now.files, paths)
     for t in tests:
-        cases = sorted(k for k in now if case_pattern(t["id"]).search(k))
+        reg = find(change, t["id"])
+        cases, rivals = match.cases(reg, now) if reg else ([], [])
         skipped = [k.split("::", 1)[1] for k in cases if now[k] == "skipped"]
         if not cases:
-            errors.append(f"{t['id']}：测试结果里没有名字带 {t['id']} 的用例（登记的文件是 {t['path']}）。"
-                          f"用例的名字里要带测试 ID，例如 test_ts{int(t['id'].split('-')[1]):02d}_…")
+            errors.append(missing_line(change, reg, rivals) if reg else f"{t['id']}：登记得不完整（没有 path），认不出它的用例")
         elif skipped:
             errors.append(f"{t['id']}：用例被跳过了，没有运行：{'、'.join(skipped[:5])}")
         else:
@@ -219,8 +411,8 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
                 errors.append(unstable_line(t["id"], "没有这次改动的代码", bad, good,
                                             "。改动之前应当" + ("失败" if expected == "fail" else "通过") + "的核对因此不成立"))
                 if findings is not None:
-                    findings.append({"gate": "V7", "test": t["id"], "file": t["path"], "commit": head, "failed": bad, "passed": good,
-                                     "own": True, "verdict": "sent_back", "where": "改动之前的代码"})
+                    findings.append({"gate": "V7", "test": qualified(change.id, t["id"]), "file": t["path"], "commit": head,
+                                     "failed": bad, "passed": good, "own": True, "verdict": "sent_back", "where": "改动之前的代码"})
             elif expected == "fail" and not bad:
                 errors.append(f"{t['id']}：在没有这次改动的代码上也全部通过（{names}"
                               + (f"，运行了 {good} 次" if good > 1 else "") + "），没有验证到这次要求的行为。"
@@ -307,9 +499,12 @@ def mutation_errors(change: Change, candidates: list[dict], command: str, timeou
     if not mutants:
         return [f"变异检查：在这次改动过的实现（{'、'.join(sources)}）里没有产生任何变异体，判定不了测试是否检验了行为：{ran.tail(4)}"]
     errors = []
+    reported = sorted({str(k) for m in mutants for k in m.get("killed_by") or []})
+    match = Matcher(registry(change), reported, {}, paths)
     for t in candidates:
-        pattern = case_pattern(t["id"])
-        killed = [m for m in mutants if m.get("status") == "killed" and any(pattern.search(str(k)) for k in m.get("killed_by") or [])]
+        reg = find(change, t["id"])
+        mine = set(match.cases(reg, reported)[0]) if reg else set()
+        killed = [m for m in mutants if m.get("status") == "killed" and any(str(k) in mine for k in m.get("killed_by") or [])]
         if not killed:
             errors.append(f"{t['id']}：没有检验到行为。把这次改动过的实现改坏 {len(mutants)} 处（变异检查），每一处它都照样通过"
                           f"（{t['path']}）。断言要检验 spec 规定的结果：恒真的断言、和自己比较、放在不会执行的分支里、吞掉异常不断言，都检验不到")
@@ -334,7 +529,7 @@ def delivered_tests(change: Change) -> list[dict]:
         if change_id == change.id or other.status["state"] == "cancelled":
             continue
         recorded = other.status.get("tests") or {}
-        found += [{"change": change_id, "id": t["id"], "path": t["path"]} for t in tests
+        found += [{"change": change_id, "id": t["id"], "path": t["path"], "cases": list(t.get("cases") or [])} for t in tests
                   if (recorded.get(t["id"]) or {}).get("status") == "passing"]
     return [t for t in found if f"{t['change']}:{t['id']}" not in replaced]
 
@@ -382,10 +577,17 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
         if cases is None:
             errors.append(f"{path}：运行这个文件里的测试出错，无法核对 {ref}。{error}")
             continue
-        mine = sorted(k for k in cases if case_pattern(t["id"]).search(k))
+        old = Registered(t["change"], t["id"], path, tuple(t.get("cases") or ()))
+        mine, rivals = Matcher(registry(change), cases, cases.files, [path]).cases(old, cases)
         bad = [k.split("::", 1)[1] for k in mine if cases[k] != "passed"]
-        if not mine:
-            errors.append(f"{path}：{ref} 的用例不见了（这个文件被这次变更改过，里面已经没有名字带 {t['id']} 的用例）。{how}")
+        if rivals:
+            errors.append(f"{path}：认不出哪些用例是 {old.qid}（{ref}）的：这个文件里还登记着同样编号的测试（{'、'.join(r.qid for r in rivals)}），"
+                          f"用例名里都只有编号。这次变更的测试的用例名里要带唯一编号（例如 "
+                          f"test_{name_tag(change.id, next((r.id for r in rivals if r.change == change.id), t['id']))}_…），"
+                          "或在 trace.yaml 里用 cases 列出用例名；以前交付的用例不要改名")
+        elif not mine:
+            errors.append(f"{path}：{ref} 的用例不见了（这个文件被这次变更改过，里面已经没有属于 {old.qid} 的用例"
+                          f"{'（trace.yaml 列出的：' + '、'.join(old.cases[:5]) + '）' if old.cases else '，名字带 ' + t['id'] + ' 的'}）。{how}")
         elif bad:
             errors.append(f"{path}：{ref} 的用例没有通过或被跳过了：{'、'.join(bad[:5])}")
     if errors:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import handoff, permissions
+from . import handoff, permissions, units
 from .repo import Change, Project
 
 # 每个阶段由调度器启动、能修这个阶段闸门的角色。“role:X” 的 X 不在这里时（例如 deploy 阶段的 dev），等于没有人能修，交给人
@@ -26,7 +26,7 @@ SELF_BOUNDED = {"A4", "D4"}
 
 @dataclass
 class Routed:
-    """一次闸门运行的失败按归属分好：{归属: {闸门: [原话]}}。归属是 role:<角色>、engine、human、approval。"""
+    """一次闸门运行的失败按归属分好：{归属: {闸门: [原话]}}。归属是 role:<角色>、unit:<工作单元>（develop）、engine、human、approval。"""
     owned: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     titles: dict[str, str] = field(default_factory=dict)
 
@@ -36,6 +36,10 @@ class Routed:
 
     def roles(self) -> dict[str, dict[str, list[str]]]:
         return {o.split(":", 1)[1]: g for o, g in self.owned.items() if o.startswith("role:")}
+
+    def units(self) -> dict[str, dict[str, list[str]]]:
+        """develop：落到各工作单元上的失败 {单元: {闸门: [原话]}}。"""
+        return {o.split(":", 1)[1]: g for o, g in self.owned.items() if o.startswith("unit:")}
 
     @property
     def human(self) -> dict[str, list[str]]:
@@ -79,60 +83,75 @@ def _lane(change: Change, stage: str, messages: list[str]) -> dict[str, list[str
 
 
 def _tasks(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
-    """V1：没做完的任务归任务的角色。"""
-    role_of = {t["id"]: t["role"] for t in (change.trace or {}).get("tasks") or []}
+    """V1：没做完的任务归任务的工作单元。"""
+    trace = change.trace or {}
+    unit_of = {t["id"]: units.task_unit_id(trace, t) for t in trace.get("tasks") or []}
     out: dict[str, list[str]] = {}
     for m in messages:
-        roles = sorted({role_of[t] for t in role_of if t in m})
-        for r in roles or [None]:
-            out.setdefault(f"role:{r}" if r else "human", []).append(m)
+        found = sorted({unit_of[t] for t in unit_of if t in m and unit_of[t]})
+        for u in found or [None]:
+            out.setdefault(f"unit:{u}" if u else "human", []).append(m)
     return out
 
 
-def _suite(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
-    """V2、R1 稳定失败（偶发的由检查自己写在 Result.owned 里）：develop 归 dev（它认为测试有错可以提出争议）；
-    这个变更没有 dev 的任务、或者在 deploy 阶段（两个各自通过了闸门的改动合在一起出的问题），归人。"""
-    from . import develop  # 避免循环导入
+def implementers(change: Change, acs: set[str] | None = None) -> list[str]:
+    """实现类的工作单元。给了验收标准时，只要任务覆盖了其中某一条的那些；一个都对不上时是全部实现类的单元。"""
+    trace = change.trace or {}
+    impl = [u.id for u in units.with_tasks(trace) if u.cls == "impl"]
+    if acs:
+        hit = [uid for uid in impl if any(set(t.get("covers") or []) & acs for t in units.tasks(trace, uid))]
+        return hit or impl
+    return impl
 
-    if stage == "develop" and "dev" in develop.roles_with_tasks(change):
-        return {"role:dev": list(messages)}
+
+def _suite(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """V2、R1 稳定失败（偶发的、能认出是哪些登记测试的，由检查自己写在 Result.owned 里）：develop 归实现类的工作单元
+    （它认为测试有错可以提出争议），认不出是哪个测试时是全部实现类的单元；这个变更没有实现类的单元、或者在 deploy 阶段
+    （两个各自通过了闸门的改动合在一起出的问题），归人。"""
+    found = implementers(change) if stage == "develop" else []
+    if found:
+        return {f"unit:{u}": list(messages) for u in found}
     return {"human": list(messages)}
 
 
 def test_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """说明以测试 ID 开头的（V7、V9）：按“测试 → 任务 → 角色”找到是谁写的。返回（{角色: 说明}，找不到归属的）。"""
+    """说明以测试 ID 开头的（V7、V9）：按“测试 → 任务 → 工作单元”找到是谁写的。返回（{单元: 说明}，找不到归属的）。
+    开头可以是这个变更的测试编号（TS-01），也可以是唯一编号（CHG-0003:TS-01）。"""
     trace = change.trace or {}
     task_of = {t["id"]: t["task"] for t in trace.get("tests") or []}
-    role_of = {t["id"]: t["role"] for t in trace.get("tasks") or []}
     out: dict[str, list[str]] = {}
     lost = []
     for message in messages:
-        role = role_of.get(task_of.get(message.split("：", 1)[0]))
-        if role:
-            out.setdefault(role, []).append(message)
+        head = message.split("：", 1)[0]
+        if head.startswith(f"{change.id}:"):
+            head = head.split(":", 1)[1]
+        found = units.of_task(trace, task_of.get(head)) if task_of.get(head) else None
+        if found:
+            out.setdefault(found.id, []).append(message)
         else:
             lost.append(message)
     return out, lost
 
 
 def path_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """说明以测试文件的路径开头的（V8）：任务范围包含这个文件的角色负责，写测试的优先。返回（{角色: 说明}，找不到归属的）。"""
+    """说明以测试文件的路径开头的（V8）：任务范围包含这个文件的工作单元负责，验证类的优先。返回（{单元: 说明}，找不到归属的）。"""
+    trace = change.trace or {}
     out: dict[str, list[str]] = {}
     orphans = []
     for message in messages:
         path = message.split("：", 1)[0]
-        roles = sorted({t["role"] for t in (change.trace or {}).get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})
-        writers = [r for r in roles if r in ("test", "e2e")] or roles
+        found = [u for u in units.with_tasks(trace) if any(permissions.matches(path, t.get("scope") or []) for t in units.tasks(trace, u.id))]
+        writers = [u.id for u in found if u.verifies] or [u.id for u in found]
         if not writers:
             orphans.append(message)
-        for role in writers:
-            out.setdefault(role, []).append(message)
+        for uid in writers:
+            out.setdefault(uid, []).append(message)
     return out, orphans
 
 
 def _by(found: tuple[dict[str, list[str]], list[str]]) -> dict[str, list[str]]:
     owned, lost = found
-    out = {f"role:{r}": ms for r, ms in owned.items()}
+    out = {f"unit:{u}": ms for u, ms in owned.items()}
     if lost:
         out["human"] = lost
     return out
@@ -172,6 +191,7 @@ def route(change: Change, stage: str, results) -> Routed:
 
     out = Routed()
     allowed = STAGE_ROLES.get(stage, ())
+    trace = change.trace or {}
     for r in results:
         if r.status != "fail":
             continue
@@ -184,21 +204,40 @@ def route(change: Change, stage: str, results) -> Routed:
         else:
             parts = {spec: list(r.messages)}
         for owner, messages in parts.items():
-            if owner.startswith("role:") and owner.split(":", 1)[1] not in allowed:
-                owner = "human"
-            out.add(owner, r.id, messages)
+            for target in _develop_owners(trace, stage, owner):
+                if target.startswith("role:") and target.split(":", 1)[1] not in allowed:
+                    target = "human"
+                out.add(target, r.id, messages)
     return out
+
+
+def _develop_owners(trace: dict, stage: str, owner: str) -> list[str]:
+    """develop 的活由工作单元做（审查报告 G1）：归 dev、test、e2e 的（审查者写的归属、可配置检查的 role:dev）落到这个角色的全部单元上，
+    归某个单元的（unit:<名字>，名字也可以是角色名）落到那个单元；落不到任何单元上的交给人。别的阶段没有单元，unit: 一律交给人。"""
+    kind, _, name = owner.partition(":")
+    if kind == "unit":
+        found = units.resolve(trace, name) if stage == "develop" else []
+        return [f"unit:{u.id}" for u in found] or ["human"]
+    if kind == "role" and stage == "develop" and name in units.TASK_ROLES:
+        return [f"unit:{u.id}" for u in units.resolve(trace, name)] or ["human"]
+    return [owner]
 
 
 # ---------- 退回角色：次数有上限 ----------
 
+def verifier(change: Change, name: str) -> bool:
+    """这个名字（工作单元或角色）是不是写测试的（验证类）。"""
+    found = units.resolve(change.trace, name)
+    return bool(found) and all(u.verifies for u in found) if found else name in ("test", "e2e")
+
+
 def rework_limit(project: Project, change: Change, role: str) -> int:
-    """一个角色最多被退回返工几次。事故的修复用 monitoring.incident_fix 里的次数：写复现测试的角色 reproduce_attempts，
-    其余（修复的实现）fix_attempts。其余变更用 thresholds.max_rework_rounds。"""
+    """一个角色（develop 是工作单元）最多被退回返工几次。事故的修复用 monitoring.incident_fix 里的次数：写复现测试的（验证类）
+    reproduce_attempts，其余（修复的实现）fix_attempts。其余变更用 thresholds.max_rework_rounds。"""
     if change.status.get("incident"):
         from . import incident  # 避免循环导入
         conf = incident.settings(project)
-        return int(conf["reproduce_attempts"] if role in ("test", "e2e") else conf["fix_attempts"])
+        return int(conf["reproduce_attempts"] if verifier(change, role) else conf["fix_attempts"])
     return int((project.config.get("thresholds") or {}).get("max_rework_rounds", 3))
 
 
@@ -217,7 +256,7 @@ def _exhausted(change: Change, role: str, kind: str, reasons: list[str], limit: 
     why = f"{role} 已被退回返工 {limit} 次，{WHAT[kind]}"
     found = change.status.get("incident")
     if found:
-        cause = "not_reproducible" if kind in ("reproduce", "evidence") and role in ("test", "e2e") else "fix_failed"
+        cause = "not_reproducible" if kind in ("reproduce", "evidence") and verifier(change, role) else "fix_failed"
         incident.hand_over(project, found["signal"], cause, f"修复变更 {change.id}：{why}。最后一次的原因：{'；'.join(reasons)[:600]}", change.id)
     return handoff.pause(project, change.id, why, "看 aipm status 里的原因和会话日志", gate=gate or KIND_GATE.get(kind, kind),
                          quote=reasons, commands=[f"aipm status --change {change.id}",
@@ -227,10 +266,10 @@ def _exhausted(change: Change, role: str, kind: str, reasons: list[str], limit: 
 
 
 def send_back(change: Change, role: str, kind: str, reasons: list[str], gate: str | None = None) -> tuple[bool, str]:
-    """develop：把一个角色的任务重新打开，原因记在 status.yaml 里，下次启动它时带给它。返回（是否退回了，说明）。
-    次数有上限：到了上限不再退回，变更暂停，交给人。"""
+    """develop：把一个工作单元（role 是单元的名字，旧写法就是角色）的任务重新打开，原因记在 status.yaml 里，下次启动它时带给它。
+    返回（是否退回了，说明）。只重新打开这个单元自己的任务。次数有上限：到了上限不再退回，变更暂停，交给人。"""
     limit = rework_limit(change.project, change, role)
-    owned = [t["id"] for t in (change.trace or {}).get("tasks") or [] if t.get("role") == role]
+    owned = [t["id"] for t in units.tasks(change.trace, role)]
     with change.locked_status() as status:
         entry = status.setdefault("rework", {}).setdefault(role, {"attempts": 0, "kind": kind, "reasons": []})
         exhausted = entry["attempts"] >= limit

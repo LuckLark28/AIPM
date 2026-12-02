@@ -1,4 +1,4 @@
-"""多变更场景的数据：示例项目的骨架、五个连续的需求，以及假 agent 模式下各角色的产出。
+"""多变更场景的数据：示例项目的骨架、六个连续的需求，以及假 agent 模式下各角色的产出。
 
 真实 agent 模式只用到骨架、需求和故障安排；“fake”里的内容是假 agent 照抄的产出，
 让同一个场景不花钱也能重复跑，用来检验引擎自己的行为。
@@ -562,6 +562,162 @@ CHANGES = [
             tests={"tests/unit/test_slugify_empty.py": TEST_EMPTY_SLUG, "tests/unit/test_slugify.py": TEST_SLUGIFY_5}),
     },
 ]
+
+
+# 第六个变更按工作单元分（审查报告 G1）：两个实现类的单元（lib 有两个任务，场景把每个会话的任务数设成 1，分两次会话做；cli 一个），
+# 两个验证类的单元（lib-checks 把测试写进第一个变更留下的 tests/unit/test_slugify.py，那里已经有 CHG-0001 的 TS-01、TS-02；
+# cli-checks 用 cases 登记用例名，用例名里不带编号）。测试的用例名里带唯一编号（审查报告 G3），{ts01} 由假 agent 换成 chg<变更号>_ts01
+WORDS = '''"""切词：和 word_count 一样按空白切分。"""
+
+
+def words(text: str) -> list[str]:
+    return text.split()
+'''
+
+INITIALS = '''"""每个词的首字母。"""
+from textkit._words import words
+
+
+def initials(text: str, limit: int = 0) -> str:
+    """每个词的首字母，大写，按原来的顺序连起来。limit 大于 0 时只取前 limit 个词。没有词时返回空字符串。"""
+    letters = [w[0].upper() for w in words(text)]
+    if limit > 0:
+        letters = letters[:limit]
+    return "".join(letters)
+'''
+
+CLI = '''"""命令行入口：python -m textkit.cli initials <文本>。"""
+import sys
+
+from textkit.initials import initials
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 2 or args[0] != "initials":
+        print("用法：python -m textkit.cli initials <文本>", file=sys.stderr)
+        return 2
+    print(initials(args[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+TEST_INITIALS_APPEND = '''
+
+def test_{ts01}_initials_of_each_word():
+    from textkit.initials import initials
+
+    assert initials("hello big world") == "HBW"
+    assert initials("  a  b c ", limit=2) == "AB"
+
+
+def test_{ts01}_no_words_no_initials():
+    from textkit.initials import initials
+
+    assert initials("   ") == ""
+'''
+
+TEST_CLI = '''from textkit.cli import main
+
+
+def test_cli_prints_initials(capsys):
+    assert main(["initials", "hello world"]) == 0
+    assert capsys.readouterr().out.strip() == "HW"
+
+
+def test_cli_rejects_bad_usage(capsys):
+    assert main(["shout", "hello"]) == 2
+    assert main(["initials"]) == 2
+'''
+
+UNIT_CRITERIA = [("取每个词的首字母", "已安装 textkit", '调用 `initials("hello big world")`、`initials("a b c", limit=2)`',
+                  "分别返回 `HBW`、`AB`；没有词时返回空字符串"),
+                 ("命令行入口", "已安装 textkit", '运行 `python -m textkit.cli initials "hello world"`',
+                  "打印 `HW`、退出码 0；参数不对时退出码 2")]
+
+UNITS = [{"id": "lib", "role": "dev"}, {"id": "cli", "role": "dev"}, {"id": "lib-checks", "role": "test"},
+         {"id": "cli-checks", "role": "test"}]
+UNIT_TASKS = [
+    {"id": "T-01", "unit": "lib", "covers": ["AC-1"], "scope": ["src/textkit/_words.py"], "depends_on": [], "title": "切词"},
+    {"id": "T-02", "unit": "lib", "covers": ["AC-1"], "scope": ["src/textkit/initials.py"], "depends_on": ["T-01"], "title": "首字母"},
+    {"id": "T-03", "unit": "cli", "covers": ["AC-2"], "scope": ["src/textkit/cli.py"], "depends_on": [], "title": "命令行入口"},
+    {"id": "T-04", "unit": "lib-checks", "covers": ["AC-1"], "scope": ["tests/unit/test_slugify.py"], "depends_on": [], "title": "首字母的测试"},
+    {"id": "T-05", "unit": "cli-checks", "covers": ["AC-2"], "scope": ["tests/unit/test_cli.py"], "depends_on": [], "title": "命令行的测试"},
+]
+UNIT_TESTS = [
+    {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-04", "path": "tests/unit/test_slugify.py"},
+    {"id": "TS-02", "kind": "unit", "verifies": ["AC-2"], "task": "T-05", "path": "tests/unit/test_cli.py",
+     "cases": ["test_cli_prints_initials", "test_cli_rejects_bad_usage"]},
+]
+
+
+def units_trace_parts(criteria: list) -> dict:
+    return {"acceptance_criteria": [{"id": f"AC-{i}", "satisfies": ["SC-1"], "statement": c[0]} for i, c in enumerate(criteria, 1)],
+            "units": [dict(u) for u in UNITS],
+            "tasks": [{k: v for k, v in t.items() if k != "title"} for t in UNIT_TASKS],
+            "tests": [dict(t) for t in UNIT_TESTS], "monitors": []}
+
+
+def units_plan_body(title: str, overview: str) -> str:
+    lines = ["", f"# Tech Plan：{title}", "", "## 1. 方案概述", "", overview, "", "## 2. 契约改动", "",
+             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", "| 无 | 这个项目没有接口、数据库和页面契约 | 是 |", "",
+             "- 新增外部依赖或服务：无", "", "## 3. 数据迁移与回滚", "", "- 迁移步骤：无", "- 回滚步骤：无", "- 回滚后数据是否有损：无", "",
+             "## 4. 任务", "",
+             "分成四个工作单元：lib（实现类，切词和首字母）、cli（实现类，命令行入口，按 `textkit.initials.initials` 的约定调用）、"
+             "lib-checks、cli-checks（验证类，只照 spec 写测试）。合并顺序 lib、cli、lib-checks、cli-checks。", ""]
+    for t in UNIT_TASKS:
+        lines += [f"### {t['id']} {t['title']}", "", f"- 工作单元：{t['unit']}", f"- 覆盖验收标准：{'、'.join(t['covers'])}",
+                  f"- 文件范围：`{t['scope'][0]}`", f"- 依赖：{'、'.join(t['depends_on']) or '无'}", ""]
+    lines += ["## 5. 测试设计", "", "### TS-01 首字母", "", "- 类型：unit", "- 验证验收标准：AC-1", "- 所属任务：T-04",
+              "- 用例名里带唯一编号（chg<变更号>_ts01），和同一个文件里 CHG-0001 的 TS-01 区分开", "",
+              "### TS-02 命令行入口", "", "- 类型：unit", "- 验证验收标准：AC-2", "- 所属任务：T-05",
+              "- 用例在 trace.yaml 里用 cases 列出：test_cli_prints_initials、test_cli_rejects_bad_usage", "",
+              "## 6. 监控", "", "没有可度量的成功标准，不设监控项。", ""]
+    return "\n".join(lines)
+
+
+def unit_files(cid: str, task: str, cwd: Path) -> dict[str, str]:
+    """工作单元的假 agent 做一个任务时写的文件。"""
+    tag = f"chg{cid.split('-')[1]}_ts01"
+    if task == "T-01":
+        return {"src/textkit/_words.py": WORDS}
+    if task == "T-02":
+        return {"src/textkit/initials.py": INITIALS}
+    if task == "T-03":
+        return {"src/textkit/cli.py": CLI}
+    if task == "T-04":
+        current = (cwd / "tests/unit/test_slugify.py").read_text(encoding="utf-8")
+        added = TEST_INITIALS_APPEND.replace("{ts01}", tag)
+        return {"tests/unit/test_slugify.py": current if added in current else current.rstrip("\n") + "\n" + added}
+    if task == "T-05":
+        return {"tests/unit/test_cli.py": TEST_CLI}
+    raise KeyError(task)
+
+
+CHANGES.append({
+    "key": "initials-units", "title": "给 textkit 加取首字母的函数和命令行入口", "faults": [],
+    "intent": dict(
+        who="写脚本的人想在命令行里直接得到一串词的首字母缩写（例如给分支、标签起短名），现在只能自己写一段 Python。",
+        value="库里有一个 `initials` 函数，命令行可以直接调用它。",
+        steps=['开发者调用 `textkit.initials.initials("hello big world")`', "得到 `HBW`",
+               '或在命令行运行 `python -m textkit.cli initials "hello world"`'],
+        criterion=("首字母规则明确", "切词规则和 word_count 一致，取几个、大小写在文档字符串里写清楚",
+                   "库函数和命令行入口，没有线上指标，以规则是否写清、测试是否覆盖来判断"),
+        not_doing=["不处理连字符连起来的词", "命令行只提供这一个子命令"],
+        assumption=("首字母一律转成大写", "需要另外定义大小写规则"),
+        answered="没有词时怎么办？返回空字符串"),
+    "fake": dict(
+        detail="`initials(text, limit=0)`：按空白切词（和 `word_count` 相同），取每个词的首字母、转成大写，按原来的顺序连起来；"
+               "`limit` 大于 0 时只取前 `limit` 个词；没有词时返回空字符串。`python -m textkit.cli initials <文本>` 打印结果，退出码 0；"
+               "参数不对时退出码 2。",
+        criteria=UNIT_CRITERIA,
+        overview="新增 `src/textkit/_words.py`（切词）、`src/textkit/initials.py`（首字母）、`src/textkit/cli.py`（命令行入口）。"
+                 "按组件分成工作单元，实现和测试各两个。",
+        impl="", tests={t["path"]: "" for t in UNIT_TESTS}, units=True),
+})
 
 
 # ---------- 剧本的接口：run_scenario.py 的假 agent 和扮演人的脚本通过这些函数拿到项目相关的东西 ----------
