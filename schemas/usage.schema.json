@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aipm.local/schemas/usage.schema.json",
+  "title": "一次 agent 会话的用量（aipm-usage/1）",
+  "description": "agents.usage.format 是 aipm-usage 时，会话的输出里最后一行这样的 JSON；是 command 时，转换命令在标准输出打印它。cost_usd 必须是非负的数：读不出、不是数、负数，引擎都按“读不出用量”处理（不当成 0），按 agents.usage.unreadable_session_usd 计入费用上限。规则见 docs/design/02-engine.md 第 24 节。",
+  "type": "object",
+  "required": ["format", "cost_usd"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "aipm-usage/1"},
+    "cost_usd": {"type": "number", "minimum": 0},
+    "turns": {"type": ["integer", "null"], "minimum": 0},
+    "model": {"type": ["string", "null"]},
+    "is_error": {"type": "boolean"},
+    "result": {"type": ["string", "null"], "description": "给人看的结果，写进会话的日志"},
+    "tokens": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"input": {"type": "integer", "minimum": 0}, "cache_write": {"type": "integer", "minimum": 0},
+                     "cache_read": {"type": "integer", "minimum": 0}, "output": {"type": "integer", "minimum": 0}}
+    },
+    "quota": {
+      "type": "object", "description": "额度窗口：{窗口名: {percent: 已用百分比, resets_at: 重置时间（秒）}}",
+      "additionalProperties": {
+        "type": "object", "required": ["percent"], "additionalProperties": false,
+        "properties": {"percent": {"type": "number", "minimum": 0}, "resets_at": {"type": ["number", "null"]}}
+      }
+    }
+  }
+}

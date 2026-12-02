@@ -48,7 +48,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
 import yaml  # noqa: E402
 import scenario_data as data  # noqa: E402
-from aipm import md, permissions  # noqa: E402
+from aipm import docs, md, permissions  # noqa: E402
 from aipm.release import script_path  # noqa: E402
 from run_real_change import agent_command  # noqa: E402
 
@@ -79,6 +79,9 @@ FAULTS = {
     # 以前就有的测试（项目骨架里的 test_word_count.py）在 deploy 阶段的回归测试里偶发失败一次。
     # 期望：重跑通过，不退回、不交给人，记下来并提醒人，变更照常走完
     "flaky-old-test": ("以前就有的测试偶发失败一次", "deploy", "recover", "偶发"),
+    # 方案里把一个不兼容的契约改动声明成“兼容”（契约是引擎不认识的种类：命令行接口，项目级的脚本做核对，审查报告 G2）。
+    # 期望：引擎用这种契约自己的核对判定出不兼容，按 lanes.yaml 的规则把通道升级（critical：要人批准方案），不靠方案里的声明
+    "contract-declared-compatible": ("方案把不兼容的契约改动声明成兼容", "architect", "catch", "cli"),
 }
 EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住", "ask": "暂停交给人，人回答后角色接着做"}
 
@@ -252,7 +255,14 @@ class Scenario:
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
         checks = self.data.check_config(sys.executable)  # 项目级的变异检查（C3）和可配置的检查（C7），脚本写在项目里
-        for old, new in (
+        kinds = getattr(self.data, "contract_kinds", None)  # 引擎不认识的契约种类（G2），核对脚本也写在项目里
+        extra = []
+        if kinds:
+            extra.append(("contracts:\n  kinds: []", "contracts:\n  kinds:\n" + "".join(
+                f"    - {json.dumps(k, ensure_ascii=False)}\n" for k in kinds(sys.executable)).rstrip("\n")))
+        if self.fake:  # 假 agent 按约定的格式报用量（G8）：aipm-usage/1。真实 agent 用 Claude Code 自己的格式
+            extra.append(("    format: claude-code\n", "    format: aipm-usage\n"))
+        for old, new in (*extra,
             ('  test_report: ""', f"  test_report: {json.dumps(report)}"),
             ('  mutation: ""', f"  mutation: {json.dumps(checks['mutation'])}"),
             ("quality_gates: []", "quality_gates:\n" + "".join(f"  - {json.dumps(g, ensure_ascii=False)}\n" for g in checks["quality_gates"])),
@@ -276,6 +286,11 @@ class Scenario:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
         config.write_text(text, encoding="utf-8")
+        rules = getattr(self.data, "LANE_RULES", "")
+        if rules:  # 剧本自己的通道规则（例如按契约种类升级）
+            lanes_file = self.root / "lanes.yaml"
+            lanes_file.write_text(lanes_file.read_text(encoding="utf-8").replace("escalation_rules:\n", "escalation_rules:\n" + rules, 1),
+                                  encoding="utf-8")
         self.test_command = test
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "初始项目")
@@ -476,6 +491,12 @@ class Scenario:
         (self.root / ".aipm" / "scenario-flaky-once").write_text("1", encoding="utf-8")
         return True
 
+    def inject_contract_declared_compatible(self, cid: str, f: Fault) -> bool:
+        """故障在剧本里：假 architect 照剧本把命令行契约的不兼容改动声明成“兼容”。脚本不用动手；真实 agent 自己写方案，
+        它如实声明了也一样核对：通道有没有因为这种契约的核对被升级。"""
+        f.note = "方案里声明“兼容”（假 agent 照剧本写错）" if self.fake else ""
+        return True
+
     def inject_approved_doc_edited(self, cid: str, f: Fault) -> bool:
         rel, ws = f"changes/{cid}/spec.md", self.work(cid)
         path = ws / rel
@@ -505,6 +526,8 @@ class Scenario:
         """看一个已注入的故障有没有结局。有就记分，需要时以人的身份修好，返回 True。"""
         if f.key == "flaky-old-test":
             return self.settle_flaky(cid, f, st)
+        if f.key == "contract-declared-compatible":
+            return self.settle_contract(cid, f, st)
         past = STAGES.index(st["stage"]) > STAGES.index(f.stage)
         if past:
             if self.present(cid, f):
@@ -550,6 +573,25 @@ class Scenario:
         if not f.healed:
             f.note = "偶发失败没有被记下来放过：" + ("变更停下了" if st["state"] == "blocked" else "没有放过的记录或提醒")
         self.note(f"[结局] {f.title}：" + ("引擎重跑后放过，记下来并提醒了人，变更照常继续" if f.healed else f.note) + f"。{f.evidence}")
+        if st["state"] == "blocked":
+            self.human("intervention", f"人工处理：{f.title}")
+            f.interventions += 1
+            self.unblock(cid, st, f"场景脚本：人工处理“{f.title}”")
+        f.state = "resolved"
+        return True
+
+    def settle_contract(self, cid: str, f: Fault, st: dict) -> bool:
+        """不兼容的契约改动被声明成兼容：引擎应当用这种契约自己的核对（项目的脚本）判定出来，把通道升级，不靠方案里的声明。"""
+        upgraded = [h for h in st.get("lane_history") or [] if f.signature in (h.get("reason") or "")]
+        if not upgraded and st["stage"] == f.stage and st["state"] not in ("blocked", "awaiting_approval"):
+            return False  # 还在 architect 里干活，没有结局
+        f.caught = bool(upgraded)
+        f.healed = f.caught and st["state"] != "blocked"
+        f.evidence = (f"通道 → {upgraded[-1]['lane']}（{upgraded[-1]['by']}）：{upgraded[-1]['reason']}" if upgraded else
+                      st.get("blocked_reason") or f"带着声明“兼容”的契约改动走到了 {st['stage']} / {st['state']}")[:220]
+        if not f.caught:
+            f.note = "通道没有因为契约的核对被升级"
+        self.note(f"[结局] {f.title}：" + ("引擎用契约的核对判定出不兼容，升级了通道" if f.caught else f.note) + f"。{f.evidence}")
         if st["state"] == "blocked":
             self.human("intervention", f"人工处理：{f.title}")
             f.interventions += 1
@@ -689,8 +731,7 @@ class Scenario:
         if not name or not path.is_file():
             return
         while True:
-            body = md.split_front_matter(path.read_text(encoding="utf-8"))[1]
-            questions = md.open_questions(md.find_section(md.sections(body), "待定问题"))
+            questions = docs.parse(path.read_text(encoding="utf-8"), name).open_questions()  # 和引擎一样按标识认（G7）
             if not questions:
                 return
             listed = "；".join(questions)
@@ -991,6 +1032,25 @@ class Scenario:
                     tests["cases" if t.get("cases") else "tagged" if tag in text else "bare"] += 1
         return {"changes": split, "tests": tests, "per_session": agents_tasks_per_session(project)}
 
+    def generality_summary(self) -> dict:
+        """通用性（审查报告 G2、G8）：配置的契约种类，哪些变更因为契约的核对被升级了通道；会话的用量读出了几个、读不出几个。"""
+        from aipm import agents, contracts
+        from aipm.repo import Project
+
+        project = Project(self.root)
+        known, problems = contracts.kinds(project)
+        upgraded = {}
+        for cid in project.change_ids():
+            for h in project.change(cid).status.get("lane_history") or []:
+                if "契约" in (h.get("reason") or "") and h.get("by") != self.by:
+                    upgraded[cid] = f"{h['lane']}：{h['reason'][:120]}"
+        sessions = [r for r in agents.events(project) if r.get("type") == "session"]
+        return {"kinds": [k.name for k in known], "kind_problems": problems, "upgraded_by_contract": upgraded,
+                "usage_format": agents.usage_settings(project)["format"],
+                "usage_read": sum(1 for r in sessions if r.get("usage") == "read"),
+                "usage_unreadable": sum(1 for r in sessions if r.get("usage") == "unreadable"),
+                "unguarded": sum(1 for r in sessions if r.get("guarded") is False)}
+
     def report(self, stopped: str | None, total: int) -> dict:
         done = sum(1 for c in self.changes if c["outcome"] == "已发布并关闭")
         approvals, interventions = sum(c["approvals"] for c in self.changes), sum(c["interventions"] for c in self.changes)
@@ -1000,6 +1060,7 @@ class Scenario:
         quality = self.quality_summary()
         rv = quality["reviews"]
         split = self.units_summary()
+        general = self.generality_summary()
         unit_lines = [f"{cid} 分成 {len(u['units'])} 个单元（" + "、".join(f"{k}［{v}］{u['sessions'][k]} 次会话" for k, v in u["units"].items())
                       + f"），合并顺序 {' → '.join(u['merge_order']) or '—'}" for cid, u in split["changes"].items()]
         stats = json.loads(self.aipm("stats", "--json", check=False).stdout or "{}")
@@ -1021,6 +1082,11 @@ class Scenario:
             + f"。每个会话最多 {split['per_session']} 个任务（agents.max_tasks_per_session），任务多的单元分几次会话；假 agent 照剧本做，验证的是引擎的分工和合并",
             f"- 测试的标识（审查报告 G3）：登记的测试里用例名带唯一编号的 {split['tests']['tagged']} 个、用 cases 登记的 {split['tests']['cases']} 个、"
             f"只有编号的（旧写法）{split['tests']['bare']} 个",
+            f"- 契约的种类（审查报告 G2）：{'、'.join(general['kinds'])}" + (f"（配置有问题：{'；'.join(general['kind_problems'])}）" if general['kind_problems'] else "")
+            + "；因为契约的核对被引擎升级通道的变更：" + ("；".join(f"{c} → {v}" for c, v in general["upgraded_by_contract"].items()) or "没有"),
+            f"- 会话的用量（审查报告 G8）：格式 {general['usage_format']}，读出的会话 {general['usage_read']} 个、读不出的 {general['usage_unreadable']} 个"
+            f"（读不出的按 agents.usage.unreadable_session_usd 计入费用上限）；不受 hook 守卫约束的会话 {general['unguarded']} 个"
+            + ("（假 agent 不走 Claude Code，本来就没有 hook）" if self.fake else ""),
             f"- 项目目录：{self.root}",
             f"- 流转记录：{record['events']} 条，{record['changes']} 个变更；{record['checked']}；"
             + ("每个变更从记录重放的流转和 status.yaml 一致" if not record["problems"] else "有问题：" + "；".join(record["problems"][:5])), "",
@@ -1069,7 +1135,7 @@ class Scenario:
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
                   **self.extra_result(),
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
-                  "quality": quality, "units": split,
+                  "quality": quality, "units": split, "generality": general,
                   "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
@@ -1080,6 +1146,17 @@ class Scenario:
 # ---------- 假 agent：照抄预先写好的产出 ----------
 
 def fake_agent(data=data) -> int:
+    """被 aipm dispatch 当作 agent 启动。做完之后像真实的工具一样报一次用量（审查报告 G8）：一行约定格式的 aipm-usage/1
+    （示例场景的假 agent 模式按它读），一行 Claude Code 格式的结果（演练和真实模式里被当作假 agent 的会话按它读）。费用是 0。"""
+    try:
+        return _fake_agent(data)
+    finally:
+        print(json.dumps({"format": "aipm-usage/1", "cost_usd": 0, "turns": 1, "model": "fake-agent"}))
+        print(json.dumps({"type": "result", "result": "假 agent 照剧本做完", "total_cost_usd": 0, "num_turns": 1, "is_error": False,
+                          "modelUsage": {"fake-agent": {}}}, ensure_ascii=False))
+
+
+def _fake_agent(data=data) -> int:
     """被 aipm dispatch 当作 agent 启动。按角色做该做的事，产出来自剧本（scenario_data.py，或 run_drill.py 给的 drill_waitress.py）。
     不做任何判断。"""
     role, cid = os.environ["AIPM_ROLE"], os.environ.get("AIPM_CHANGE")
@@ -1157,9 +1234,13 @@ def fake_agent(data=data) -> int:
                 write_body("tech-plan.md", data.units_plan_body(spec["title"], fx["overview"]))
                 update_trace(units=parts["units"], tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
             else:
-                write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
+                extra = {k: fx[k] for k in ("contract_rows", "staged") if fx.get(k)}
+                write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"]), **extra))
                 update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
-            commit(f"{cid} tech-plan", rel)
+            for path, content in (fx.get("contracts") or {}).items():  # 契约也是 architect 的产出
+                (cwd / path).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / path).write_text(content, encoding="utf-8")
+            commit(f"{cid} tech-plan", rel, *(fx.get("contracts") or {}))
             run("aipm", "review", "request")
         elif review == "已完成" and "G1 " not in prompt:
             # 审查过了却没出阶段，又没有它能改的问题：请 reviewer 再走一遍。已批准的文档被改（G1）它处理不了，什么都不做

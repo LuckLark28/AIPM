@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 
-from . import md, permissions, units
+from . import docs, permissions, units
 from .repo import AipmError, Change, git, load_yaml, now, yaml_text
 
 LEVELS = ("阻断", "建议")
@@ -106,15 +106,12 @@ def tampered(change: Change, kind: str, data: dict | None = None) -> str | None:
 
 # ---------- 被审的内容和要逐条给结论的条目 ----------
 
-def _strip_questions(text: str) -> str:
-    """去掉“待定问题”一节：人在审批时回答待定问题，不让审查作废（见 stale）。"""
-    out, skipping = [], False
-    for line in text.splitlines():
-        if line.startswith("## "):
-            skipping = "待定问题" in line
-        if not skipping:
-            out.append(line)
-    return "\n".join(out)
+def _strip_questions(text: str, name: str) -> str:
+    """去掉待定问题那一节（@open-questions，旧文档按“待定问题”认）：人在审批时回答待定问题，不让审查作废（见 stale）。
+    文档的结构有问题（标识重复、挂错地方）时一节也不去掉（docs.without_section）。"""
+    if name not in docs.DOC_NAMES:
+        return text
+    return docs.without_section(text, name, "open-questions")
 
 
 def fingerprint(change: Change, kind: str = "plan", without_questions: bool = False) -> str:
@@ -140,7 +137,7 @@ def fingerprint(change: Change, kind: str = "plan", without_questions: bool = Fa
         if p.is_file():
             body = p.read_bytes()
             if without_questions and p.suffix == ".md":
-                body = _strip_questions(body.decode("utf-8", errors="replace")).encode()
+                body = _strip_questions(body.decode("utf-8", errors="replace"), p.name).encode()
             digest_.update(p.relative_to(ws).as_posix().encode() + b"\0" + body + b"\0")
     return digest_.hexdigest()
 
@@ -159,7 +156,7 @@ def items(change: Change, kind: str) -> list[tuple[str, str]]:
     if kind == "code":
         covered = sorted({a for t in trace.get("tasks") or [] if isinstance(t, dict) for a in t.get("covers") or []})
         if covered:
-            problem = md.find_section(md.sections(md.split_front_matter(change.read("intent.md") or "")[1]), "问题") or ""
+            problem = docs.of(change, "intent.md").section("problem") or ""
             text = " ".join(problem.split())[:300] or "见 intent.md"
             return [(a, text) for a in covered]
     return scs

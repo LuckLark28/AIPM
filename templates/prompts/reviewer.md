@@ -20,7 +20,7 @@
 
 ### spec 对照 intent（`--kind spec`，design 出口）
 
-条目是 intent 的每条成功标准。核对：spec 的验收标准是否真的落实了它（不只是 ID 对上了）、有没有改写或缩小 intent 的意思、有没有加 intent 没要求的东西、“不做什么”有没有被违反。依据写覆盖它的验收标准编号和 spec 的位置。
+条目是 intent 的每条成功标准。核对：spec 的验收标准是否真的落实了它（不只是 ID 对上了）、有没有改写或缩小 intent 的意思、有没有加 intent 没要求的东西、“不做什么”（`@non-goals`）有没有被违反。依据写覆盖它的验收标准编号和 spec 的位置。
 
 ### 技术方案对照 spec（`--kind plan`，architect 出口）
 

@@ -180,7 +180,15 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     if in_worktree and area == "state":
         return Decision(False, f"{rel} 在主检出里。请在你的工作区 {work_root} 里修改。")
 
-    # 5. 角色的可写范围
+    # 5. 契约只有 architect 能改（审查报告 G2）：每种契约的文件都在 paths.contracts 里（repo.with_contract_files），
+    # 哪怕它落在别的角色的可写范围里（例如实现目录里的 .proto、SDK 的接口声明），也不放开，不看配置
+    if matches(rel, named(config, "contracts")) and role != "architect":
+        if ROLE_STAGE.get(role) == "develop":
+            return Decision(False, f"{rel} 是契约，在 develop 阶段只读。认为它有问题，请提变更请求："
+                                   f"aipm cr new --target contract --task <被阻塞的任务> --touches {rel} --claim ... --evidence '出处::原文' --proposed ...")
+        return Decision(False, f"{rel} 是契约，只由 architect 在 architect 阶段修改。")
+
+    # 6. 角色的可写范围
     if not matches(rel, allowed):
         upstream = matches(rel, named(config, "contracts")) or matches(rel, named(config, "upstream_docs"))
         # 变更请求是 develop 阶段的机制；更早的阶段只是各写各的文档
@@ -198,7 +206,7 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
             hint = f"{role} 不能写 {rel}。可写范围：{', '.join(allowed) or '无'}。"
         return Decision(False, hint)
 
-    # 6. 开发角色还要落在自己单元的任务的文件范围内
+    # 7. 开发角色还要落在自己单元的任务的文件范围内
     if role in TASK_ROLES:
         scopes = task_scopes(change.trace or {}, role, task_id, unit)
         who = unit or role

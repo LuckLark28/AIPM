@@ -4,7 +4,7 @@
 
 ## 怎么做
 
-1. 读 `spec.md` 的验收标准和 UI/UX 一节、`tech-plan.md` 的“测试设计”、`contracts/ui-manifest.yaml`。
+1. 读 `spec.md` 的验收标准和 UI/UX 一节（`@ui`）、`tech-plan.md` 的“测试设计”（`@test-design`）、`contracts/ui-manifest.yaml`。
 2. 定位元素只用 `ui-manifest.yaml` 里列出的 testid，不用文案、样式类名或层级结构。
 3. 覆盖每个页面的关键状态：空、加载中、正常、错误。
 4. 每个用例的名字里带上测试的唯一编号：变更号加测试 ID，例如 CHG-0007 的 `TS-02` 写成 `CHG-0007:TS-02 跳过引导` 或 `test_chg0007_ts02_…`。引擎靠它把用例和登记对上，对不上就不算数。只写测试 ID 也认，但同一个文件里有以前的变更登记的同号测试时就认不出来。`trace.yaml` 里这个测试列了 `cases` 时，用例名照列出的写。

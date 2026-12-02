@@ -92,6 +92,14 @@ escalation_rules:
     min_lane: critical
     reason: 数据模型有破坏性变更，需要数据迁移
 
+  # contract_breaking 的值是契约种类的名字（内置的 api、ui、schema，和 aipm.yaml 的 contracts.kinds 里的），“*” 是任何种类，
+  # unchecked 是引擎判定不了的：没有配置兼容性核对的种类、不属于任何种类的契约文件、核对命令出错或超时的（按不兼容处理）
+  - id: contract-breaking-undeterminable
+    when:
+      contract_breaking: [unchecked]
+    min_lane: critical
+    reason: 契约的改动引擎判定不了兼不兼容，按不兼容处理
+
   - id: spec-flags-compliance
     when:
       spec_security_answers_yes: true

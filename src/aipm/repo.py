@@ -302,6 +302,31 @@ def git_show(root: Path, rev: str, rel: str) -> bytes | None:
     raise GitFailure(("show", f"{rev}:{rel}"), "error", f"退出码 {r.returncode}：{err}")
 
 
+# 内置的三种契约的文件（contracts.py）。它们和 aipm.yaml 的 contracts.kinds 里每种契约的文件，都算进 paths.contracts
+BUILTIN_CONTRACT_FILES = ("contracts/api.openapi.yaml", "contracts/ui-manifest.yaml", "contracts/schema.sql")
+
+
+def with_contract_files(config: dict) -> dict:
+    """契约的三件事都跟着种类走（审查报告 G2）：谁能改契约文件（角色的可写范围、develop 期间不能改、变更请求的级别）、
+    通道规则里的 @contracts、审查的指纹，都按 paths.contracts 认。每种契约的文件都并进 paths.contracts，
+    一种新契约写在 contracts.kinds 里就自动受这些规则管，不会因为没写进 paths.contracts 而谁都能改、改了也不算契约改动。"""
+    if not isinstance(config, dict):
+        return config
+    kinds = (config.get("contracts") or {}).get("kinds") if isinstance(config.get("contracts"), dict) else None
+    extra = [f for k in kinds or [] if isinstance(k, dict) for f in (k.get("files") or []) if isinstance(f, str) and f.strip()] \
+        if isinstance(kinds, list) else []
+    paths = config.get("paths") if isinstance(config.get("paths"), dict) else {}
+    from .permissions import matches  # 避免循环导入
+
+    current = [str(x) for x in (paths.get("contracts") or [])] if isinstance(paths.get("contracts"), list) else []
+    merged = list(dict.fromkeys(current + [f for f in [*BUILTIN_CONTRACT_FILES, *extra] if not matches(f, current)]))
+    if merged == current:
+        return config
+    out = dict(config)
+    out["paths"] = {**paths, "contracts": merged}
+    return out
+
+
 @dataclass
 class Project:
     root: Path
@@ -315,7 +340,7 @@ class Project:
 
     @property
     def config(self) -> dict:
-        return load_yaml(self.root / "aipm.yaml") or {}
+        return with_contract_files(load_yaml(self.root / "aipm.yaml") or {})
 
     @property
     def lanes(self) -> dict:

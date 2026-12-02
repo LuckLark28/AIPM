@@ -9,6 +9,7 @@
   "vacuous-test": "ok",
   "flaky-old-test": "ok",
   "hollow-test": "ok",
+  "contract-declared-compatible": "ok",
   "_incident_drill": {
     "fix_outcome": "fixed",
     "fix_release_via": "policy",

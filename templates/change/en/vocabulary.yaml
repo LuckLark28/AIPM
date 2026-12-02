@@ -1,0 +1,6 @@
+# Answers the engine recognises in documents written from these templates (docs/design/02-engine.md section 24).
+# Case-insensitive, matched at the start of the answer ("No, because ..." counts as "no"; "none" is not "no").
+# Quote keys and words: unquoted yes / no are read as booleans by YAML.
+"yes": ["yes"]
+"no": ["no"]
+"none": ["none", "n/a", "no new dependencies"]

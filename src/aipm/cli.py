@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, workspace
 from . import state as store
 from . import cr as crs
-from . import develop, gates, guard, lanes, md, permissions, quality, review, signing, units
+from . import develop, docs, gates, guard, lanes, md, permissions, quality, review, signing, units
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -54,8 +54,9 @@ def render_results(results: list[gates.Result]) -> str:
 
 # ---------- 状态推进 ----------
 
-def _from_template(name: str) -> str:
-    return (resource_root() / "templates" / "change" / name).read_text(encoding="utf-8")
+def _from_template(name: str, project: Project | None = None) -> str:
+    """变更文档的模板：aipm.yaml 的 docs.templates 指定的那一套（内置中文、内置英文或项目自己的，审查报告 G7）。"""
+    return docs.template(project, name)
 
 
 def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
@@ -63,20 +64,20 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
     notes = []
     title = status["title"]
     if stage == "design" and not change.path("spec.md").exists():
-        text = _from_template("spec.md").replace("# Spec：<标题>", f"# Spec：{title}")
+        text = docs.fill_title(_from_template("spec.md", change.project), title)
         text = md.set_front_matter(text, "change_id", change.id)
         text = md.set_front_matter(text, "intent_sha256", sha256(change.path("intent.md")))
         change.path("spec.md").write_text(text, encoding="utf-8")
         notes.append("已创建 spec.md")
     if stage == "architect" and not change.path("tech-plan.md").exists():
-        text = _from_template("tech-plan.md").replace("# Tech Plan：<标题>", f"# Tech Plan：{title}")
+        text = docs.fill_title(_from_template("tech-plan.md", change.project), title)
         text = md.set_front_matter(text, "change_id", change.id)
         if change.path("spec.md").is_file():
             text = md.set_front_matter(text, "spec_sha256", sha256(change.path("spec.md")))
         change.path("tech-plan.md").write_text(text, encoding="utf-8")
         notes.append("已创建 tech-plan.md")
     if stage == "deploy" and not release.plan_path(change).exists():
-        text = _from_template(release.PLAN).replace("change_id: CHG-0000", f"change_id: {change.id}")
+        text = _from_template(release.PLAN, change.project).replace("change_id: CHG-0000", f"change_id: {change.id}")
         release.plan_path(change).write_text(text, encoding="utf-8")
         notes.append(f"已创建 {release.PLAN}：由 releaser 填写发布和回滚方案")
     if stage == "develop":
@@ -249,7 +250,7 @@ def _create_change(args) -> dict:
     change.dir.mkdir(parents=True, exist_ok=True)
 
     template = lane.get("intent_template") or ("intent-lite.md" if hotfix else "intent.md")
-    text = _from_template(template).replace("<标题>", args.title, 1)
+    text = docs.fill_title(_from_template(template, project), args.title)
     for key, value in (("change_id", change_id), ("title", args.title), ("origin", args.origin),
                        ("origin_refs", args.ref or [])):
         text = md.set_front_matter(text, key, value)
@@ -258,10 +259,10 @@ def _create_change(args) -> dict:
         rollback = {"attempted": "已尝试回滚，没有解决", "inapplicable": "回滚不适用",
                     "rolled_back": "已自动回滚，线上已退回发布之前的版本；修复之后重新发布"}[args.rollback]
         evidence = "".join(f"\n- {line}" for line in incident.evidence_lines({"incident": found})) if found else ""
-        text = (text.replace("## 1. 问题\n", f"## 1. 问题\n\n线上故障：{args.title}。{rollback}。\n{evidence}\n", 1)
-                .replace("## 2. 依据\n", "## 2. 依据\n\n线上故障，走 hotfix 通道。\n", 1)
-                .replace("### SC-1 <名称>", "### SC-1 故障不再发生", 1)
-                .replace("- 表述：\n", "- 表述：故障场景不再复现\n", 1))
+        # 按小节和字段的标识填（G7）：模板是哪种语言都填得进去
+        text = docs.append_to_section(text, "intent.md", "problem", f"线上故障：{args.title}。{rollback}。\n{evidence}")
+        text = docs.append_to_section(text, "intent.md", "basis", "线上故障，走 hotfix 通道。")
+        text = docs.fill_block_field(docs.fill_block_title(text, "SC-1", "故障不再发生"), "SC-1", "statement", "故障场景不再复现")
         trace = {
             "change_id": change_id,
             "success_criteria": [{"id": "SC-1", "statement": "故障场景不再复现", "measurable": False,
@@ -297,7 +298,7 @@ def _create_change(args) -> dict:
     # 信号由这个变更处理了。事故的修复：信号仍然指向引起它的那个变更，修复记在事故的后续记录和修复变更的 incident 里
     maintain.mark_handled(project, args.ref or [], found["responsible"]["change"] if found else change_id)
 
-    notes, docs = [], f"changes/{change_id}"
+    notes, doc_dir = [], f"changes/{change_id}"
     if project.uses_git:
         notes.append(f"变更的工作区：{change.workspace}（分支 {branch}，从 {project.base} 切出）。文档、代码和提交都在那里，主检出不用切换分支")
     else:
@@ -305,7 +306,7 @@ def _create_change(args) -> dict:
     where = f"在 {change.workspace} 里"
     text = "\n".join([f"已创建 {change_id}：{change.dir}/",
                       f"下一步：{where}提交这些文件，然后运行 aipm develop start --change {change_id}" if hotfix else
-                      f"下一步：{where}填写 {docs}/intent.md 和 trace.yaml 的 success_criteria，提交后运行 aipm submit --change {change_id}",
+                      f"下一步：{where}填写 {doc_dir}/intent.md 和 trace.yaml 的 success_criteria，提交后运行 aipm submit --change {change_id}",
                       *notes])
     return {"change_id": change_id, "dir": str(change.dir), "workspace": str(change.workspace), "notes": notes, "text": text}
 
@@ -1283,15 +1284,20 @@ def cmd_contract_diff(args) -> int:
     rev = args.base or lanes.fork_point(change)
     if rev is None:
         raise AipmError("找不到对比的起点。用 --base 指定一个提交，或确认主干分支存在。")
-    breaking = contracts.breaking_since(change, rev)
-    lines = [f"{change.id}：契约相对 {rev[:8]} 的改动"]
-    lines += [f"  不向后兼容 {rel}：{item}" for rel, items in breaking.items() for item in items] or ["  没有不向后兼容的改动"]
+    found = contracts.compare(change, rev)
+    breaking = {f.label: f.problems for f in found}
+    known, _ = contracts.kinds(project)
+    lines = [f"{change.id}：契约相对 {rev[:8]} 的改动（契约种类：" +
+             "、".join(k.name + ("" if k.checked else "［没有兼容性核对，改动一律按不兼容处理］") for k in known) + "）"]
+    lines += [f"  {'判定不了，按不兼容处理' if f.undetermined else '不向后兼容'} {f.label}：{item}" for f in found for item in f.problems] \
+        or ["  没有不向后兼容的改动"]
     problems, notes = ([], [])
     if args.conformance:
         problems, notes = contracts.conformance(change)
         lines += [f"  不一致：{p}" for p in problems] + [f"  {n}" for n in notes]
-    emit(args, {"change_id": change.id, "base": rev, "breaking": breaking, "conformance_problems": problems, "notes": notes},
-         "\n".join(lines))
+    emit(args, {"change_id": change.id, "base": rev, "breaking": breaking,
+                "undetermined": [f.label for f in found if f.undetermined], "kinds": [k.name for k in known],
+                "conformance_problems": problems, "notes": notes}, "\n".join(lines))
     return 1 if problems else 0
 
 
@@ -1905,10 +1911,11 @@ def cmd_stats(args) -> int:
     for r in data["by_model_role"]:
         lines.append(f"  {r['model']} / {r['role']} / {r['sessions']} / {r['failed']} / {r['no_progress']} / {r['resumed']} / {r['avg_turns'] or '—'} / "
                      f"{r['minutes']} / {r['cost_usd']:.2f} / {r['cache_write']} / {r['output']} / {quota(r['quota_used'])}")
-    lines += ["", "按变更：", "  变更 / 通道 / 模型 / 会话 / 美元 / 额度占用 / 审查轮数（每轮后剩余阻断） / 变更请求"]
+    lines += ["", "按变更：", "  变更 / 通道 / 模型 / 会话 / 美元（读不出用量的会话：次数和估算） / 额度占用 / 审查轮数（每轮后剩余阻断） / 变更请求"]
     for r in data["by_change"]:
         crs_text = "，".join(f"{k}×{v}" for k, v in (r.get("change_requests") or {}).items()) or "无"
-        lines.append(f"  {r['change']} / {'→'.join(r['lanes']) or '—'} / {'、'.join(r['models'])} / {r['sessions']} / {r['cost_usd']:.2f} / "
+        unread = f"（读不出 {r['usage_unreadable']} 次，估 {r['cost_assumed_usd']:g}）" if r.get("usage_unreadable") else ""
+        lines.append(f"  {r['change']} / {'→'.join(r['lanes']) or '—'} / {'、'.join(r['models'])} / {r['sessions']} / {r['cost_usd']:.2f}{unread} / "
                      f"{quota(r['quota_used'])} / {r['review_rounds']}（{r['blockers_after_each_review']}） / {crs_text}")
     i = data["interventions"]
     lines += ["", f"人工介入：角色上报 {i['escalations']} 次（人回答 {i['answers']} 次），引擎交给人（暂停）{i['handoffs']} 次；"
@@ -2001,12 +2008,15 @@ def _dispatch(args, project: Project) -> int:
             j.details += errors.get(f"{j.change_id}:{j.unit or j.role}", [])
         costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
         for cid in sorted(c for c in costly if c):
-            total, limit = agents.spent(project, cid), conf["max_cost_usd_per_change"]
-            why = f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元"
-            agents.pause(project, cid, why, gate=handoff.COST, quote=f"agents.max_cost_usd_per_change = {limit}，已花 {total:.2f} 美元",
+            total, limit = agents.charged(project, cid), conf["max_cost_usd_per_change"]
+            meter = agents.unmetered(project, cid)
+            guess = (f"（其中 {meter['sessions']} 次会话读不出用量，按 agents.usage.unreadable_session_usd 估了 {meter['usd']:g} 美元）"
+                     if meter.get("sessions") else "")
+            why = f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元{guess}"
+            agents.pause(project, cid, why, gate=handoff.COST, quote=f"agents.max_cost_usd_per_change = {limit}，已花 {total:.2f} 美元{guess}",
                          commands=[f"aipm stats --change {cid}", f"aipm resume --change {cid} --reason \"<为什么值得继续>\"（费用清零后继续）",
                                    f"aipm cancel --change {cid} --reason \"<理由>\""], states=("in_progress",))
-            lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
+            lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元{guess}，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
         # 审查谈不拢（轮数用完）由审查的闸门（D4、A4、V10）归给人，和别的闸门失败一样交给人（owners.hand_over）
         stuck: dict = {}
         edited = {}
@@ -2075,9 +2085,13 @@ def _dispatch(args, project: Project) -> int:
                 entry["results"].append({"key": j.key, "ok": False, "handed_off": True, "paused": True, "note": note, "skipped": note})
         if sessions and not conf.get("command"):
             raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
-        if sessions and "AIPM_CLAUDE_SETTINGS" not in conf["command"]:
-            lines.append("  注意：agents.command 没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"，会话不受引擎的 Bash、读写守卫约束"
-                         "（见 docs/design/02-engine.md 第 14 节）")
+        guarded = agents.protections(project)
+        if sessions and not guarded["hooked"]:
+            # 换了启动命令、或命令没有把引擎的 hook 交给会话：不假装受保护，说清楚哪些还在、哪些不在（审查报告 G8，第 24 节）
+            lines.append(f"  注意：{guarded['why']}，会话不受引擎的 Bash、读写守卫约束（见 docs/design/02-engine.md 第 14、24 节）。")
+            lines += [f"    不在了：{x}" for x in guarded["lost"]]
+            lines += [f"    仍然在：{x}" for x in guarded["kept"]]
+            entry["unguarded"] = guarded["why"]
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
             results = list(pool.map(lambda j: agents.launch(project, j), sessions))
         if sessions:  # 会话可能改了被 git 忽略的文件（提交和干净与否看不出来）：之前的检查结果不再复用（审查报告 G5）
@@ -2091,6 +2105,8 @@ def _dispatch(args, project: Project) -> int:
                 _mark_answers_delivered(project)
             outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
             cost = f"，{result['cost_usd']:.2f} 美元（{result['model']}，{result['turns']} 轮）" if result.get("cost_usd") is not None else ""
+            if result.get("usage") == "unreadable":  # 如实标明：读不出不是 0 美元
+                cost = f"，用量读不出（{result.get('usage_problem')}），按 {result.get('cost_assumed_usd'):g} 美元计入费用上限"
             count, hit = agents.record(project, job, result)
             quota = agents.quota_text(result.get("quota"), result.get("quota_used"))
             who = job.role if not job.unit or job.unit == job.role else f"{job.role}（{job.unit}）"
@@ -2106,8 +2122,8 @@ def _dispatch(args, project: Project) -> int:
         lines += [f"  {n}" for n in incident.sync(project)]
         store.checkpoint(f"第 {number} 轮")  # 一轮可能要几十分钟，不等整个调度结束才让别处看到
     final = agents.load_state(project)
-    emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "quota": final.get("_quota") or {},
-                "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
+    emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "unmetered": final.get("_unmetered") or {},
+                "quota": final.get("_quota") or {}, "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
     return 0
 
 

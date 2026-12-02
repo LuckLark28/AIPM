@@ -330,6 +330,11 @@ def brief(change: Change, cr_id: str) -> Path:
     shutil.copyfile(change.path("spec.md"), out / "spec.md")
     if (ws / "contracts").is_dir():
         shutil.copytree(ws / "contracts", out / "contracts")
+    from . import contracts  # 避免循环导入
+    for rel in contracts.files_now(change, permissions.named(change.project.config, "contracts")):
+        if not (out / rel).exists():  # 别的种类的契约（审查报告 G2）可能不在 contracts/ 下：按原来的相对路径放进来
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ws / rel, out / rel)
     dump_yaml(cr, out / f"{cr_id}.yaml")
 
     test = next(t for t in change.trace["tests"] if t["id"] == cr["disputed_test"])

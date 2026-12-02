@@ -8,30 +8,40 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from . import md, permissions
+from . import docs, md, permissions
 from .repo import Change, git
 
-DEPENDENCY_FIELD = "新增外部依赖或服务"
-NO_DEPENDENCY = {"无", "没有", "none", "None", "无。"}
+DEPENDENCY_FIELD = "新增外部依赖或服务"  # 旧的中文字段名（说明里用）；引擎按字段的标识 @new-dependencies 认（docs.py）
 
 
-def plan_sections(change: Change) -> list[tuple[str, str]]:
-    text = change.read("tech-plan.md") or ""
-    return md.sections(md.split_front_matter(text)[1])
+def plan_doc(change: Change) -> "docs.Doc":
+    return docs.of(change, "tech-plan.md")
 
 
 def declared_breaking(change: Change) -> list[str]:
-    """tech-plan“契约改动”表里声明为不向后兼容的文件。"""
-    rows = md.table_rows(md.find_section(plan_sections(change), "契约改动") or "")
-    return [r[0] for r in rows if len(r) >= 3 and r[2].startswith("否")]
+    """tech-plan @contract-changes 一节（“契约改动”）表里声明为不向后兼容的文件。“否”这类词从模板的词表里认。"""
+    rows = md.table_rows(plan_doc(change).section("contract-changes") or "")
+    no = docs.vocabulary(change.project)["no"]
+    return [r[0] for r in rows if len(r) >= 3 and docs.says(r[2], no)]
 
 
-def actual_breaking(change: Change) -> dict[str, list[str]]:
-    """契约相对主干分叉点的不兼容改动，按文件分组。判定不了时为空。"""
+def contract_findings(change: Change) -> list:
+    """契约相对主干分叉点的不兼容改动（contracts.Finding），含判定不了的。找不到分叉点时为空（G2 另外按判定不了处理）。"""
     from . import contracts  # 避免循环导入
 
     fork = fork_point(change)
-    return _once(change, "breaking", lambda: contracts.breaking_since(change, fork)) if fork else {}
+    return _once(change, "breaking", lambda: contracts.compare(change, fork)) if fork else []
+
+
+def actual_breaking(change: Change) -> dict[str, list[str]]:
+    """契约相对主干分叉点的不兼容改动，按文件（或种类）分组。核对判定不了的也在里面：按不兼容处理（审查报告 G2）。"""
+    return {f.label: f.problems for f in contract_findings(change)}
+
+
+def undetermined_contracts(change: Change) -> list[str]:
+    """契约的兼容性核对本身失败了（超时、出错、输出读不懂、配置写错）：除了按不兼容处理，还要交给人看。"""
+    return [f"契约 {f.label} 的兼容性判定不了：{p}。修好核对命令或配置之后 aipm resume" for f in contract_findings(change)
+            if f.undetermined for p in f.problems]
 
 
 def breaking_summary(change: Change) -> list[str]:
@@ -43,11 +53,11 @@ def breaking_summary(change: Change) -> list[str]:
 
 
 def declared_dependencies(change: Change) -> str | None:
-    """tech-plan 里声明的新增外部依赖。没填返回 None，声明没有返回空字符串。"""
-    value = md.fields(md.find_section(plan_sections(change), "契约改动") or "").get(DEPENDENCY_FIELD)
+    """tech-plan 里声明的新增外部依赖（字段 @new-dependencies）。没填（或同一个字段写了两次）返回 None，声明没有返回空字符串。"""
+    value = plan_doc(change).fields("contract-changes").get("new-dependencies")
     if md.is_blank_value(value):
         return None
-    return "" if value.strip() in NO_DEPENDENCY else value.strip()
+    return "" if docs.is_none(value, change.project) else value.strip()
 
 
 # 一次校验里会反复问同样的问题（分叉点、改了哪些文件），期间仓库不会变，所以只算一次。
@@ -180,11 +190,10 @@ def unconfirmed_lite_conditions(change: Change) -> list[str]:
     不用等到技术方案里真的出现了越界的改动才发现。"""
     if not is_lite_intent(change):
         return []
-    text = change.read("intent.md") or ""
-    sections = md.sections(md.split_front_matter(text)[1])
-    if not md.has_content(md.find_section(sections, "问题")):
+    doc = docs.of(change, "intent.md")
+    if not md.has_content(doc.section("problem")):
         return []  # 还是模板，没人写过：每一项都没勾不代表不满足
-    return md.open_questions(md.find_section(sections, "确认不触及"))
+    return doc.unchecked("lite-confirm")
 
 
 def new_acceptance_criteria(change: Change) -> list[str]:
@@ -248,16 +257,28 @@ def _evaluate_escalation(change: Change, key: str, value) -> str | None:
         hit = new_acceptance_criteria(change) if "acceptance_criteria" in (value or []) else []
         return f"新增了验收标准 {'、'.join(hit)}" if hit else None
     if key == "contract_breaking":
-        hit = [f for f in declared_breaking(change) if "schema" in f]
-        hit += actual_breaking(change).get("contracts/schema.sql", []) if "schema" in (value or []) else []
-        return f"数据模型有不向后兼容的改动：{'、'.join(hit[:3])}" if hit else None
+        # 值是契约种类的名字（内置的 api、ui、schema，和 aipm.yaml 的 contracts.kinds 里的），“*” 是任何种类，
+        # unchecked 是引擎判定不了的：没有配置兼容性核对的种类、不属于任何种类的契约文件、核对本身失败的（G2：判定不了按不兼容处理）
+        from . import contracts  # 避免循环导入
+        wanted = [str(v) for v in (value or [])]
+        hit = [f for f in declared_breaking(change) if contracts.kind_matches(change.project, f, wanted)
+               or ("schema" in wanted and "schema" in f)]  # 旧写法：声明的文件名里有 schema 就算
+        for f in contract_findings(change):
+            names = [f.kind] if f.kind != contracts.UNCLASSIFIED else []
+            if ("*" in wanted or any(n in wanted for n in names) or ("unchecked" in wanted and f.undetermined)
+                    or any(contracts.kind_matches(change.project, rel, wanted) for rel in f.files)):
+                hit += [f"{f.label}：{x}" for x in f.problems]
+        if not hit:
+            return None
+        return (f"数据模型有不向后兼容的改动：{'、'.join(hit[:3])}" if wanted == ["schema"] else
+                f"契约（{'、'.join(wanted)}）有不向后兼容的改动：{'、'.join(hit[:3])}")
     if key == "lite_intent_unconfirmed":
         hit = unconfirmed_lite_conditions(change)
         return f"简版需求的“确认不触及”里有没有确认的项：{'；'.join(hit)}" if value and hit else None
     if key == "spec_security_answers_yes":
-        text = change.read("spec.md") or ""
-        section = md.find_section(md.sections(md.split_front_matter(text)[1]), "安全与合规") or ""
-        hit = [r[0] for r in md.table_rows(section) if len(r) >= 2 and r[1].startswith("是")]
+        section = docs.of(change, "spec.md").section("security") or ""
+        yes = docs.vocabulary(change.project)["yes"]
+        hit = [r[0] for r in md.table_rows(section) if len(r) >= 2 and docs.says(r[1], yes)]
         return f"spec 的安全与合规一节回答为“是”：{'、'.join(hit)}" if value and hit else None
     return _evaluate(change, key, value)
 
@@ -287,9 +308,9 @@ def limit_violations(change: Change) -> list[str]:
                 out.append("还没有回归测试：trace.yaml 里登记的测试文件都不在本次改动中")
         elif item == "rollback_plan":
             if change.read("tech-plan.md") is not None:
-                f = md.fields(md.find_section(plan_sections(change), "数据迁移与回滚") or "")
-                if md.is_blank_value(f.get("回滚步骤")):
-                    out.append("tech-plan 没有填写回滚步骤")
+                f = plan_doc(change).fields("migration-rollback")
+                if md.is_blank_value(f.get("rollback-steps")):
+                    out.append("tech-plan 没有填写回滚步骤（@rollback-steps）")
         # staged_rollout 在 deploy 阶段核对
     return out
 
@@ -317,8 +338,8 @@ def _verify(change: Change) -> dict:
         if lane_rank(change, e["min_lane"]) > lane_rank(change, required):
             required = e["min_lane"]
     needed = [e for e in escalations if lane_rank(change, e["min_lane"]) > lane_rank(change, current)]
-    # 会被升级解决的限制不再重复报告
-    violations = [] if required != current else limit_violations(change)
+    # 会被升级解决的限制不再重复报告。契约判定不了的（核对命令出错、超时……）升级解决不了，总要报告、归人
+    violations = ([] if required != current else limit_violations(change)) + undetermined_contracts(change)
     return {"lane": current, "determinable": True, "required": required, "escalations": needed, "violations": violations}
 
 

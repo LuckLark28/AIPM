@@ -78,18 +78,18 @@
 
 | ID | 阶段 | 检查内容 | 归属（没通过时归谁，第 19 节） |
 |---|---|---|---|
-| `P1` | plan | `intent.md` 四个必答小节非空 | planner |
+| `P1` | plan | `intent.md` 四个必答小节非空；文档的结构没有问题（小节和字段的标识不重复、写对了地方，第 24 节） | planner |
 | `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因。有 maintain 阶段的通道里，不可度量的还要写明评估人和评估时间 | planner |
 | `P3` | plan | “AI 做的假设”“待定问题”两节存在 | planner |
 | `D1` | design | 每条 SC 被至少一条 AC 覆盖 | designer |
-| `D2` | design | 每条 AC 有前置条件、操作、预期结果 | designer |
-| `D3` | design | 待定问题为空 | 人（走审批：提交时转给人回答） |
+| `D2` | design | 每条 AC 有前置条件、操作、预期结果（按字段的标识认，第 24 节）；spec 的结构没有问题 | designer |
+| `D3` | design | 待定问题为空：`@open-questions` 那一节，加上文档里别处没勾的复选框（第 24 节） | 人（走审批：提交时转给人回答） |
 | `D4` | design | spec 经独立审查（第 22 节）：intent 的每条成功标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，审查之后 spec、intent、追溯链没有再改（等审批时人只回答了待定问题除外）；审查记录和流转记录对得上 | 拆开（`split:review`）：没审、在等、内容变了、审查者漏了条目或依据核对不上 → 引擎请 reviewer 审；不满足、阻断意见 → designer；轮数用完、记录被绕过引擎改过 → 人 |
-| `A1` | architect | 追溯链完整（协议层第 5 节的七条规则）；列出了工作单元时，单元和任务的写法对得上、任务不依赖别的单元的任务（第 23 节） | architect |
-| `A2` | architect | 契约文件语法合法 | architect |
+| `A1` | architect | 追溯链完整（协议层第 5 节的七条规则）；列出了工作单元时，单元和任务的写法对得上、任务不依赖别的单元的任务（第 23 节）；tech-plan 的结构没有问题（第 24 节） | architect |
+| `A2` | architect | 内置的三种契约文件语法合法（配置的种类没有语法检查，第 24 节） | architect |
 | `A3` | architect | 并行任务的文件范围不重叠；列出了工作单元时，不同单元的任务有依赖也不能重叠（第 23 节） | architect |
 | `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、spec 的每条验收标准（没有 spec 的通道是 intent 的每条成功标准）都有满足的结论和能核对的依据（第 22 节）、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 | 同 D4（不满足、阻断意见 → architect；来回由审查轮数限制，不算返工） |
-| `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 | architect |
+| `A5` | architect | 契约有破坏性变更时（方案的声明，或按种类核对出来的；判定不了的也算，第 24 节），tech-plan 里有迁移和回滚方案 | architect |
 | `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 | architect |
 | `V1` | develop | 全部任务状态为完成 | 任务的角色 |
 | `V2` | develop | 全部测试通过 | 稳定失败归实现类的工作单元：认得出失败的是这次的哪些测试时，归任务覆盖了它们所验证的验收标准的单元，认不出时全部（没有实现类的单元时归人，第 23 节）；这次变更自己的测试偶发归写它的角色；以前的测试偶发放过，超过上限或分不清是哪个测试归人 |
@@ -103,13 +103,13 @@
 | `Q<n>` | 配置的阶段 | `aipm.yaml` 的 `quality_gates` 里配置的检查（构建、静态检查、类型检查、依赖和安全扫描……），命令退出码为 0 即通过，超时算失败（第 22 节） | 配置里每一项的 `owner`（`role:<角色>` 或 `human`，没有默认值）；配置写错了归人 |
 | `V8` | develop | 以前的变更交付的测试都还在。别的变更登记过、离开 develop 时核对通过、并且在这次变更的起点（`baseline_commit`）里已有的每个测试：文件必须还在；文件被这次变更改过的，单独跑一遍，属于它（按唯一编号认，第 23.4 节）的用例必须还在、通过、没有被跳过。新测试在 `trace.yaml` 里用 `replaces: ["CHG-0001:TS-02"]` 声明取代的不再要求。`V7` 只看这次变更自己登记的测试，任务范围里的旧测试文件被掏空它看不到 | 按测试文件找到任务范围包含它的工作单元（验证类优先）；找不到的归人 |
 | `R1` | deploy | 回归测试通过（`commands.test`） | 人（稳定失败、这次的测试偶发都归人；以前的测试偶发放过，超过上限归人） |
-| `R2` | deploy | 实现与契约一致。契约存在却没法核对，又没有在配置里明确放弃的，算失败 | 人 |
+| `R2` | deploy | 实现与契约一致：内置的三种按 7.0，配置的种类运行它的 `conform`（第 24 节）。契约存在却没法核对（含不属于任何种类的契约文件），又没有在配置里明确放弃的，算失败 | 人 |
 | `R3` | deploy | AI 配置相对主干有变化时，对当前这份配置的完整回归已达标 | 人（要人或 CI 运行 aipm eval run） |
 | `R4` | deploy | 通道要求时（critical），tech-plan 里有回滚步骤和灰度步骤 | 人（方案已批准） |
 | `R5` | deploy | 有发布方案；发布和回滚命令非空；引用的脚本存在且已提交（直接执行和经 bash、python 等解释器执行都认得，只看命令里的第一个脚本）；有回滚步骤说明；配置了回滚演练时演练通过 | releaser |
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 | status.yaml 的问题归人；trace.yaml 的归这个阶段写它的角色（planner、designer、architect），别的阶段归人 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 | 人 |
-| `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过；在仓库里却找不到主干（或和它没有共同的祖先）时失败，不跳过（第 20 节） | 命中升级规则归引擎（升级通道）；违反当前通道的硬限制、判定不了的归人 |
+| `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制，契约的兼容性核对没有失败。不在 git 仓库里时跳过；在仓库里却找不到主干（或和它没有共同的祖先）时失败，不跳过（第 20 节）；契约的核对命令超时、出错、输出读不懂时失败（第 24 节） | 命中升级规则归引擎（升级通道）；违反当前通道的硬限制、判定不了的（含契约的核对失败）归人 |
 | `G3` | 全部 | 审批记录能当真：人写的批准、驳回、发布确认有登记审批人的有效签名，签的就是这条记录的变更、阶段和文档版本或提交；因变更请求落实而记的批准和那个请求落实时的文件版本对得上；引擎按 `auto_release` 策略记的发布确认（`via: policy`）带着当时的策略和条件、核对得过（17.3）；通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准（第 15 节） | 人 |
 
 ## 4. agent 角色和权限
@@ -130,7 +130,7 @@
 |---|---|---|---|
 | planner | plan | 信号、候选、历史变更 | `intent.md`，`trace.yaml` 的 SC 部分 |
 | designer | design | `intent.md` | `spec.md`，`trace.yaml` 的 AC 部分 |
-| architect | architect；develop 阶段仅在有已采纳的 CR 时 | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分。develop 阶段能改到哪一层取决于已采纳 CR 的级别 |
+| architect | architect；develop 阶段仅在有已采纳的 CR 时 | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/` 和 `aipm.yaml` 的 `contracts.kinds` 列出的契约文件（只有它能写，第 24 节）、`trace.yaml` 的其余部分。develop 阶段能改到哪一层取决于已采纳 CR 的级别 |
 | reviewer | design、architect、develop（独立审查：spec、技术方案、代码；develop 里也裁决 L1、L2 变更请求） | 变更的工作区：上游文档、方案、契约、实现、测试；读不到别的角色的会话记录 | 不写文件，不运行项目配置的程序（`agents.bash` 对它不生效）；逐条的结论和意见用 `aipm review` 交给引擎记录（第 22 节） |
 | dev | develop | 上游文档、契约、代码 | 任务声明范围内的实现代码；CR |
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
@@ -186,6 +186,7 @@ hook 不放在项目的 `.claude/settings.json` 里：那份文件在会话自�
 | 规则 | hook | CI |
 |---|---|---|
 | develop 阶段不改上游文档和契约 | 是 | `V5` |
+| 契约（每种契约的文件）只有 architect 能改，哪怕落在别的角色的可写范围里 | 是，不看配置（第 24 节） | `V5` |
 | dev 不改测试 | 是 | `V4` |
 | test、e2e 不改实现 | 是 | `V4` |
 | 任何 agent 不改已有迁移文件 | 是 | `V4` |
@@ -252,6 +253,8 @@ reasoning: ……
 “AI 配置”指：CLAUDE.md、技能文件、hook 配置、agent 提示词、`aipm.yaml`、`lanes.yaml`。
 
 ### 7.0 契约检查的实现
+
+下面是内置的三种契约（`api`、`ui`、`schema`）。别的种类（gRPC、消息、命令行……）写在 `aipm.yaml` 的 `contracts.kinds` 里，兼容性和一致性由项目的命令判定，判定不了的按不兼容处理，见第 24 节。
 
 **兼容性**（契约新版本相对旧版本）。用于变更请求落实、通道升级、技术方案的条件审批和 `A5`：
 
@@ -391,7 +394,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 ### 11.2 怎么启动
 
 - 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自工作单元的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、develop 的会话还有 `AIPM_UNIT`（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
-- 会话只拿到白名单里的环境变量，在自己的进程组里运行，超时时连同它启动的进程一起结束（第 14 节）。命令里没有用 `--settings "$AIPM_CLAUDE_SETTINGS"` 时，调度器在输出里提示：会话不受引擎的守卫约束。
+- 会话只拿到白名单里的环境变量，在自己的进程组里运行，超时时连同它启动的进程一起结束（第 14 节）。命令里没有用 `--settings "$AIPM_CLAUDE_SETTINGS"`、或 `agents.guard` 写的不是 `claude-code` 时，调度器每次启动会话之前在输出里逐条写明哪些保护不在了、哪些还在（24.4），埋点记 `guarded: false`。
 - 提示词由两部分拼成：角色的提示词，加上这一次的任务说明（哪个变更、要做什么、相关信息）。
 - 角色的提示词在项目的 `prompts/` 目录里，`aipm init` 会复制一份默认的。它们属于 AI 配置：agent 不能修改，改动会触发 AI 配置回归。
 - 每次会话的输出存到 `.aipm/agents/logs/`。
@@ -451,10 +454,10 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 |---|---|
 | 按通道选模型 | `agents.lane_models`：critical 通道全程用 Fable，其余通道用 Opus；planner 和 triager 在定通道之前工作，固定用 Fable（`agents.models`）。一个变更全程一种模型，会话之间才能共用缓存。通道被升级后，之后的会话自动换模型。思考深度仍按角色配（`agents.efforts`） |
 | 埋点 | 每次会话、每个引擎动作、每次暂停或暂缓都往 `.aipm/state/agents/events.jsonl`（状态分支，和状态的流转是同一份记录，第 18 节）追加一行：角色、通道、阶段、配置的和实际的模型、思考深度、轮数、用时、token、费用、额度、是否有进展、是否接续、会话后剩余的阻断数。`aipm stats` 把它汇总成三张表：按模型和角色、按变更、需要注意的事（失败、超时、无进展、暂停、审查超过一轮）。换模型或调参数之前先看它 |
-| 记录每次会话的费用 | 启动命令带 `--output-format json` 时，引擎记下费用、轮数和 token 用量。接续的会话报告的费用是整个会话的累计值（Claude Code 2.1.277 起），引擎减去上次的累计值，只记本次的部分；token 用量和轮数本来就是本次的 |
+| 记录每次会话的费用 | 用量的格式可以换（`agents.usage`，24.3）：默认是 Claude Code 的，启动命令带 `--output-format json` 时，引擎记下费用、轮数和 token 用量；别的工具按约定的 `aipm-usage/1` 输出一行，或由项目的命令转换。读不出用量的会话如实记成“读不出”，按 `agents.usage.unreadable_session_usd` 计入费用上限，不当成 0。接续的会话报告的费用是整个会话的累计值（Claude Code 2.1.277 起），引擎减去上次的累计值，只记本次的部分；token 用量和轮数本来就是本次的 |
 | 记录订阅额度的占用 | 启动命令用 `--output-format stream-json --verbose` 时，会话会报告 5 小时和 7 天两个窗口的占用比例。引擎记下最新值，以及每次会话、每个变更让它涨了多少。额度是整个账号共用的，并行的会话和其他客户端的用量都会算进来，单次会话的数只是近似。美元是按 API 单价换算的参考值，订阅账号不按它扣款 |
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
-| 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定 |
+| 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定。计入的是报告了的费用加上读不出用量的会话的估算（24.3），暂停原因里写明其中估算的部分 |
 | 不白启动 | 待办箱修掉了“做完了却被重复启动”；无进展检测兜底 |
 | 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。失败或超时的会话不接续。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节） |
 | 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成 |
@@ -820,7 +823,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 ### 14.5 挡得住什么，挡不住什么
 
-hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统级的沙箱。
+hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统级的沙箱。启动命令换成别的工具（没有 hook 机制）时，下面“挡得住”的这些都不在了，调度器每次启动会话前写明（24.4）。
 
 挡得住：会话直接用 Bash 运行清单外的程序、用 shell 语法间接运行程序、用 git 改配置或读别的分支、用 Bash 或读文件工具碰工作区以外的路径、运行人的命令；会话自己改掉或绕开 hook 配置。
 
@@ -1245,7 +1248,7 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 
 ### 20.1 检查命令只有一个执行入口（G4）
 
-**检查命令** = 引擎为了下结论而运行的项目命令，执行的是 agent 写的代码：`commands.test`（`V2`、`R1`）、`commands.test_report`（`V7`、`V8`、`V9`）、`commands.mutation`（`V7` 的变异检查）、`commands.export_openapi` 和 `check_schema`（`R2`）、发布方案的回滚演练（`R5`）、`evals.test_command`（AI 配置回归）、`quality_gates` 里配置的检查（`Q*`，第 22 节）。它们都经过 `checks.run`，引擎的别处不运行它们。
+**检查命令** = 引擎为了下结论而运行的项目命令，执行的是 agent 写的代码：`commands.test`（`V2`、`R1`）、`commands.test_report`（`V7`、`V8`、`V9`）、`commands.mutation`（`V7` 的变异检查）、`commands.export_openapi` 和 `check_schema`（`R2`）、发布方案的回滚演练（`R5`）、`evals.test_command`（AI 配置回归）、`quality_gates` 里配置的检查（`Q*`，第 22 节）、契约种类的 `compat` 和 `conform`（`G2`、`A5`、`R2`）和把会话的输出转换成用量的 `agents.usage.command`（第 24 节，后者处理的是 agent 的输出）。它们都经过 `checks.run`，引擎的别处不运行它们。
 
 | 类别 | 是什么 | 环境变量 | 在哪里执行 |
 |---|---|---|---|
@@ -1680,6 +1683,147 @@ develop 的失败落到工作单元上（`owners.route` 的归属 `unit:<单元>
 - 用例匹配要知道用例在哪个文件：测试框架既不写文件、`classname` 也对不上路径，又一次运行了几个文件时，只有编号的旧写法和 `cases` 的短名字都认不出（失败，说明要用唯一编号或写全 `classname::name`），不会认错。
 - 以前交付的测试只写了编号、又和这次变更的测试同号同文件时，这次的测试必须用唯一编号或 `cases`，旧的用例不用改名。项目想把旧用例也改成唯一编号，要由一个变更登记 `replaces`。
 - 偶发失败的旧记录（只有用例）和新记录（唯一编号）按用例对得上时才合在一起数。
+
+## 24. 契约的种类、文档的标识、用量的格式（G2、G7、G8）
+
+审查报告第 8 批的第二部分：契约写死为三个文件（OpenAPI、页面清单、SQL），gRPC、消息、命令行、SDK、移动端这类项目没有位置（G2）；文档靠固定的中文小节名解析（G7）；用量和额度只认 Claude Code 的输出（G8）。实现在 `src/aipm/contracts.py`（契约的种类和核对）、新模块 `src/aipm/docs.py`（文档的结构）、`src/aipm/agents.py`（用量的格式、保护的说明）；契约文件并进 `paths.contracts` 的地方在 `repo.with_contract_files`。
+
+### 24.1 契约的种类（G2）
+
+内置三种，不用写：`api`（`contracts/api.openapi.yaml`）、`ui`（`contracts/ui-manifest.yaml`）、`schema`（`contracts/schema.sql`），兼容性和一致性的核对和以前一样（7.0）。别的种类写在主检出的 `aipm.yaml` 里：
+
+```yaml
+contracts:
+  kinds:
+    - name: cli                                   # lanes.yaml 的 contract_breaking、conformance.skip 里用这个名字
+      files: ["contracts/cli.json"]               # 这种契约的文件（相对项目根目录，可以用通配符，不限于 contracts/ 下）
+      compat: "python3 scripts/contract_cli.py compat {old} {new} {files}"
+      conform: "python3 scripts/contract_cli.py conform --run 'python3 -m textkit' {files}"
+      timeout_seconds: 120
+```
+
+- **兼容性**（`compat`）：在变更的工作区里经 `checks.run` 运行（检查命令的唯一入口，白名单环境变量，`checks.wrapper` 照样生效）。`{old}`、`{new}` 是两个目录，按原来的相对路径放着这种契约在比较的起点（通道校验是主干分叉点，变更请求是采纳时的提交）和现在的全部文件，`{files}` 是改动了的文件。标准输出是一个 JSON `{"compatible": true|false, "problems": ["..."]}`，退出码 0（`schemas/contract-compat.schema.json`）。只在这种契约的文件有改动时运行。
+- **一致性**（`conform`，闸门 `R2`）：`{files}` 是这种契约现在的文件，退出码 0 即一致。
+- 项目级的核对脚本放在 agent 改不了的地方（不在任何角色的写入范围里），和变异检查的脚本一样：放在角色能写的路径里，被核对的角色就能改掉核对它的脚本。
+
+**判定不了不等于兼容**（不变量 1）：
+
+| 情况 | 兼容性 | 一致性（R2） |
+|---|---|---|
+| 内置种类 | 引擎自己核对（旧版本里没有的文件不算） | 和以前一样 |
+| 配置的种类，核对命令给出结论 | 按结论 | 按退出码 |
+| 配置的种类，没有写 `compat` | 任何改动（含新增、删除文件）都按不兼容处理 | — |
+| 配置的种类，没有写 `conform` | — | 失败，除非 `conformance.skip` 写了它的名字 |
+| `paths.contracts` 里、不属于任何种类的文件 | 任何改动都按不兼容处理（`unclassified`） | 失败，除非 `conformance.skip` 写了 `unclassified` |
+| 核对命令超时、退出码不是 0、输出不是约定的格式、自相矛盾（兼容却列了问题） | 按不兼容处理，**并且归人**：`G2` 失败（`判定不了`，`split:lane` 里归 human），修好之后 `aipm resume` | 失败 |
+| `contracts.kinds` 写错了（名字不合规、和内置或保留的名字重了、不认识的键、`files` 不对、超时不是正数） | 那一项不算进种类，按判定不了处理（不兼容、归人） | 失败，除非 `conformance.skip` 写了 `config` |
+
+“按不兼容处理”的后果和内置种类的不兼容改动一样：`lanes.actual_breaking` 里有它，所以 `A5` 要迁移和回滚方案、feature 通道的条件审批（`declared_breaking`）要人批准方案、agent 落实的契约类变更请求要人确认（`cr.apply`），`contract_breaking` 的升级规则按种类命中。
+
+**通道规则**：`contract_breaking` 的值是种类的名字（旧写法 `[schema]` 不变），`"*"` 是任何种类，`unchecked` 是引擎判定不了的（没有 `compat` 的种类、不属于任何种类的文件、核对本身失败的）。模板加了一条 `contract-breaking-undeterminable: contract_breaking: [unchecked] → critical`（只影响新项目；已有项目的 `lanes.yaml` 不改，判定不了的改动照样按不兼容处理，只是不会因此升到 critical，`contracts-changed` 仍把它升到 feature）。
+
+**谁能改契约文件**（不变量 2 的第三件事）：每种契约的文件都并进 `paths.contracts`（`repo.with_contract_files`，在 `Project.config` 里做，一处），于是这些地方自动跟着种类走，不用各自改：
+
+- 写入守卫：只有 architect 能写契约（architect 阶段，或 develop 里有已采纳的 L2 变更请求时）；**新加一条不看配置的规则**：契约文件哪怕落在别的角色的可写范围里（例如实现目录里的 `.proto`），也拒绝，develop 里提示走变更请求（`permissions.decide` 的第 5 步）。
+- 提交之后：`V5`（develop 期间上游文档和契约没有 CR 之外的改动）、合并前检查、`V4` 的“引擎同步进来的文件”，都按 `paths.contracts`。
+- 通道：`@contracts` 的升级规则（`contracts-changed`）和硬限制（minor、hotfix 的 `forbid_paths`）。
+- 审查：技术方案审查的指纹（`review.fingerprint`）包括所有契约文件，审查之后契约变了要重审。
+- 变更请求：`cr.classify` 认成 `contract`（L2）；仲裁材料目录里放进所有契约文件（`cr.brief`）。
+- 验证类单元同步上游时拿到所有契约文件（`develop.sync_upstream`）。
+
+**例子**：示例场景的第七个变更（`scripts/scenario_data.py` 的 `cli-rename`）。项目骨架里有命令行入口 `python -m textkit count <文本>` 和它的契约 `contracts/cli.json`，种类 `cli` 用项目级的脚本 `scripts/contract_cli.py`（引擎仓库里是 `scripts/project_contract_cli.py`，只用标准库）判定兼容性、核对实现；`lanes.yaml` 加一条 `cli-breaking: contract_breaking: [cli] → critical`。这个变更把 `count` 改名为 `words`，假 architect 照剧本在方案里把它声明成“兼容”。引擎用 `cli` 的核对判定出“子命令 count 被移除”，在启动任何角色之前把通道从 feature 升到 critical（要人批准方案、要回滚和灰度方案），之后照常走到发布，`R2` 用 `conform` 核对实现里有 `words`。前六个变更的 `R2` 每次都运行 `cli` 的一致性核对（契约没变，兼容性核对不运行）。
+
+### 24.2 文档的小节和字段的标识（G7）
+
+**写法**：标识是写在二级标题或字段行上的一个 HTML 注释，渲染出来看不见：
+
+```markdown
+## 7. Open questions <!-- @open-questions -->
+- Rollback steps <!-- @rollback-steps -->: switch back to the previous release
+```
+
+- 小节的标识（每种文档各自的一套，`docs.SECTIONS`）：intent 的 `who`、`value`、`scenario`、`success-criteria`、`non-goals`、`assumptions`、`open-questions`，简版的 `problem`、`basis`、`lite-confirm`；spec 的 `details`、`acceptance-criteria`、`ui`、`brand`、`security`、`non-functional`、`assumptions`、`open-questions`；tech-plan 的 `overview`、`contract-changes`、`migration-rollback`、`tasks`、`test-design`、`monitoring`、`risks`。
+- 字段的标识（`docs.FIELDS`，只有引擎读的字段）：`precondition`、`action`、`expected`（在 `### AC-n` 条目里）、`statement`（在 `### SC-n` 条目里）、`new-dependencies`（在 `@contract-changes` 里）、`migration-steps`、`rollback-steps`、`staged-rollout`（在 `@migration-rollback` 里）。
+- `### SC-n`、`### AC-n`、`### T-nn`、`### TS-nn`、`M-n` 这些条目编号本来就和语言无关，照旧。
+
+**模板**：`aipm.yaml` 的 `docs.templates`：`zh`（内置中文，默认，`templates/change/`）、`en`（内置英文，`templates/change/en/`），或项目里的一个目录（只从主检出读；里面没有的文件用内置中文的）。两套内置模板的每个标题和引擎读的字段都带标识；`aipm new`、进入 design、architect 时从配置的那一套复制。回答里的词（安全与合规的“是”、契约改动的“否”、依赖的“无”）在模板目录的 `vocabulary.yaml` 里（`yes`、`no`、`none`，键和词要加引号：YAML 会把不加引号的 yes、no 读成真假值）；中文的词总认得。引擎的说明里提到一节时用模板里的显示名加标识（`docs.label`，例如 `“Open questions”（@open-questions）`）。
+
+**旧文档**：没有标识的标题按中文的小节名认（标题里包含它；几个都包含时取最长的，所以“解决谁的问题”“待定问题”不会被认成“问题”），没有标识的字段按中文的字段名认（整个字段名相等，和以前一样）。现有的中文文档、测试里的文档、场景的文档都没有改。
+
+**不能拿来蒙混**（不变量 3）。结构的问题记在 `Doc.problems`，读这份文档的闸门失败（intent 是 `P1`，spec 是 `D2`，tech-plan 是 `A1`；之后改文档的路径——变更请求落实——会重跑 architect 的闸门），读内容的地方按最严的理解：
+
+| 写法 | 结果 |
+|---|---|
+| 同一个小节出现两次（两个相同的标识；标识和一个按中文名认出来的旧标题；两个都叫“待定问题”的旧标题） | 问题；读内容时几处合在一起（待定问题都算、回答“是”的都算） |
+| 同一个字段在同一处出现两次 | 问题；按没填处理（必填的字段闸门失败） |
+| 标识写在别处：小节的标识写在字段行或正文上、字段的标识写在标题上、字段写到了别的小节里（`@rollback-steps` 不在 `@migration-rollback` 里，`@action` 不在 `### AC-n` 里） | 问题；那个标识不算 |
+| 不认识的标识、写法不对（`<!-- @Overview -->`）、一行两个标识 | 问题 |
+| 把 `@open-questions` 挂在一个空小节上，真正的问题写在别处 | 待定问题不只看那一节：文档里任何地方没勾的、有文字的复选框（`@lite-confirm` 那一节除外）都算（`D3`、审批前的核对、合并请求的描述） |
+| 审查的指纹在等审批时不看待定问题那一节（`review.stale`） | 文档有结构问题时一节也不去掉：挂错地方的标识不能把别的内容从指纹里拿掉 |
+
+**换语言判定一样**：`tests/test_doc_ids.py` 的 `test_gates_decide_the_same_for_chinese_and_english_documents` 用同样内容的一份中文旧文档和一份英文模板写的文档，对 11 种改动（原样、必答的一节空了、少一节、有待定问题、验收标准少一个字段、安全与合规回答“是”、声明不兼容、声明不兼容并写了迁移方案、依赖没填、依赖是 Redis、少一个监控项）逐个比较 plan、design、architect 每个闸门和通道规则读文档的几处，结果一样，而且每种改动都真的改变了期望的那个判定。
+
+**这一批没做的**：引擎自己输出的提示信息（闸门的说明、命令的输出、拒绝的理由、提醒信号、合并请求的描述）仍然是中文，没有翻译（量太大）。闸门说明里提到小节时带着标识和模板里的显示名，英文模板的项目里角色看得到英文的标题和标识。角色的提示词（`templates/prompts/`）仍是中文，提到小节的地方都带标识（有测试）。场景里扮演人的脚本照旧写中文文档。
+
+### 24.3 用量的格式（G8）
+
+`aipm.yaml` 的 `agents.usage`：
+
+| 配置 | 作用 |
+|---|---|
+| `format: claude-code`（默认） | 内置：Claude Code 的 `--output-format json` 或 `stream-json` 的输出（`agents.parse_usage`，和以前一样） |
+| `format: aipm-usage` | 会话的输出里最后一行是约定的 JSON：`{"format": "aipm-usage/1", "cost_usd": 0.42, "turns": 7, "model": "...", "tokens": {...}, "quota": {...}}`（`schemas/usage.schema.json`） |
+| `format: command` + `command` | 项目的命令把会话的输出（文件 `{output}`）转换成上面那个 JSON，打印到标准输出。它处理的是 agent 的输出，所以只经过 `checks.run`（白名单环境变量），在主检出里运行，时限 `timeout_seconds`（默认 60） |
+| `unreadable_session_usd` | 读不出用量的会话按多少美元计入费用上限，默认 1，必须大于 0 |
+
+**读不出用量不等于没有用量**（不变量 4）：输出里没有约定的内容、格式不对、费用不是非负的有限数（负数、字符串、NaN、无穷大）、转换命令超时或出错、`agents.usage` 写错了（格式不认识、`command` 格式没写命令、`unreadable_session_usd` 不是正数），这次会话：
+
+- 记成“读不出”（会话的结果和埋点里 `usage: unreadable`、`usage_problem` 写明原因，`cost_usd` 是空的，不是 0），日志末尾写明；
+- 按 `unreadable_session_usd` 计入这个变更的费用上限（状态里的 `_unmetered`：次数、用时、估算的金额；`agents.charged` = 报告了的 + 估算的），`max_cost_usd_per_change / unreadable_session_usd` 就是读不出用量时最多启动的会话数，到了照常暂停交给人，暂停原因写明其中多少次是估算的；人 `aipm resume` 之后和报告了的费用一起清零；
+- `aipm stats` 每个变更一列“读不出 N 次，估 X”，“需要注意”里列出；调度的输出写明“用量读不出（原因），按 X 美元计入费用上限”。
+
+为什么这样定：停下交给人（第一次读不出就暂停）对换了工具、确实没有用量输出的项目是每个会话都要人点一次；当成 0 等于没有上限。按会话数计（换算成美元，和费用上限用同一个数）让上限照样有效，用时由 `max_minutes` 管。时限、并发、连续没有进展、会话的进程组都不看输出，照旧由引擎执行。
+
+用量是会话的输出，agent 有可能影响它（取决于工具：Claude Code 的 `json` 和 `stream-json` 每一行是一个事件，agent 写不出顶层的一行；别的工具要项目自己判断）。费用上限是控制花费的，不是安全边界；读出来的费用只有非负的数才算，agent 报一个负数减不掉已经花的钱。
+
+### 24.4 换了启动命令：哪些保护还在（G8）
+
+写入、Bash、读文件的守卫靠 Claude Code 的 hook（`--settings "$AIPM_CLAUDE_SETTINGS"`，第 14 节）。`agents.guard`：`claude-code`（默认，命令里要传设置文件）或 `none`（换成了没有 hook 机制的工具，明确承认）。`agents.protections` 判断现在的启动命令下有没有 hook：`claude-code` 而且命令里用了 `AIPM_CLAUDE_SETTINGS` 才算有；写了别的值、或没传设置文件，都按没有算。没有 hook 时，调度器每次启动会话之前在输出里逐条写明（不能假装受保护），每个会话的埋点记 `guarded: false`，`aipm stats` 的“需要注意”里列出：
+
+| 依赖 hook，没有 hook 就不在了 | 不依赖 hook，换什么启动命令都在 |
+|---|---|
+| 写入守卫：写文件之前按角色、阶段、任务范围拦截（越权的写入要到提交之后由 `V4`、`V5` 发现） | 会话的时限、并发数、连续没有进展就停（引擎按进程组结束会话） |
+| Bash 守卫：只放行清单里的程序，git 只读自己分支的历史，拦住人的命令（`approve` 这类仍要签名） | 会话的环境变量白名单（签名密钥、平台令牌、发布凭据不给） |
+| 读文件守卫：读不到别的工作区、主检出、引擎状态和私钥；验证类单元（test、e2e）看不到实现靠的就是它和 git 的读取限制 | 人的操作要签名、`G3` 核对审批 |
+| 会话改不了自己的 hook 配置（工作区里的 `.claude/settings*.json`、`.mcp.json`） | 提交之后的核对（`V4`、`V5`、合并前按单元核对）；测试、证据、变异检查、独立审查等全部闸门；待办箱按目录核对；费用上限（读不出用量时按估算） |
+
+所以第 14、23 节里“看不到实现”“只能写自己的范围”的保证，在没有 hook 的启动命令下只剩提交之后的那一半（写的越界能发现，读的越界发现不了）。需要更强的隔离时，用操作系统级的沙箱或容器（14.5）。
+
+### 24.5 不变量和测试
+
+| 不变量 | 怎么保证 | 测试 |
+|---|---|---|
+| 1. 判定不了不等于兼容 | `contracts.compare`：没有 `compat`、不属于任何种类、核对失败、配置写错，都是 `Finding`；核对失败的 `undetermined` 进 `G2` 的违规（归人）；核对命令只经 `checks.run` | `tests/test_contract_kinds.py`：`test_a_kind_without_a_compat_check_treats_any_change_as_incompatible`（2 种：`contracts/` 下、别处的通配符；含新增文件）、`test_a_contract_file_that_belongs_to_no_kind_is_incompatible_when_it_changes`、`test_a_compat_check_that_cannot_decide_is_incompatible_and_goes_to_a_human`（7 种：超时、出错、乱码、不是对象、类型不对、自相矛盾、多出字段）、`test_a_broken_kind_configuration_is_undeterminable_not_ignored`、`test_the_compat_and_conform_commands_go_through_the_single_entry_with_a_whitelist`、`test_an_incompatible_change_is_caught_even_when_the_plan_declares_it_compatible`、`test_a_compatible_change_of_a_configured_kind_passes`；`tests/test_checks.py` 的归类表没改、照样通过 |
+| 2. 三件事都跟着种类走 | 兼容性：`contracts.compare` → `lanes.actual_breaking`（`G2`、`A5`、条件审批、`cr.apply`）；一致性：`contracts._kind_conformance`（`R2`）；谁能改：`repo.with_contract_files` 并进 `paths.contracts`，`permissions.decide` 的第 5 步 | `test_conformance_runs_the_kinds_own_check`、`test_a_kind_without_a_conform_check_fails_r2_unless_explicitly_skipped`、`test_kind_files_join_paths_contracts`、`test_only_the_architect_may_write_a_kinds_files`（architect 能写、dev 在实现目录里也不能写、提交之后 `V5` 发现）、`test_the_plan_review_is_bound_to_every_kinds_files`、`test_the_minor_lane_forbids_every_kinds_files`；示例场景的 `contract-declared-compatible` |
+| 3. 文档的结构用标识认 | `docs.Doc`；`P1`、`D2`、`A1` 报结构问题；`open_questions` 看全文的复选框；`without_section` 在有问题时不去掉 | `tests/test_doc_ids.py`：`test_gates_decide_the_same_for_chinese_and_english_documents`（11 种）、`test_english_templates_are_used_and_documents_written_from_them_pass`、`test_spec_and_plan_are_created_from_the_configured_templates`、`test_an_english_document_missing_a_section_fails`、`test_old_chinese_documents_without_ids_are_recognised`、`test_a_marker_on_an_empty_section_does_not_hide_questions_written_elsewhere`、`test_the_same_section_twice_is_a_problem_and_both_are_read`、`test_structure_problems_fail_the_gate_that_reads_the_document`、`test_misplaced_or_misspelt_markers_are_problems`（6 种）、`test_a_duplicated_field_counts_as_not_filled`、`test_the_review_fingerprint_only_skips_the_questions_of_a_well_formed_document`、`test_the_hotfix_intent_is_filled_by_identifier_in_any_language`、`test_prompts_name_sections_by_identifier` |
+| 4. 读不出用量不等于没有用量 | `agents.read_usage`、`_unmetered`、`charged`、`over_budget` | `tests/test_usage_formats.py`：`test_unreadable_usage_is_reported_and_not_counted_as_zero`、`test_sessions_that_never_report_usage_still_hit_the_cost_cap`、`test_the_agreed_format_is_read_from_the_session_output`、`test_a_cost_that_is_not_a_non_negative_number_is_unreadable`（9 种）、`test_a_project_command_converts_other_output_formats`（白名单环境变量）、`test_a_conversion_command_that_fails_means_unreadable`（4 种）、`test_a_broken_usage_configuration_never_turns_the_cap_off`（4 种）、`test_time_limits_hold_whatever_the_output_format` |
+| 5. 换了启动命令说清楚哪些保护在 | `agents.protections`；调度器启动会话前的说明；埋点的 `guarded` | `test_a_command_without_the_hook_says_which_protections_are_gone`、`test_the_guard_setting_decides_what_the_engine_claims`（3 种）；`tests/test_proc.py` 原有的“不受引擎的 Bash、读写守卫约束”照样通过 |
+| 6. 旧的写法照旧可用 | 没有 `contracts.kinds` 时只有内置三种；没有标识的中文文档按旧名认；默认的用量格式是 Claude Code 的 | `test_projects_without_kinds_keep_the_three_builtin_kinds`、`test_old_chinese_documents_without_ids_are_recognised`；原有的全部测试（改了的见审查报告的处理记录） |
+| 7. 已有的不变量不破 | 守卫只加了限制（契约文件不看配置只给 architect）；签名、`policy.py`、`checks.run` 的唯一入口（新的三种检查命令都经过它，归类表不变）、独立审查、工作单元、远端没改 | 原有的全部测试；`tests/conftest.py` 的 `_record_matches_state` 对新测试同样核对 |
+
+### 24.6 验证到哪一步
+
+**只验证了引擎的流程**（假 agent 照剧本做）：契约的种类、核对命令的约定、通道升级、文档按标识解析、英文模板走完 plan 到 architect 的闸门、用量的三种格式和读不出时的处理。**没有验证的**：真实的 Claude Code 会话照中文提示词写英文模板的文档时会不会保留标识、会不会把待定问题写成别的样子；别的 agent 命令行工具（没有 hook 的）真实接进来的样子；`aipm-usage` 和转换命令对着真实工具的输出；真实项目的 gRPC、消息格式的核对命令（例子只有命令行接口）。
+
+### 24.7 还没解决的
+
+- 引擎自己的提示信息没有翻译（见 24.2）。
+- 内置种类的文件路径固定（`contracts/api.openapi.yaml` 等），不能挪到别处、也不能有第二份 OpenAPI 契约：要的话写成一个配置的种类，用自己的核对命令。
+- 配置的种类没有语法检查（`A2` 只查内置的三种）：语法错的契约文件在兼容性核对里出错，按判定不了处理（归人）。
+- 一个文件同时属于几个配置的种类时，每个种类各核对一次，引擎不报重叠。
+- `unreadable_session_usd` 是估算：真实的会话可能比它贵得多。用量读不出的项目，费用上限其实是会话数的上限。
+- 用量来自会话的输出：Claude Code 以外的工具，agent 能不能伪造一行用量取决于工具；引擎只保证不是非负的数就不算。
+- 没有 hook 的启动命令下，引擎只说明、不拒绝启动（和以前一样）：要不要接受没有守卫的会话是人的决定。
 
 ## 10. 实现顺序
 

@@ -12,11 +12,13 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -24,7 +26,7 @@ from pathlib import Path
 
 from . import cr as crs
 from . import develop, gates, guard, handoff, history, maintain, owners, proc, review, units, workspace
-from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
+from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, schema_errors, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
 OUTBOX = ".aipm/outbox.jsonl"  # 相对会话自己的目录。会话写不了主检出时，改变状态的命令先记在这里
@@ -434,6 +436,7 @@ def forget(project: Project, change_id: str) -> None:
     """人解除暂停后，这个变更的无进展计数清零。"""
     state = {k: v for k, v in load_state(project).items() if not k.startswith(change_id + ":")}
     state.setdefault("_cost", {}).pop(change_id, None)  # 人同意继续，费用也从头算
+    state.setdefault("_unmetered", {}).pop(change_id, None)
     state.setdefault("_quota_used", {}).pop(change_id, None)
     save_state(project, state)
 
@@ -592,12 +595,15 @@ def launch(project: Project, job: Job) -> dict:
             code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止（连同它启动的进程）。"
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
         output = output if isinstance(output, str) else str(output)
-        usage = parse_usage(output)
-        text = usage.pop("text", None) or output
+        usage = read_usage(project, output)  # 用量的格式可以换（审查报告 G8）：读不出来时如实标明，不当成 0
+        text = (usage.pop("text", None) or output) + (usage.pop("summary", None) or "")
         reported = usage.get("cost_usd")
         cost = own_cost(reported, billed)
         if cost != reported:
             text += f"[接续的会话：上面的费用是整个会话的累计，本次 {cost:.4f} 美元]\n"
+        unread = usage.get("unreadable")
+        if unread:
+            text += f"\n[用量读不出：{unread}。按 {usage['assumed_usd']:g} 美元计入这个变更的费用上限]\n"
         log.write_text(text, encoding="utf-8")
         progressed = fingerprint(project, job) != before
     return {"key": job.key, "role": job.role, "unit": job.unit, "batch": job.batch, "change_id": job.change_id,
@@ -606,6 +612,9 @@ def launch(project: Project, job: Job) -> dict:
             "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
             "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
             "session_cost_usd": (billed if reported is None else reported) if resumable else None,
+            "usage": "unreadable" if unread else "read", "usage_problem": unread,
+            "cost_assumed_usd": usage.get("assumed_usd") if unread else None,
+            "guarded": protections(project)["hooked"],
             "model_configured": model, "effort": effort, "seconds": round(time.time() - clock),
             "lane": status.get("lane"), "stage": status.get("stage")}
 
@@ -678,6 +687,150 @@ def parse_usage(output: str) -> dict:
             "text": f"{data.get('result') or ''}\n\n[费用 {data.get('total_cost_usd')} 美元，{data.get('num_turns')} 轮，token {tokens}]\n"}
 
 
+# ---------- 用量的格式（审查报告 G8，docs/design/02-engine.md 第 24 节） ----------
+
+USAGE_FORMATS = ("claude-code", "aipm-usage", "command")
+USAGE_FORMAT_NAME = "aipm-usage/1"
+DEFAULT_UNREADABLE_USD = 1.0
+
+
+def usage_settings(project: Project) -> dict:
+    """agents.usage：format（claude-code，默认；aipm-usage：会话的输出里有一行约定的 JSON；command：项目的命令把输出转换成约定的 JSON）、
+    command、timeout_seconds、unreadable_session_usd（读不出用量的会话按多少美元计入费用上限，默认 1）。
+    配置写错了（problems）时，每个会话都按读不出处理：不会因为配置错了就不记费用。"""
+    conf = settings(project).get("usage") or {}
+    problems = []
+    if not isinstance(conf, dict):
+        conf, problems = {}, ["agents.usage 应当是一个映射"]
+    fmt = str(conf.get("format") or "claude-code")
+    if fmt not in USAGE_FORMATS:
+        problems.append(f"agents.usage.format 是 {fmt}，只能是 {'、'.join(USAGE_FORMATS)}")
+    command = str(conf.get("command") or "").strip()
+    if fmt == "command" and not command:
+        problems.append("agents.usage.format 是 command，但没有写 agents.usage.command")
+    assumed = conf.get("unreadable_session_usd", DEFAULT_UNREADABLE_USD)
+    if isinstance(assumed, bool) or not isinstance(assumed, (int, float)) or not math.isfinite(assumed) or assumed <= 0:
+        # 写成 0 或负数等于读不出用量时不计费用，费用上限就形同虚设：不接受，按默认值计，并说明
+        problems.append(f"agents.usage.unreadable_session_usd 是 {assumed!r}，必须是大于 0 的数，按 {DEFAULT_UNREADABLE_USD:g} 计")
+        assumed = DEFAULT_UNREADABLE_USD
+    timeout = conf.get("timeout_seconds", 60)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = 60
+    return {"format": fmt, "command": command, "assumed": float(assumed), "timeout": float(timeout), "problems": problems}
+
+
+def read_usage(project: Project, output: str) -> dict:
+    """按配置的格式读会话的用量。读得出：cost_usd（这次会话报告的费用，非负的数）、tokens、turns、model、quota、is_error、text。
+    读不出（没有约定的输出、格式不对、费用不是非负的数、转换命令超时或出错、配置写错）：unreadable 写明原因，
+    assumed_usd 是按配置计入费用上限的金额。读不出不等于没有用量（审查报告 G8）。"""
+    conf = usage_settings(project)
+    if conf["problems"]:
+        return _unreadable(conf, "用量的配置写错了：" + "；".join(conf["problems"]))
+    if conf["format"] == "claude-code":
+        usage, why = parse_usage(output), "输出里没有 Claude Code 的结果（启动命令要带 --output-format json 或 stream-json）"
+    elif conf["format"] == "aipm-usage":
+        usage, why = _usage_lines(output)
+    else:
+        usage, why = _usage_command(project, conf, output)
+    cost = usage.get("cost_usd") if usage else None
+    if usage and not _amount(cost):
+        why = f"费用不是一个非负的数（{cost!r}）"
+        usage = {k: v for k, v in usage.items() if k != "cost_usd"}
+    if not usage or not _amount(usage.get("cost_usd")):
+        return {**{k: v for k, v in (usage or {}).items() if k != "cost_usd"}, **_unreadable(conf, why)}
+    return usage
+
+
+def _amount(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def _unreadable(conf: dict, why: str) -> dict:
+    return {"unreadable": why, "assumed_usd": conf["assumed"]}
+
+
+def _from_record(d: dict) -> dict:
+    """约定格式（aipm-usage/1，schemas/usage.schema.json）的一条记录 → 引擎内部的用量。"""
+    tokens = d.get("tokens") or {}
+    quota = {name: {"percent": float(w["percent"]), "resets_at": w.get("resets_at")} for name, w in (d.get("quota") or {}).items()}
+    return {"cost_usd": d.get("cost_usd"), "tokens": {k: int(tokens.get(k) or 0) for k in ("input", "cache_write", "cache_read", "output")}
+            if tokens else None, "turns": d.get("turns"), "model": d.get("model"), "is_error": bool(d.get("is_error")),
+            "quota": quota or None, "summary": f"\n[用量：{d.get('cost_usd')} 美元，{d.get('turns')} 轮（{USAGE_FORMAT_NAME}）]\n"}
+
+
+def _record(d) -> tuple[dict, str]:
+    if not isinstance(d, dict):
+        return {}, "不是一个 JSON 对象"
+    errors = schema_errors(d, "usage")
+    return ({}, "不符合 aipm-usage/1：" + "；".join(errors[:3])) if errors else (_from_record(d), "")
+
+
+def _usage_lines(output: str) -> tuple[dict, str]:
+    """会话的输出里最后一行 {"format": "aipm-usage/1", ...}。有这样的行却不符合格式，按读不出处理，不往前找别的行。"""
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if not line.startswith("{") or USAGE_FORMAT_NAME not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return {}, "约定格式的那一行不是合法的 JSON"
+        if isinstance(d, dict) and d.get("format") == USAGE_FORMAT_NAME:
+            return _record(d)
+    return {}, f"输出里没有 {USAGE_FORMAT_NAME} 的一行"
+
+
+def _usage_command(project: Project, conf: dict, output: str) -> tuple[dict, str]:
+    """项目的转换命令：会话的输出在 {output} 文件里，命令在标准输出打印一个 aipm-usage/1 的 JSON。
+    它处理的是 agent 会话的输出，所以和检查命令一样只经过 checks.run（白名单环境变量），在主检出里运行。"""
+    from . import checks  # 避免循环导入
+
+    with tempfile.TemporaryDirectory(prefix="aipm-usage-") as tmp:
+        path = Path(tmp) / "session-output.txt"
+        path.write_text(output, encoding="utf-8")
+        r = checks.run(project, "usage", conf["command"], cwd=project.root, subs={"output": shlex.quote(str(path))},
+                       timeout=conf["timeout"], reuse=False, where="主检出")
+    if r.timed_out:
+        return {}, f"转换用量的命令超过 {conf['timeout']:g} 秒没有结束"
+    if r.returncode != 0:
+        return {}, f"转换用量的命令出错（退出码 {r.returncode}）：{r.tail(3)}"
+    try:
+        return _record(json.loads(r.stdout.strip() or "null"))
+    except ValueError:
+        return {}, "转换用量的命令输出的不是 JSON"
+
+
+# ---------- 换了启动命令：哪些保护还在（审查报告 G8，第 24 节） ----------
+
+# 不依赖会话工具的：引擎自己做的核对和限制，换什么启动命令都在
+KEPT = ["会话的时限、并发数、连续没有进展就停（引擎按进程组结束会话）", "会话的环境变量白名单（签名密钥、平台令牌、发布凭据不给）",
+        "人的操作要签名、闸门 G3 核对审批", "提交之后的核对：每个提交在任务范围里（V4）、上游文档和契约没被改（V5）、合并前按单元核对",
+        "测试、证据、变异检查、独立审查等全部闸门", "待办箱按目录核对角色和单元", "费用上限（读不出用量时按 agents.usage.unreadable_session_usd 计）"]
+# 靠 Claude Code 的 hook（--settings "$AIPM_CLAUDE_SETTINGS"）在工具调用之前判定的：没有 hook 就没有
+HOOKED = ["写入守卫：写文件之前按角色、阶段、任务范围拦截（没有它，越权的写入要到提交之后由 V4、V5 发现）",
+          "Bash 守卫：只放行清单里的程序，git 只读自己分支的历史，拦住人的命令（approve 等仍要签名，但别的都拦不住）",
+          "读文件守卫：读不到别的工作区、主检出、引擎状态和私钥。验证类单元（test、e2e）看不到实现靠的就是它和 git 的读取限制",
+          "会话改不了自己的 hook 配置（工作区里的 .claude/settings*.json、.mcp.json）"]
+
+
+def protections(project: Project) -> dict:
+    """现在的启动命令下，哪些保护在、哪些不在。agents.guard：claude-code（默认，命令里要用 --settings "$AIPM_CLAUDE_SETTINGS"）
+    或 none（这个工具没有 hook 机制，明确承认不受守卫约束）。写了别的、或 claude-code 却没传设置文件，都按没有 hook 算。"""
+    conf = settings(project)
+    guard_kind = str(conf.get("guard") or "claude-code")
+    command = str(conf.get("command") or "")
+    hooked = guard_kind == "claude-code" and "AIPM_CLAUDE_SETTINGS" in command
+    if hooked:
+        why = ""
+    elif guard_kind == "none":
+        why = "agents.guard 是 none：这个启动命令的工具没有 hook 机制"
+    elif guard_kind != "claude-code":
+        why = f"agents.guard 是 {guard_kind}，引擎只认得 claude-code 和 none，按没有 hook 处理"
+    else:
+        why = "agents.command 没有用 --settings \"$AIPM_CLAUDE_SETTINGS\""
+    return {"hooked": hooked, "why": why, "kept": list(KEPT), "lost": [] if hooked else list(HOOKED)}
+
+
 QUOTA_NAMES = {"five_hour": "5 小时额度", "seven_day": "7 天额度", "seven_day_overage_included": "7 天额度（按模型）"}
 
 
@@ -718,13 +871,24 @@ def quota_hold(project: Project) -> str | None:
 
 
 def spent(project: Project, change_id: str | None) -> float:
+    """会话报告了的费用（读得出用量的）。"""
     return (load_state(project).get("_cost") or {}).get(change_id or "project", 0.0)
 
 
+def unmetered(project: Project, change_id: str | None) -> dict:
+    """读不出用量的会话：{"sessions": 次数, "seconds": 用时, "usd": 按配置计入费用上限的金额}。"""
+    return dict((load_state(project).get("_unmetered") or {}).get(change_id or "project") or {"sessions": 0, "seconds": 0, "usd": 0.0})
+
+
+def charged(project: Project, change_id: str | None) -> float:
+    """计入费用上限的金额：报告了的费用，加上读不出用量的会话按 agents.usage.unreadable_session_usd 估的（审查报告 G8）。"""
+    return round(spent(project, change_id) + unmetered(project, change_id).get("usd", 0.0), 4)
+
+
 def over_budget(project: Project, change_id: str | None) -> float | None:
-    """这个变更花掉的钱超过上限时，返回已花的金额。"""
+    """这个变更花掉的钱（含读不出用量的会话的估算）达到上限时，返回计入的金额。"""
     limit = settings(project).get("max_cost_usd_per_change")
-    total = spent(project, change_id)
+    total = charged(project, change_id)
     return total if limit and total >= limit else None
 
 
@@ -832,6 +996,11 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
             totals = state.setdefault("_cost", {})
             key = job.change_id or "project"
             totals[key] = round(totals.get(key, 0.0) + result["cost_usd"], 4)
+        if result.get("usage") == "unreadable":  # 读不出用量：不记成 0，按会话数和用时记下，按配置的金额计入费用上限
+            meter = state.setdefault("_unmetered", {}).setdefault(job.change_id or "project", {"sessions": 0, "seconds": 0, "usd": 0.0})
+            meter["sessions"] += 1
+            meter["seconds"] += int(result.get("seconds") or 0)
+            meter["usd"] = round(meter.get("usd", 0.0) + float(result.get("cost_assumed_usd") or DEFAULT_UNREADABLE_USD), 4)
         if result.get("quota"):
             # 额度是整个账号共用的：和上一次看到的值相比涨了多少，记在这次会话和这个变更名下。
             # 并行的会话、同时在用的其他 Claude 客户端都会算进来，所以单次的数只是近似
@@ -870,7 +1039,8 @@ def log_event(project: Project, type: str, job: Job | None = None, **fields) -> 
 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
     fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "seconds", "turns", "cost_usd", "tokens",
-                                         "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log")}
+                                         "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log",
+                                         "usage", "usage_problem", "cost_assumed_usd", "guarded")}
     if job.change_id:
         change = project.change(job.change_id)
         fields["lane"], fields["stage_after"] = fields["lane"] or change.status["lane"], change.status["stage"]
@@ -898,6 +1068,10 @@ def stats(project: Project, change_id: str | None = None) -> dict:
                 "avg_turns": round(sum(turns) / len(turns), 1) if turns else None,
                 "minutes": round(sum(r.get("seconds") or 0 for r in group) / 60, 1),
                 "cost_usd": round(sum(r.get("cost_usd") or 0 for r in group), 2),
+                # 读不出用量的会话（审查报告 G8）：如实标明，不算成 0 美元的会话
+                "usage_unreadable": sum(1 for r in group if r.get("usage") == "unreadable"),
+                "cost_assumed_usd": round(sum(r.get("cost_assumed_usd") or 0 for r in group), 2),
+                "unguarded": sum(1 for r in group if r.get("guarded") is False),
                 "cache_write": tokens("cache_write"), "cache_read": tokens("cache_read"), "output": tokens("output"),
                 "quota_used": {w: round(sum((r.get("quota_used") or {}).get(w, 0) for r in group), 1)
                                for w in sorted({w for r in group for w in (r.get("quota_used") or {})})}}
@@ -955,6 +1129,11 @@ def stats(project: Project, change_id: str | None = None) -> dict:
         elif r["type"] == "engine" and not r.get("ok"):
             attention.append(f"{r['at']} {who} 的动作没有完成（{r.get('reason')}）")
     for row in by_change:
+        if row["usage_unreadable"]:
+            attention.append(f"{row['change']} 有 {row['usage_unreadable']} 次会话读不出用量，按估算 {row['cost_assumed_usd']:g} 美元计入费用上限"
+                             "（agents.usage）")
+        if row["unguarded"]:
+            attention.append(f"{row['change']} 有 {row['unguarded']} 次会话不受引擎的 hook 守卫约束（agents.command 或 agents.guard）")
         if row["review_rounds"] >= 2:
             attention.append(f"{row['change']} 的技术方案审查了 {row['review_rounds']} 轮，每轮之后未解决的阻断数：{row['blockers_after_each_review']}")
     return {"by_model_role": by_model_role, "by_change": by_change, "attention": attention, "events": len(rows),

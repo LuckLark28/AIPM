@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import develop, lanes, md, permissions, units
+from . import develop, docs, lanes, md, permissions, units
 from .repo import parse_yaml, AipmError, Change, GitFailure, git, load_yaml, now, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
@@ -20,9 +20,10 @@ STAGE_ARTIFACTS = {
     "deploy": ["deploy-plan.yaml"],
 }
 
-INTENT_REQUIRED = ["解决谁的问题", "核心价值", "最小场景"]
-INTENT_LITE_REQUIRED = ["问题", "依据"]
-AC_FIELDS = ["前置条件", "操作", "预期结果"]
+# 必答的小节和字段按标识认（审查报告 G7，docs.py）：显示的名字在模板里，没有标识的旧文档按中文的小节名认
+INTENT_REQUIRED = ["who", "value", "scenario"]
+INTENT_LITE_REQUIRED = ["problem", "basis"]
+AC_FIELDS = ["precondition", "action", "expected"]
 
 
 @dataclass
@@ -224,9 +225,10 @@ def g2_lane_fits(c: Context) -> Result:
 def p1_intent_answers(c: Context) -> Result:
     if c.intent is None:
         return _result("P1", "intent.md 四个必答问题有内容", ["intent.md 不存在"])
-    secs = md.sections(c.body(c.intent))
+    doc, project = docs.parse(c.intent, "intent.md"), c.change.project
     required = INTENT_LITE_REQUIRED if lanes.is_lite_intent(c.change) else INTENT_REQUIRED
-    errs = [f"小节“{k}”缺失或没有实质内容" for k in required if not md.has_content(md.find_section(secs, k))]
+    errs = list(doc.problems)  # 标识重复、挂错地方、写错：文档的结构不可信，出不了阶段
+    errs += [f"小节{docs.label(project, 'intent.md', k)}缺失或没有实质内容" for k in required if not md.has_content(doc.section(k))]
     if not md.id_blocks(c.body(c.intent), "SC"):
         errs.append("小节“成功标准”里没有任何 `### SC-n` 条目")
     return _result("P1", "intent.md 四个必答问题有内容", errs)
@@ -252,9 +254,9 @@ def p2_success_criteria(c: Context) -> Result:
 
 
 def p3_assumptions_present(c: Context) -> Result:
-    secs = md.sections(c.body(c.intent))
-    needed = ("AI 做的假设",) if lanes.is_lite_intent(c.change) else ("AI 做的假设", "待定问题")
-    errs = [f"intent.md 缺少小节“{k}”" for k in needed if md.find_section(secs, k) is None]
+    doc = docs.parse(c.intent, "intent.md")
+    needed = ("assumptions",) if lanes.is_lite_intent(c.change) else ("assumptions", "open-questions")
+    errs = [f"intent.md 缺少小节{docs.label(c.change.project, 'intent.md', k)}" for k in needed if not doc.has(k)]
     return _result("P3", "intent.md 有“假设”和“待定问题”两节", errs)
 
 
@@ -279,16 +281,18 @@ def d2_ac_decidable(c: Context) -> Result:
     if c.spec is None:
         return _result("D2", title, ["spec.md 不存在"])
     blocks = md.id_blocks(c.body(c.spec), "AC")
-    errs = _sync("验收标准", set(blocks), set(_ids(c.trace.get("acceptance_criteria"))), "spec.md")
+    doc = docs.parse(c.spec, "spec.md")
+    errs = list(doc.problems)
+    errs += _sync("验收标准", set(blocks), set(_ids(c.trace.get("acceptance_criteria"))), "spec.md")
     if not blocks:
         errs.append("spec.md 里没有任何 `### AC-n` 条目")
     for ac_id, (name, content) in blocks.items():
         if md.is_blank_value(name):
             errs.append(f"{ac_id} 没有名称")
-        f = md.fields(content)
+        f = doc.block_fields(ac_id)
         missing = [k for k in AC_FIELDS if md.is_blank_value(f.get(k))]
         if missing:
-            errs.append(f"{ac_id} 缺少：{'、'.join(missing)}")
+            errs.append(f"{ac_id} 缺少：{docs.field_list(missing)}")
     return _result("D2", title, errs)
 
 
@@ -302,8 +306,8 @@ def open_questions(change: Change) -> list[str]:
         text = change.read(name)
         if text is None:
             continue
-        body = md.split_front_matter(text)[1]
-        out += [f"{name}：{q}" for q in md.open_questions(md.find_section(md.sections(body), "待定问题"))]
+        # 按标识认（G7）：@open-questions 里没勾的，加上文档里别处没勾的复选框（标识挂在空小节上、问题写在别处，照样算）
+        out += [f"{name}：{q}" for q in docs.parse(text, name).open_questions()]
     return out
 
 
@@ -421,9 +425,11 @@ def a1_trace_complete(c: Context) -> Result:
         errs.append("tech-plan.md 不存在")
     else:
         body = c.body(c.plan)
+        doc = docs.parse(c.plan, "tech-plan.md")
+        errs += doc.problems  # 标识重复、挂错地方、写错（G7）
         errs += _sync("任务", set(md.id_blocks(body, "T")), task_ids, "tech-plan.md")
         errs += _sync("测试", set(md.id_blocks(body, "TS")), set(_ids(tests)), "tech-plan.md")
-        section = md.find_section(md.sections(body), "监控") or ""
+        section = doc.section("monitoring") or ""
         in_doc = {row[0] for row in md.table_rows(section) if row and row[0].startswith("M-")}
         errs += _sync("监控项", in_doc, set(_ids(monitors)), "tech-plan.md")
     # 规则 6：无环
@@ -522,21 +528,23 @@ def a4_review_clean(c: Context) -> Result:
 
 def a5_migration_plan(c: Context) -> Result:
     title = "有破坏性契约变更或走 critical 通道时，有迁移和回滚方案"
-    secs = md.sections(c.body(c.plan))
     breaking = lanes.breaking_summary(c.change)
     critical = c.status.get("lane") == "critical"
     if not breaking and not critical:
         return Result("A5", title, "pass", ["未声明破坏性变更，通道不是 critical，无需迁移方案"])
-    f = md.fields(md.find_section(secs, "数据迁移与回滚") or "")
-    missing = [k for k in ("迁移步骤", "回滚步骤") if md.is_blank_value(f.get(k))]
+    f = docs.parse(c.plan, "tech-plan.md").fields("migration-rollback")
+    project = c.change.project
+    missing = [k for k in ("migration-steps", "rollback-steps") if md.is_blank_value(f.get(k))]
     why = "通道为 critical" if critical else f"有不向后兼容的改动（{'；'.join(breaking[:3])}）"
-    return _result("A5", title, [f"{why}，但“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
+    where = docs.label(project, "tech-plan.md", "migration-rollback")
+    return _result("A5", title, [f"{why}，但{where}缺少：{docs.field_list(missing)}"] if missing else [])
 
 
 def a6_dependencies_declared(c: Context) -> Result:
     title = "已声明是否新增外部依赖或服务"
     if lanes.declared_dependencies(c.change) is None:
-        return _result("A6", title, [f"tech-plan.md“契约改动”一节没有填写“{lanes.DEPENDENCY_FIELD}”（没有就写“无”）"])
+        where = docs.label(c.change.project, "tech-plan.md", "contract-changes")
+        return _result("A6", title, [f"tech-plan.md {where}一节没有填写{docs.field_label(c.change.project, 'new-dependencies')}（没有就写“无”）"])
     return _result("A6", title, [])
 
 
@@ -691,12 +699,14 @@ def r3_ai_config_eval(c: Context) -> Result:
 def r4_release_plan(c: Context) -> Result:
     title = "高风险变更有回滚和灰度方案"
     required = (c.change.lane.get("limits") or {}).get("require") or []
-    f = md.fields(md.find_section(md.sections(c.body(c.plan)), "数据迁移与回滚") or "")
-    wanted = {"rollback_plan": "回滚步骤", "staged_rollout": "灰度步骤"}
-    missing = [label for key, label in wanted.items() if key in required and md.is_blank_value(f.get(label))]
+    f = docs.parse(c.plan, "tech-plan.md").fields("migration-rollback")
+    project = c.change.project
+    wanted = {"rollback_plan": "rollback-steps", "staged_rollout": "staged-rollout"}
+    missing = [fid for key, fid in wanted.items() if key in required and md.is_blank_value(f.get(fid))]
     if not any(k in required for k in wanted):
         return Result("R4", title, "pass", ["当前通道不要求"])
-    return _result("R4", title, [f"tech-plan“数据迁移与回滚”缺少：{'、'.join(missing)}"] if missing else [])
+    where = docs.label(project, "tech-plan.md", "migration-rollback")
+    return _result("R4", title, [f"tech-plan{where}缺少：{docs.field_list(missing)}"] if missing else [])
 
 
 def r5_deploy_plan(c: Context) -> Result:

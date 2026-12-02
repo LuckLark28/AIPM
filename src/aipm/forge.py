@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import gates, history, md, proc, repo, remote, signing, workspace
+from . import docs, gates, history, proc, repo, remote, signing, workspace
 from .repo import AipmError, Change, Project, now
 
 COMMANDS = ("open", "update", "reviews")
@@ -137,11 +137,14 @@ def save(project: Project, change_id: str, record: dict) -> None:
 
 # ---------- 描述 ----------
 
-def _section(change: Change, name: str, title: str) -> str | None:
+def _section(change: Change, name: str, sid: str) -> str | None:
+    """文档里一节的内容，按小节的标识认（G7，docs.py）。"""
+    if name not in docs.DOC_NAMES:
+        return None
     text = change.read(name)
     if not text:
         return None
-    found = md.find_section(md.sections(md.split_front_matter(text)[1]), title)
+    found = docs.parse(text, name).section(sid)
     return found.strip() if found and found.strip() else None
 
 
@@ -153,11 +156,11 @@ def describe(change: Change, head: str, results: list) -> tuple[str, str]:
     lines = [f"## {change.id}《{s['title']}》：{stage} 阶段等人批准", "",
              f"- 要批准的提交：`{head}`（变更分支 `{s['branch']}`，通道 {s['lane']}）",
              *[f"- 需要审批的原因：{r}" for r in s.get("approval_reasons") or []]]
-    for title_word in ("AI 做的假设", "待定问题"):
-        parts = [(name, _section(change, name, title_word)) for name in DOCS]
+    for sid in ("assumptions", "open-questions"):
+        parts = [(name, _section(change, name, sid)) for name in DOCS]
         parts = [(n, t) for n, t in parts if t]
         if parts:
-            lines += ["", f"### {title_word}", ""]
+            lines += ["", f"### {docs.display(change.project, 'intent.md', sid)}", ""]
             for name, text in parts:
                 lines += [f"`{name}`：", "", text[:3000], ""]
     lines += ["", f"### 闸门（在 `{head[:10]}` 上）", ""]

@@ -119,9 +119,38 @@ flaky_tests:
   max_seconds: 900               # 重跑（连同第一次）最多花多少秒，超过就不再重跑，按已有的结果判定
   max_per_test: 2                # 同一个以前就有的测试被判为偶发、放过的次数上限（所有变更合起来算）；超过后交给人
 
+# 契约的种类（审查报告 G2，docs/design/02-engine.md 第 24 节）。内置三种，不用写：api（contracts/api.openapi.yaml）、
+# ui（contracts/ui-manifest.yaml）、schema（contracts/schema.sql），兼容性和一致性由引擎自己核对（R2 的一致性另要 commands 里的两条命令）。
+# 别的种类（gRPC、消息格式、命令行、SDK、移动端……）写在 kinds 里，每一种：
+#   name             名字（小写字母开头；lanes.yaml 的 contract_breaking、conformance.skip 里用它）
+#   files            这种契约的文件（相对项目根目录，可以用通配符）。自动算进 paths.contracts：只有 architect 能改、develop 期间只读
+#                    （要改走变更请求）、通道规则里的 @contracts、审查的指纹都包括它们
+#   compat           判定改动兼不兼容的命令（检查命令，只经过 checks.run）。{old}、{new} 是两个目录，按原来的相对路径放着这种契约在
+#                    主干分叉点和现在的全部文件，{files} 是改动了的文件。标准输出打印一个 JSON：{"compatible": true|false, "problems": ["..."]}，
+#                    退出码 0（schemas/contract-compat.schema.json）。超时、退出码不是 0、输出读不懂：按不兼容处理，并且交给人
+#   conform          核对实现和契约一致的命令（闸门 R2），{files} 是这种契约现在的文件，退出码 0 即一致
+#   timeout_seconds  两条命令各自的时限，默认 120
+# 判定不了不等于兼容：没写 compat 的种类、不属于任何种类的契约文件（paths.contracts 里的），任何改动都按不兼容处理
+# （通道按 lanes.yaml 的规则升级、tech-plan 要有迁移和回滚方案）；没写 conform 的种类，R2 失败，除非在 conformance.skip 里放弃。例如：
+#   kinds:
+#     - name: cli
+#       files: ["contracts/cli.json"]
+#       compat: "python scripts/contract_cli.py compat --old {old} --new {new}"
+#       conform: "python scripts/contract_cli.py conform {files}"
+# 核对脚本要放在 agent 改不了的地方（不在任何角色的写入范围里），不然被核对的角色就能改掉核对它的脚本
+contracts:
+  kinds: []
+
 # 实现与契约的一致性检查。契约存在却没法核对时闸门会失败；确实不核对的，在这里写明
 conformance:
-  skip: []                       # 可选 api、schema、ui
+  skip: []                       # 可选 api、schema、ui、上面 kinds 里的名字、unclassified（不属于任何种类的契约文件）、config（种类的配置写错了）
+
+# 变更文档（intent、spec、tech-plan）的模板（审查报告 G7，第 24 节）。引擎按小节和字段的标识（标题、字段行末尾的 <!-- @标识 -->）认，
+# 不靠显示的文字，所以模板可以换语言：zh（内置中文，默认）、en（内置英文），或项目里的一个目录（相对项目根目录，只从主检出读，
+# 里面放 intent.md、intent-lite.md、spec.md、tech-plan.md，回答里的“是、否、无”这类词写在同目录的 vocabulary.yaml）。
+# 没有标识的旧文档按中文的小节名认，不用改。引擎自己的提示信息还是中文（这一批没做翻译）
+docs:
+  templates: zh
 
 # 逐个核对登记的测试（闸门 V7）：每个测试有没有名字带它的 ID 的用例、通过了没有、在改动之前的代码上是不是会失败。
 # 没配置 commands.test_report 时闸门会失败；确实没法核对的，在这里写明
@@ -334,8 +363,26 @@ agents:
     default: medium
     architect: high
     reviewer: high
-  # 一个变更在 agent 上最多花多少钱（美元）。超过后变更暂停，等人决定。需要启动命令带 --output-format json 才能统计
+  # 一个变更在 agent 上最多花多少钱（美元）。超过后变更暂停，等人决定。费用从会话的输出里读（下面的 usage）
   max_cost_usd_per_change: 20
+  # 会话的用量（费用、轮数、token、额度）怎么读（审查报告 G8，docs/design/02-engine.md 第 24 节）：
+  #   format: claude-code   内置，Claude Code 的 --output-format json 或 stream-json 的输出（默认）
+  #   format: aipm-usage    会话的输出里最后一行是约定的 JSON（schemas/usage.schema.json）：
+  #                         {"format": "aipm-usage/1", "cost_usd": 0.42, "turns": 7, "model": "...", "tokens": {...}, "quota": {...}}
+  #   format: command       项目的命令（下面的 command）把会话的输出（文件 {output}）转换成上面那个 JSON 打印到标准输出。
+  #                         它处理的是 agent 的输出，只经过 checks.run（白名单环境变量），在主检出里运行，时限 timeout_seconds
+  # 读不出用量不等于没有用量：输出里没有、格式不对、费用不是非负的数、转换命令超时或出错，这次会话按 unreadable_session_usd
+  # 计入这个变更的费用上限（max_cost_usd_per_change / unreadable_session_usd 就是读不出用量时最多启动的会话数），
+  # 报告和 aipm stats 里写明“读不出”。必须大于 0。时限、并发、连续没有进展这些不看输出，照旧由引擎执行
+  usage:
+    format: claude-code
+    command: ""
+    timeout_seconds: 60
+    unreadable_session_usd: 1
+  # 写入、Bash、读文件的守卫靠 Claude Code 的 hook（上面的 command 里 --settings "$AIPM_CLAUDE_SETTINGS"）。
+  # claude-code：命令里要传这个设置文件，没传时调度器每次启动会话前写明“不受守卫约束”。
+  # none：换成了没有 hook 机制的工具，明确承认会话不受守卫约束；调度器同样每次写明哪些保护不在了（见第 24 节的表）
+  guard: claude-code
   # 订阅额度的占用达到这个百分比时，暂不启动新会话，等额度重置后继续（变更不会被暂停，不需要人处理）。
   # five_hour 是 5 小时窗口，seven_day 是每周窗口。默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。
   # 额度是整个账号共用的，想给自己留余量就调低（例如 80）。删掉对应的行就完全不看这个窗口

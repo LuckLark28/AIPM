@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import textwrap
 from pathlib import Path
 
@@ -94,6 +95,49 @@ SLUGIFY_5 = SLUGIFY_3.replace("空输入返回空字符串。", "结果为空时
 
 def module(*parts: str) -> str:
     return HEADER + "\n".join(parts)
+
+
+# 命令行入口（项目骨架里就有）：python -m textkit count <文本>。它的契约在 contracts/cli.json，是一种引擎不认识的契约，
+# 由项目级的脚本（scripts/contract_cli.py）判定兼不兼容、核对实现（审查报告 G2）
+MAIN_1 = '''"""命令行入口：python -m textkit count <文本>。"""
+import sys
+
+from textkit import word_count
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 2 and args[0] == "count":
+        print(word_count(args[1]))
+        return 0
+    print("用法：python -m textkit count <文本>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+MAIN_2 = MAIN_1.replace("count <文本>", "words <文本>").replace('args[0] == "count"', 'args[0] == "words"')
+CLI_CONTRACT_1 = '{\n  "commands": {\n    "count": {"args": ["text"]}\n  }\n}\n'
+CLI_CONTRACT_2 = CLI_CONTRACT_1.replace('"count"', '"words"')
+CONTRACT_SCRIPT = (Path(__file__).with_name("project_contract_cli.py")).read_text(encoding="utf-8")
+
+
+def contract_kinds(python: str, check_dir: str = "scripts") -> list[dict]:
+    """aipm.yaml 的 contracts.kinds：命令行契约，核对都用项目级的脚本（不属于引擎，agent 的写入范围不含它）。"""
+    script = f"{python} {check_dir}/contract_cli.py"
+    return [{"name": "cli", "files": ["contracts/cli.json"], "compat": f"{script} compat {{old}} {{new}} {{files}}",
+             "conform": f"{script} conform --run 'env PYTHONPATH=src {python} -m textkit' {{files}}", "timeout_seconds": 120}]
+
+
+# lanes.yaml 加的升级规则：命令行契约有不兼容的改动，调用它的脚本会坏，按 critical 走（要人批准方案、要回滚和灰度方案）
+LANE_RULES = """  - id: cli-breaking
+    when:
+      contract_breaking: [cli]
+    min_lane: critical
+    reason: 命令行契约有不兼容的改动，调用它的脚本会坏
+
+"""
 
 
 TEST_WORD_COUNT = """import os
@@ -368,6 +412,9 @@ def project_files(python: str) -> dict[str, str]:
     files = {
         f"{CHECK_DIR}/mutate.py": MUTATE_SCRIPT,
         f"{CHECK_DIR}/check_deps.py": CHECK_DEPS_SCRIPT,
+        f"{CHECK_DIR}/contract_cli.py": CONTRACT_SCRIPT,
+        "contracts/cli.json": CLI_CONTRACT_1,
+        "src/textkit/__main__.py": MAIN_1,
         "src/textkit/__init__.py": module(WORD_COUNT),
         "tests/unit/test_word_count.py": TEST_WORD_COUNT,
         "CLAUDE.md": claude_md(python),
@@ -412,11 +459,14 @@ def spec_body(title: str, detail: str, criteria: list[tuple[str, str, str, str]]
 
 
 def plan_body(title: str, overview: str, criteria: list, test_paths: list[str], scope: str = DEV_SCOPE,
-              contracts: str = "这个项目没有接口、数据库和页面契约") -> str:
+              contracts: str = "这个项目没有接口、数据库和页面契约", contract_rows: list[str] | None = None,
+              staged: str | None = None) -> str:
     covered = "、".join(f"AC-{i}" for i in range(1, len(criteria) + 1))
+    rows = contract_rows or [f"| 无 | {contracts} | 是 |"]
     lines = ["", f"# Tech Plan：{title}", "", "## 1. 方案概述", "", overview, "", "## 2. 契约改动", "",
-             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", f"| 无 | {contracts} | 是 |", "",
-             "- 新增外部依赖或服务：无", "", "## 3. 数据迁移与回滚", "", "- 迁移步骤：无", "- 回滚步骤：无", "- 回滚后数据是否有损：无", "",
+             "| 文件 | 改动摘要 | 是否向后兼容 |", "|---|---|---|", *rows, "",
+             "- 新增外部依赖或服务：无", "", "## 3. 数据迁移与回滚", "", "- 迁移步骤：无", "- 回滚步骤：无", "- 回滚后数据是否有损：无",
+             *([f"- 灰度步骤：{staged}"] if staged else []), "",
              "## 4. 任务", "", "### T-01 实现", "", "- 执行角色：dev", f"- 覆盖验收标准：{covered}", f"- 文件范围：`{scope}`", "- 依赖：无", "",
              "### T-02 单元测试", "", "- 执行角色：test", f"- 覆盖验收标准：{covered}",
              f"- 文件范围：{'、'.join(f'`{p}`' for p in test_paths)}", "- 依赖：无", "", "## 5. 测试设计", ""]
@@ -720,15 +770,57 @@ CHANGES.append({
 })
 
 
+# 第七个变更改命令行契约（审查报告 G2）：把子命令 count 改名为 words。改名对调用方是不兼容的，方案里却声明“兼容”
+# （假 architect 照剧本写错）。引擎用项目的核对脚本判定出不兼容，按 lanes.yaml 的规则把通道升到 critical，要人批准方案
+TEST_CLI_MAIN = '''from textkit.__main__ import main
+
+
+def test_{ts01}_words_prints_the_word_count(capsys):
+    assert main(["words", "a b  c"]) == 0
+    assert capsys.readouterr().out.strip() == "3"
+
+
+def test_{ts02}_count_is_gone(capsys):
+    assert main(["count", "a b"]) == 2
+    assert main(["words"]) == 2
+'''
+
+CHANGES.append({
+    "key": "cli-rename", "title": "命令行的 count 子命令改名为 words", "faults": ["contract-declared-compatible"],
+    "intent": dict(
+        who="在脚本里调用 `python -m textkit count` 的人反映子命令的名字和库函数 `word_count` 对不上，新同事常常写成 `words`。",
+        value="命令行的子命令和库的用语一致，叫 `words`。",
+        steps=['运行 `python -m textkit words "a b c"`', "得到 `3`", "旧的 `count` 不再可用（调用方随这次发布一起改）"],
+        criterion=("子命令的名字和库一致", "命令行只有 words 一个子命令，用法写在帮助里",
+                   "命令行入口，没有线上指标，以契约和测试为准"),
+        not_doing=["不保留 count 作为别名", "不增加别的子命令"],
+        assumption=("调用 count 的脚本都在这个仓库的使用方手里，可以一起改", "需要保留 count 一段时间"),
+        answered="要不要保留 count 作为别名？不保留"),
+    "fake": dict(
+        detail="`python -m textkit words <文本>` 打印词数（和 `word_count` 相同），退出码 0；`count` 和参数不对时打印用法、退出码 2。",
+        criteria=[("words 打印词数", "已安装 textkit", '运行 `python -m textkit words "a b  c"`', "打印 `3`，退出码 0"),
+                  ("count 不再可用", "已安装 textkit", '运行 `python -m textkit count "a b"`', "打印用法，退出码 2")],
+        overview="改 `src/textkit/__main__.py` 的子命令名，契约 `contracts/cli.json` 跟着改。",
+        # 方案里声明“兼容”：这是剧本里故意写错的地方（G2 的故障），引擎要用契约自己的核对判定出来
+        contract_rows=["| `contracts/cli.json` | count 改名为 words | 是 |"],
+        staged="无（命令行入口随版本一起发布，没有灰度）",
+        contracts={"contracts/cli.json": CLI_CONTRACT_2},
+        impl="", impl_files={"src/textkit/__main__.py": MAIN_2},
+        tests={"tests/unit/test_cli_main.py": TEST_CLI_MAIN}),
+})
+
+
 # ---------- 剧本的接口：run_scenario.py 的假 agent 和扮演人的脚本通过这些函数拿到项目相关的东西 ----------
 
 def dev_files(fx: dict, cwd: Path) -> dict[str, str]:
     """dev 写的文件：{路径: 内容}。"""
-    return {"src/textkit/__init__.py": fx["impl"]}
+    return dict(fx["impl_files"]) if fx.get("impl_files") else {"src/textkit/__init__.py": fx["impl"]}
 
 
 def test_files(fx: dict, cwd: Path) -> dict[str, str]:
-    return dict(fx["tests"])
+    cid = os.environ.get("AIPM_CHANGE") or "CHG-0000"
+    tag = f"chg{cid.split('-')[1]}"
+    return {path: body.replace("{ts01}", f"{tag}_ts01").replace("{ts02}", f"{tag}_ts02") for path, body in fx["tests"].items()}
 
 
 def release_plan(cid: str, title: str) -> dict:
