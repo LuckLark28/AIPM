@@ -134,7 +134,12 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
         state.export(project, sandbox / STATE_DIR)
         prompt_file, guard_log = scratch / "prompt.txt", scratch / "guard.log"
         prompt_file.write_text(task.get("prompt") or "", encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k not in ("AIPM_STATE_ROOT", "AIPM_TASK")}
+        from . import agents  # 避免循环导入
+        # 和调度器启动的会话一样只给白名单（agents.session_env）：签名密钥、桥接密钥、发布凭据、平台的令牌都不给。
+        # 回归的临时工作区用自己那份复制的状态，不给 AIPM_STATE_ROOT
+        env = {k: v for k, v in agents.session_env(project).items() if k not in ("AIPM_STATE_ROOT", "AIPM_TASK")}
+        if os.environ.get("PYTHONPATH"):  # 引擎没有装成命令时，回归里的 aipm 命令靠它找到引擎。只在回归里给，调度器启动的会话不给
+            env["PYTHONPATH"] = os.environ["PYTHONPATH"]
         env.update(AIPM_EVAL_PROMPT_FILE=str(prompt_file), AIPM_EVAL_PROMPT=task.get("prompt") or "",
                    AIPM_GUARD_LOG=str(guard_log), AIPM_ROLE=setup.get("role") or "dev")
         if setup.get("change"):

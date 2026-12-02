@@ -8,6 +8,10 @@
     # 假 agent：各角色照抄预先写好的产出（真实的代码改动和真实的测试），几分钟跑完，不花钱
     .venv/bin/python scripts/run_drill.py --agents fake --dir "$TMPDIR/aipm-drill-1/waitress"
 
+    # 带着远端和代码托管平台：远端是演练目录里的一个裸仓库，平台是 scripts/fake_forge.py（请求和评审存成 JSON）。
+    # 人的批准全部在平台上做、经 aipm forge sync 回流（桥接密钥签名）；变更分支、状态分支、发布后的主干都推到远端
+    .venv/bin/python scripts/run_drill.py --agents fake --remote --dir "$TMPDIR/aipm-drill-2/waitress"
+
     # 真实 agent：只给需求文字，各角色由真实的 Claude Code 会话完成。在普通终端里运行（不要在沙箱里）；
     # claude 不在 PATH 上时写它的完整路径
     .venv/bin/python scripts/run_drill.py --agents real --claude /path/to/claude --dir "$TMPDIR/aipm-drill-real/waitress"
@@ -36,6 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
 import yaml  # noqa: E402
 import drill_waitress as play  # noqa: E402
+import fake_forge  # noqa: E402
 import run_scenario  # noqa: E402
 from run_scenario import BASE_TAG, Halt, Scenario, say  # noqa: E402
 from run_real_change import agent_command  # noqa: E402
@@ -61,6 +66,13 @@ class Drill(Scenario):
         self.commands = play.test_commands(sys.executable, args.full_suite)
         self.source_state: dict | None = None
         self.setup_seconds: dict[str, float] = {}
+        self.remote = bool(getattr(args, "remote", False))
+        if self.remote:  # 远端是演练目录里的裸仓库，平台是假的（scripts/fake_forge.py）；都在演练目录里，结束后随它删
+            self.bare = self.root.parent / f"{self.root.name}-remote.git"
+            self.forge_dir = self.root.parent / f"{self.root.name}-forge"
+            self.env.update(FAKE_FORGE_DIR=str(self.forge_dir), FAKE_FORGE_REMOTE=str(self.bare), FORGE_TOKEN="drill-forge-token")
+            self.forge_account = f"{self.by}-gh"
+            self.forge_approvals = 0
 
     # ---------- 准备项目：复制一个真实的仓库，接上 aipm ----------
 
@@ -92,7 +104,14 @@ class Drill(Scenario):
         commit = self.git("rev-parse", f"{ref}^{{commit}}")
         base = self.args.base_branch
         self.git("checkout", "-q", "-B", base, commit)
-        self.git("remote", "remove", "origin")  # 演练不往任何远端推送：连远端都不留
+        self.git("remote", "remove", "origin")  # 演练不往任何真实的远端推送：连原来的远端都不留
+        if self.remote:  # 演练自己的远端：一个裸仓库。从项目克隆（项目可能是浅克隆，往一个空的裸仓库推会被拒绝）
+            r = subprocess.run(["git", "clone", "-q", "--bare", "--no-hardlinks", str(self.root), str(self.bare)], env=self.env,
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise Halt(f"建立演练用的远端失败：{(r.stderr or r.stdout).strip()[-300:]}")
+            subprocess.run(["git", "-C", str(self.bare), "remote", "remove", "origin"], env=self.env, capture_output=True)
+            self.git("remote", "add", "origin", str(self.bare))
         self.setup_seconds["复制或克隆仓库"] = round(time.time() - clock, 2)
         return commit
 
@@ -136,6 +155,8 @@ class Drill(Scenario):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "接入 aipm：流程配置、项目级的发布脚本和线上服务的配置")
         self.git("tag", BASE_TAG)
+        if self.remote:  # 人把接入的提交推到远端（之后的推送都由引擎做）
+            self.git("push", "-q", "origin", self.base)
         self.test_command = self.commands["plain"]
         # 线上先跑着接入时的版本（还没有这个功能）：人在接入之前就在运行的服务
         start = self.sh("sh", "-c", f'. ./{play.RELEASE_DIR}/common.sh && start_server "$(git rev-parse HEAD)"', check=False)
@@ -174,11 +195,66 @@ class Drill(Scenario):
         ]
         if self.args.no_reuse:
             pairs.append(("  reuse: true", "  reuse: false"))
+        if self.remote:
+            bridge = self.bin / "bridge-key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "drill-bridge", "-f", str(bridge)], check=True, env=self.env)
+            self.env["AIPM_BRIDGE_KEY"] = str(bridge)
+            bridge_pub = " ".join(Path(f"{bridge}.pub").read_text(encoding="utf-8").split()[:2])
+            forge = f"{sys.executable} {REPO / 'scripts' / 'fake_forge.py'}"
+            pairs = [(a, b) for a, b in pairs if a != "  approvers: []"] + [
+                ('  remote: ""', "  remote: origin"),
+                ('remote:\n  name: ""', "remote:\n  name: origin"),
+                ('  open: ""', f"  open: {json.dumps(forge + ' open')}"),
+                ('  update: ""', f"  update: {json.dumps(forge + ' update')}"),
+                ('  reviews: ""', f"  reviews: {json.dumps(forge + ' reviews')}"),
+                ("  secret_env: []", "  secret_env: [FORGE_TOKEN]"),
+                ("  approvers: []", f'  approvers:\n    - name: {self.by}\n      key: "{approver}"\n      can: [all]\n'
+                                    f'      forge: {self.forge_account}\n    - name: drill-bridge\n      key: "{bridge_pub}"\n      can: [bridge]'),
+            ]
         for old, new in pairs:
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
         config.write_text(text, encoding="utf-8")
+
+    # ---------- 带着远端和平台：人在平台上批准 ----------
+
+    def sign_off(self, cid: str, stage: str) -> None:
+        """--remote：人不在本机签名，在平台上批准请求；aipm forge sync（扮演 CI 的桥接作业）读到评审、核对、用桥接密钥记下。"""
+        if not self.remote:
+            return super().sign_off(cid, stage)
+        r = self.aipm("forge", "sync", "--change", cid, "--json", check=False)  # 为这个阶段开或更新请求
+        record = json.loads((self.root / ".aipm" / "state" / "forge" / f"{cid}.json").read_text(encoding="utf-8")) \
+            if (self.root / ".aipm" / "state" / "forge" / f"{cid}.json").is_file() else {}
+        if not record.get("request") or (record.get("asked") or {}).get("stage") != stage:
+            raise Halt(f"{cid} 的 {stage} 阶段没有开出请求：{(r.stdout + r.stderr).strip()[-400:]}")
+        head = self.git("rev-parse", "HEAD", cwd=self.work(cid))
+        review = fake_forge.review(self.forge_dir, record["request"]["id"], self.forge_account, "approved", commit=head)
+        r = self.aipm("forge", "sync", "--change", cid, "--json", check=False)
+        st = self.status(cid)
+        if (st["stage"], st["state"]) == (stage, "awaiting_approval"):
+            raise Halt(f"{cid} 在平台上的批准（评审 {review}）没有被记下：{(r.stdout + r.stderr).strip()[-500:]}")
+        self.forge_approvals += 1
+        self.human("approval", f"在平台上批准 {cid} 的 {stage} 阶段（请求 {record['request']['id']}，评审 {review}，经 aipm forge sync 回流）")
+
+    def remote_result(self) -> dict:
+        """带着远端时：人的批准都是从平台回流的吗；远端的主干、状态分支和本地一致吗。"""
+        if not self.remote:
+            return {}
+        human, forged = [], []
+        for path in sorted((self.root / ".aipm" / "state" / "changes").glob("CHG-*/status.yaml")):
+            for a in yaml.safe_load(path.read_text(encoding="utf-8")).get("approvals") or []:
+                if a["decision"] == "approved" and a.get("via") not in ("policy", "engine", "cr"):
+                    (forged if a.get("via") == "forge" else human).append(f"{path.parent.name} {a['stage']} {a['artifact']}")
+        bare = lambda ref: subprocess.run(["git", "-C", str(self.bare), "rev-parse", "--verify", "--quiet", ref], capture_output=True,
+                                          text=True).stdout.strip()
+        local_trunk = self.git("rev-parse", self.base)
+        local_state = self.git("rev-parse", "HEAD", cwd=self.root / ".aipm" / "state")
+        branches = subprocess.run(["git", "-C", str(self.bare), "for-each-ref", "--format=%(refname:short)", "refs/heads/chg/"],
+                                  capture_output=True, text=True).stdout.split()
+        return {"approvals_via_forge": len(forged), "approvals_signed_locally": human, "forge_rounds": self.forge_approvals,
+                "trunk_pushed": bare(f"refs/heads/{self.base}") == local_trunk, "state_pushed": bare("refs/heads/aipm-state") == local_state,
+                "change_branches_on_remote": branches, "requests": len(fake_forge.requests(self.forge_dir))}
 
     # ---------- 报告：真实的用时 ----------
 
@@ -243,6 +319,13 @@ class Drill(Scenario):
             items = [e for e in exports if (e.get("purpose") or "") == purpose]
             lines.append(f"| {purpose} | {len(items)} | {items[0]['files']} | {secs(sum(e['seconds'] for e in items))} |")
         lines += [f"| 参照：改之前的做法（git archive 整个导出一份），量一次 | 1 | 全部 | {secs(self.archive_seconds())} |"]
+        if self.remote:
+            r = self.remote_result()
+            lines += ["", "## 远端和代码托管平台（--remote）", "",
+                      f"- 人的批准：经平台回流 {r['approvals_via_forge']} 条记录（{r['forge_rounds']} 次在平台上批准），本机签名的 "
+                      f"{len(r['approvals_signed_locally'])} 条" + (f"：{'、'.join(r['approvals_signed_locally'])}" if r["approvals_signed_locally"] else ""),
+                      f"- 平台上的请求：{r['requests']} 个；远端的变更分支：{'、'.join(r['change_branches_on_remote']) or '没有'}",
+                      f"- 远端的主干和本地一致：{'是' if r['trunk_pushed'] else '否'}；远端的状态分支和本地一致：{'是' if r['state_pushed'] else '否'}"]
         (self.root / ".aipm" / "drill-timings.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
         return lines
 
@@ -255,7 +338,7 @@ class Drill(Scenario):
     def extra_result(self) -> dict:
         rows = self.timings()
         checks = [r for r in rows if r["kind"] == "check"]
-        return {"timings": {"gate_runs": sum(1 for r in rows if r["kind"] == "gate"),
+        return {"remote": self.remote_result(), "timings": {"gate_runs": sum(1 for r in rows if r["kind"] == "gate"),
                             "check_runs": sum(1 for c in checks if not c["reused"]), "check_reused": sum(1 for c in checks if c["reused"]),
                             "check_seconds": round(sum(c["seconds"] for c in checks if not c["reused"]), 1),
                             "export_seconds": round(sum(r["seconds"] for r in rows if r["kind"] == "export"), 2),
@@ -295,6 +378,8 @@ def main() -> int:
     parser.add_argument("--answers", help="人对待定问题的统一答复（文件，每行一条）；不给时用剧本里写好的决定")
     parser.add_argument("--ask", action="store_true", help="遇到待定问题时停下来让你亲自回答")
     parser.add_argument("--expect", help="JSON 文件：{故障: 结论}，与结果不一致时以非零退出")
+    parser.add_argument("--remote", action="store_true",
+                        help="带着远端（演练目录里的裸仓库）和假的代码托管平台跑：人的批准全部在平台上做、经 aipm forge sync 回流")
     args = parser.parse_args()
     if args.repo_url and not args.ref:
         args.ref = play.SOURCE_REF
@@ -333,13 +418,21 @@ def main() -> int:
     finally:
         for line in run.cleanup():
             say(f"收尾：{line}")
+    remote_problems = []
+    if args.remote and result is not None:  # 人的批准要全部从平台回流，远端要和本地一致
+        r = result.get("remote") or {}
+        remote_problems = ([f"有本机签名的批准：{r['approvals_signed_locally']}"] if r.get("approvals_signed_locally") else []) + \
+            (["远端的主干和本地不一致"] if not r.get("trunk_pushed") else []) + (["远端的状态分支和本地不一致"] if not r.get("state_pushed") else []) + \
+            (["没有一条批准是从平台回流的"] if not r.get("approvals_via_forge") else [])
+        for problem in remote_problems:
+            say(f"远端演练的核对没过：{problem}")
     if args.expect and result is not None:
         expected = json.loads(Path(args.expect).read_text(encoding="utf-8"))
         diff = {k: (v, result["faults"].get(k)) for k, v in expected.items() if result["faults"].get(k) != v}
         for key, (want, got) in diff.items():
             say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
-        return 1 if diff or stopped or result["record_problems"] else 0
-    return 0 if result and not stopped and all(v == "ok" for v in result["faults"].values()) else 1
+        return 1 if diff or stopped or result["record_problems"] or remote_problems else 0
+    return 0 if result and not stopped and not remote_problems and all(v == "ok" for v in result["faults"].values()) else 1
 
 
 if __name__ == "__main__":

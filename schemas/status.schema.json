@@ -186,9 +186,10 @@
             "enum": [
               "cr",
               "engine",
-              "policy"
+              "policy",
+              "forge"
             ],
-            "description": "引擎写的记录：cr 是变更请求落实时记的批准（comment 是变更请求编号），engine 是退回或升级通道时作废之前的批准，policy 是引擎按主检出 aipm.yaml 的 auto_release 策略做的发布决定（policy 里是当时的策略和每个条件的结果）。没有这个字段的是人的审批，要有签名"
+            "description": "引擎写的记录：cr 是变更请求落实时记的批准（comment 是变更请求编号），engine 是退回或升级通道时作废之前的批准，policy 是引擎按主检出 aipm.yaml 的 auto_release 策略做的发布决定（policy 里是当时的策略和每个条件的结果）。没有这个字段的是人的审批，要有签名；forge 是代码托管平台上人的批准或要求修改，由桥接密钥代他签名记下（by 是他，bridge 是桥接密钥，forge 是平台上的依据），第 21 节"
           },
           "policy": {
             "type": "object",
@@ -229,6 +230,42 @@
                     }
                   }
                 }
+              }
+            }
+          },
+          "bridge": {
+            "type": "string",
+            "description": "via: forge 时签名的桥接密钥在 approvals.approvers 里的名字"
+          },
+          "forge": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "request",
+              "reviewer",
+              "review",
+              "commit"
+            ],
+            "description": "via: forge 时平台上的依据：请求的编号和地址、评审人的平台账号、评审的编号、评审针对的提交",
+            "properties": {
+              "request": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "reviewer": {
+                "type": "string"
+              },
+              "review": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40,64}$"
+              },
+              "submitted_at": {
+                "type": "string"
               }
             }
           }

@@ -29,7 +29,10 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "aipm"
 #   release  发布类：发布、发布后检查、回滚、健康探测、取数、on_incident、on_urgent。要发布凭据，完整的环境（repo.command_env）
 #   session  agent 会话：agents.command、evals.agent_command（自己的白名单，agents.session_env）
 #   engine   引擎自己的：git、ssh-keygen，以及 proc.py 自己（启动进程、找子进程）
+#   forge    代码托管平台的命令：forge.open、forge.update、forge.reviews。只在 aipm forge sync 里运行（角色会话里拒绝），
+#            要平台的令牌，完整的环境去掉审批人和桥接的密钥（第 21 节）
 SITES = {
+    ("forge", "_call"): "forge",
     ("checks", "run"): "check",
     ("release", "_execute"): "release",
     ("health", "probe"): "release",

@@ -39,7 +39,7 @@ VERSION = 2
 FILE = "agents/events.jsonl"
 CLIP = 300            # 说明、理由、闸门的输出：每段最多这么多字
 CLIP_ITEMS = 20       # 列表最多留这么多项
-ENGINE_COMMANDS = {("dispatch",), ("health", "check"), ("monitor", "run")}  # 引擎自己做事的命令：定时任务和 CI 调用
+ENGINE_COMMANDS = {("dispatch",), ("health", "check"), ("monitor", "run"), ("forge", "sync")}  # 引擎自己做事的命令：定时任务和 CI 调用
 REF_KINDS = ("signals", "candidates", "changes", "crs", "commits")
 _SIG, _CAND, _CHG = re.compile(r"^SIG-\d+$"), re.compile(r"^CAND-\d+$"), re.compile(r"^CHG-\d+$")
 
@@ -295,6 +295,37 @@ def human_acted(project: Project, who: str, action: str, payload: dict, signed: 
     audit = hashlib.sha256(signed["signature"].encode()).hexdigest()[:16] if signed else None
     append(project, [entry("human", change=change, subject=subject, who=a, why=str(reason) if reason else None, action=action,
                            audit=audit, refs=_refs(commits=payload.get("commit")), **fields)])
+
+
+def bridged(project: Project, on_behalf: str, bridge: str, action: str, payload: dict, evidence: dict, signed: dict) -> None:
+    """平台上的人做了决定，桥接密钥代他签了名（第 21 节）。记在那个人名下，写明经平台、哪把桥接密钥、平台上的依据。
+    这次决定引起的状态变化由调用方（act_for、keep_actor）记在他名下，之后恢复：aipm forge sync 一次处理几个变更。"""
+    a = {"kind": "human", "name": on_behalf}
+    change = payload.get("change")
+    fields = {k: clip(payload[k]) for k in ("stage", "decision", "commit") if payload.get(k) is not None}
+    reason = payload.get("comment")
+    append(project, [entry("human", change=change, who=a, why=str(reason) if reason else None, action=action, via="forge",
+                           bridge=bridge, forge=clip(evidence), audit=hashlib.sha256(signed["signature"].encode()).hexdigest()[:16],
+                           refs=_refs(commits=evidence.get("commit")), **fields)])
+
+
+@contextmanager
+def keep_actor():
+    """这一段里执行者可能被换成平台上的某个人（act_for），结束时恢复：aipm forge sync 一次处理几个变更，只有那一个决定是他的。"""
+    c = _stack[-1] if _stack else None
+    before = c.actor if c else None
+    try:
+        yield
+    finally:
+        if c:
+            c.actor = before
+
+
+def act_for(name: str) -> None:
+    """桥接密钥代平台上的这个人签了名之后：接下来保存的状态变化记在他名下（在 keep_actor 里用）。签名之前的（例如据以拒绝的闸门运行）不算他的。"""
+    c = _stack[-1] if _stack else None
+    if c:
+        c.actor = {"kind": "human", "name": name}
 
 
 def failed(c: _Command, code: int, error: str | None) -> None:

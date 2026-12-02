@@ -442,15 +442,19 @@ def fingerprint(project: Project, job: Job) -> str:
 # 会话的环境变量只给白名单里的：调度器所在的环境里可能有密钥、云厂商和 CI 的凭据、SSH agent 的套接字
 SESSION_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TERM", "TZ", "__CF_USER_TEXT_ENCODING",
                "CLAUDE_CONFIG_DIR")
-NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_SIGNING_KEY", "AIPM_WORK_ROOT", "AIPM_CLAUDE_SETTINGS")
+NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY", "AIPM_WORK_ROOT", "AIPM_CLAUDE_SETTINGS")
 
 
 def session_env(project: Project) -> dict:
-    """引擎自己的 AIPM_*（审批用的密钥除外）、运行所必需的几个，加上项目在 agents.env 里列出的（名字，或以 * 结尾的前缀）。"""
+    """引擎自己的 AIPM_*（审批用的密钥、桥接密钥除外）、运行所必需的几个，加上项目在 agents.env 里列出的（名字，或以 * 结尾的前缀）。
+    代码托管平台的令牌（forge.env 列出的）不给，agents.env 里列了也不给（第 21 节）。"""
+    from . import forge  # 避免循环导入
+
     listed = [str(x) for x in (settings(project).get("env") or [])]
+    secret = forge.secret_env(project)
 
     def wanted(name: str) -> bool:
-        if name in NOT_FOR_SESSIONS:
+        if name in NOT_FOR_SESSIONS or name in secret:
             return False
         if name in SESSION_ENV or name.startswith(("LC_", "AIPM_")):
             return True

@@ -81,11 +81,14 @@ def settings(project: Project) -> dict:
 
 def env(project: Project, change: Change | None = None, **extra: str) -> dict:
     """检查命令的环境变量（白名单）。审批的签名密钥、发布凭据、调度器环境里的其余变量都不在里面。"""
+    from . import forge  # 避免循环导入
+
     listed = settings(project)["env"]
+    secret = forge.secret_env(project)  # 代码托管平台的令牌：checks.env 里列了也不给（第 21 节）
 
     def wanted(name: str) -> bool:
-        if name.startswith("AIPM_"):
-            return False  # 引擎的变量只给下面这几个，AIPM_SIGNING_KEY、AIPM_ROLE、AIPM_STATE_ROOT 都不给
+        if name.startswith("AIPM_") or name in secret:
+            return False  # 引擎的变量只给下面这几个，AIPM_SIGNING_KEY、AIPM_BRIDGE_KEY、AIPM_ROLE、AIPM_STATE_ROOT 都不给
         if name in BASE_ENV or name.startswith("LC_"):
             return True
         return any(name == x or (x.endswith("*") and name.startswith(x[:-1])) for x in listed)

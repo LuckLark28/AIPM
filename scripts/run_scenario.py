@@ -743,6 +743,10 @@ class Scenario:
                 if self.git("status", "--porcelain", "--", *paths, cwd=ws):
                     self.git("commit", "-q", "-m", f"{cid} 调整实现（{MARK}：带着一个上线才暴露的问题）", "--", *paths, cwd=ws)
                 outage.sha, outage.paths = self.git("rev-parse", "HEAD", cwd=ws), paths
+        self.sign_off(cid, stage)
+
+    def sign_off(self, cid: str, stage: str) -> None:
+        """人批准：在本机用自己的密钥签名。演练带着远端和平台时（run_drill.py --remote）改成在平台上批准、经 aipm forge sync 回流。"""
         r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
         if r.returncode != 0:
             raise Halt(f"{cid} 的 {stage} 阶段批准不了：{(r.stdout + r.stderr).strip()[-400:]}")
@@ -1172,7 +1176,7 @@ def main() -> int:
     parser.add_argument("--minutes", type=int, default=15, help="每次会话的时限（分钟），默认 15")
     parser.add_argument("--max-rounds", type=int, default=30, help="每个变更最多推进多少轮，默认 30")
     parser.add_argument("--max-cost", default="10", help="每个变更在 agent 上的费用上限（美元），默认 10")
-    parser.add_argument("--approver", default=os.environ.get("USER") or "human", help="审批记录里的名字")
+    parser.add_argument("--approver", default="scenario-approver", help="审批记录里的名字（固定的名字，不用本机的用户名）")
     parser.add_argument("--answers", metavar="文件", help="人对待定问题的统一答复，每行一条。给了就代人填进文档，不停下来问；"
                                                         "不给时用场景数据里为第五个变更写好的决定")
     parser.add_argument("--ask", action="store_true", help="遇到待定问题时停下来让你在终端里亲自回答，不用预先写好的决定")

@@ -27,7 +27,7 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, checks, contracts, evals, flaky, handoff, health, history, incident, maintain, owners, policy, release, workspace
+from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, gates, guard, lanes, md, permissions, review, signing
@@ -464,8 +464,11 @@ def _policy_decision(change: Change, status: dict, results: list[gates.Result]) 
             f"（不是人的批准，依据记在审批记录里）", *_advance(change, status), "调度器下一轮执行发布"], []
 
 
-def _record(change: Change, status: dict, stage: str, decision: str, comment: str, args) -> str:
-    """记一次审批。审批人对“哪个变更、哪个阶段、哪些文档的哪个版本（或哪个提交）、什么决定”签名，签名随每条记录保存。返回审批人。"""
+def _record(change: Change, status: dict, stage: str, decision: str, comment: str, args, signer=None) -> str:
+    """记一次审批。审批人对“哪个变更、哪个阶段、哪些文档的哪个版本（或哪个提交）、什么决定”签名，签名随每条记录保存。返回审批人。
+
+    signer：代码托管平台上的决定经桥接回流时（aipm forge sync）由它签名，返回（审批人，记录里另加的字段：签名、via、依据）；
+    不给时是人在本机用自己的密钥签名。两条路记下的内容和核对的事一样（第 21 节）。"""
     names = list(gates.STAGE_ARTIFACTS.get(stage, []))
     lane = change.lane
     if stage == "architect" and "plan" in lane["stages"] and "plan" not in lane.get("human_gates", []):
@@ -485,9 +488,12 @@ def _record(change: Change, status: dict, stage: str, decision: str, comment: st
                 raise AipmError(f"主干 {change.project.base} 在这个变更切出之后又前进了，现在的提交发布不了（会盖掉先发布的变更）。"
                                 f"运行 aipm dispatch --change {change.id}：引擎会把主干合进变更的工作区并重新过 deploy 闸门，之后再批准")
     action = "approve" if decision == "approved" else "reject"
-    by, signed = signing.human(change.project, args, action, {"change": change.id, "stage": stage, "decision": decision,
-                                                             "artifacts": artifacts, "commit": head, "comment": comment}, stage)
-    extra = {"signed": signed} if signed else {}
+    payload = {"change": change.id, "stage": stage, "decision": decision, "artifacts": artifacts, "commit": head, "comment": comment}
+    if signer is None:
+        by, signed = signing.human(change.project, args, action, payload, stage)
+        extra = {"signed": signed} if signed else {}
+    else:
+        by, extra = signer(action, payload, stage)
     for artifact, digest in artifacts.items():
         status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": digest,
                                     "decision": decision, "by": by, "at": now(), "comment": comment, **extra})
@@ -513,6 +519,14 @@ def _awaiting(args, withdraw: bool = False) -> tuple[Change, dict]:
 
 def cmd_approve(args) -> int:
     change, status = _awaiting(args)
+    code, data, text = _approve(change, status, args)
+    emit(args, data, text)
+    return code
+
+
+def _approve(change: Change, status: dict, args, signer=None) -> tuple[int, dict, str]:
+    """批准当前阶段：人在本机签名（aipm approve），或平台上的批准经桥接回流（aipm forge sync，signer）。同一段代码：
+    待定问题要答完；在现在的内容上重新运行闸门，不通过就不批准；通过了才记下签名的批准、推进阶段。"""
     stage = status["stage"]
     questions = gates.open_questions(change) if stage in ("plan", "design") else []
     if questions:  # 批准之后文档不能再改，所以要先答完
@@ -522,10 +536,9 @@ def cmd_approve(args) -> int:
     if not gates.passed(results):
         with history.gate_purpose("approve"):  # 据此拒绝批准：记进流转记录（没有签名，记为没有签名的命令）
             gates.record_run(change, stage, results)
-        emit(args, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
-             f"{change.id} 的 {stage} 阶段闸门现在不通过，无法批准。请驳回后修正。\n{render_results(results)}")
-        return 1
-    _record(change, status, stage, "approved", args.comment or "", args)
+        return (1, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
+                f"{change.id} 的 {stage} 阶段闸门现在不通过，无法批准。请驳回后修正。\n{render_results(results)}")
+    _record(change, status, stage, "approved", args.comment or "", args, signer)
     with history.gate_purpose("approve"):  # 签名之后再记：批准所依据的这次闸门运行记在审批人名下
         gates.record_run(change, stage, results)
     status["flaky"] = change.status.get("flaky") or status.get("flaky") or []  # 刚记下的偶发失败（record_run 保存过一次），不盖掉
@@ -538,26 +551,97 @@ def cmd_approve(args) -> int:
         agents.log_event(change.project, "release_decision", change=change.id, incident=status["incident"]["signal"],
                          via="human", ok=True, by=status["approvals"][-1]["by"])
     notes += workspace.close(change)
-    emit(args, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "notes": notes},
-         f"{change.id}：已批准 {stage}；" + "；".join(notes))
-    return 0
+    return (0, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "notes": notes},
+            f"{change.id}：已批准 {stage}；" + "；".join(notes))
 
 
 def cmd_reject(args) -> int:
     change, status = _awaiting(args, withdraw=True)
+    data, text = _reject(change, status, args.reason, args)
+    emit(args, data, text)
+    return 0
+
+
+def _reject(change: Change, status: dict, reason: str, args, signer=None) -> tuple[dict, str]:
+    """驳回当前阶段，或撤回一次已经确认、还没执行的发布。signer 同 _approve。"""
     stage = status["stage"]
     withdrawn = status["state"] == "awaiting_release"
-    _record(change, status, stage, "rejected", args.reason, args)
+    _record(change, status, stage, "rejected", reason, args, signer)
     status["state"] = "in_progress"
     status["approval_reasons"] = []
     change.save_status(status)
     if stage == "deploy" and status.get("incident"):  # 事故的修复：人介入了，之后的发布只能由人确认（policy 的 first_attempt）
         agents.log_event(change.project, "release_decision", change=change.id, incident=status["incident"]["signal"],
-                         via="human", ok=False, why=("撤回确认：" if withdrawn else "驳回：") + args.reason[:200])
-    text = (f"{change.id}：已撤回发布确认，没有发布，回到 deploy 的进行中。理由：{args.reason}" if withdrawn else
-            f"{change.id}：已驳回 {stage}，退回修改。理由：{args.reason}")
-    emit(args, {"change_id": change.id, "stage": stage, "state": "in_progress", "withdrawn": withdrawn}, text)
-    return 0
+                         via="human", ok=False, why=("撤回确认：" if withdrawn else "驳回：") + reason[:200])
+    text = (f"{change.id}：已撤回发布确认，没有发布，回到 deploy 的进行中。理由：{reason}" if withdrawn else
+            f"{change.id}：已驳回 {stage}，退回修改。理由：{reason}")
+    return {"change_id": change.id, "stage": stage, "state": "in_progress", "withdrawn": withdrawn}, text
+
+
+# ---------- 代码托管平台：合并请求和批准回流（第 21 节） ----------
+
+def _bridge_signer(project: Project, approver: str, evidence: dict):
+    def sign(action: str, payload: dict, stage: str) -> tuple[str, dict]:
+        bridge, signed = signing.bridge(project, approver, action, payload, evidence, stage)
+        history.act_for(approver)  # 签名之后这次决定引起的状态变化记在他名下（调用方用 keep_actor 包着）
+        return approver, {"signed": signed, "via": "forge", "bridge": bridge, "forge": evidence}
+    return sign
+
+
+def _forge_args(comment: str) -> argparse.Namespace:
+    return argparse.Namespace(comment=comment, reason=comment, json=False, key=None, by=None)
+
+
+def _forge_approve(change: Change, approver: str, evidence: dict) -> tuple[bool, str]:
+    """平台上的批准：先核对（同 aipm approve：待定问题、闸门），再用桥接密钥代他签名记下。"""
+    project, status = change.project, change.status
+    if status["state"] != "awaiting_approval":
+        return False, f"{change.id} 现在是 {status['state']}，不在等审批"
+    if workspace.head(change) != evidence["commit"]:
+        return False, f"{change.id} 的工作区不在评审的提交 {evidence['commit'][:10]} 上，没有记下批准"
+    comment = f"经代码托管平台批准：请求 {evidence['request']} {evidence.get('url') or ''}（{evidence['reviewer']} 的评审 {evidence['review']}）".strip()
+    try:
+        with history.keep_actor():
+            code, _, text = _approve(change, status, _forge_args(comment), _bridge_signer(project, approver, evidence))
+    except AipmError as e:
+        return False, f"{change.id}：平台上 {approver} 的批准没有记下：{e}"
+    return code == 0, text if code == 0 else f"{change.id}：平台上 {approver} 的批准没有记下：{text}"
+
+
+def _forge_reject(change: Change, approver: str, evidence: dict, reason: str) -> tuple[bool, str]:
+    project, status = change.project, change.status
+    if status["state"] not in ("awaiting_approval", "awaiting_release"):
+        return False, f"{change.id} 现在是 {status['state']}，没有可驳回的"
+    try:
+        with history.keep_actor():
+            _, text = _reject(change, status, reason, _forge_args(reason), _bridge_signer(project, approver, evidence))
+    except AipmError as e:
+        return False, f"{change.id}：平台上 {approver} 的要求修改没有记下：{e}"
+    return True, text
+
+
+def cmd_forge_sync(args) -> int:
+    """在可信的地方（人的机器、CI 的专用作业）运行：为等人批准的变更开或更新请求，读平台上的评审，核对后用桥接密钥记下。"""
+    role = os.environ.get("AIPM_ROLE")
+    if role:
+        raise AipmError(f"当前会话的角色是 {role}。aipm forge sync 把代码托管平台上人的批准记成签名的审批，只在人的机器或 CI 的专用作业里运行，"
+                        "agent 会话不能运行")
+    project = Project(find_project_root())
+    if not forge.enabled(project):
+        raise AipmError("没有配置代码托管平台：aipm.yaml 的 forge.open、forge.update、forge.reviews 三条命令都要写（见 templates/forge/）")
+    if not remote.enabled(project):
+        raise AipmError("aipm forge sync 要先配置 remote.name：请求开在推到远端的变更分支上")
+    changes = [project.resolve_change(args.change)] if args.change else \
+        [c for c in (project.change(cid) for cid in project.change_ids()) if c.live]
+    withdraw = lambda change, why: _void_confirmation(project, change, why)
+    results = [forge.sync_change(project, c, _forge_approve, _forge_reject, withdraw) for c in changes]
+    lines = []
+    for r in results:
+        lines.append(f"{r['change']}：" + ({"approved": "记下了平台上的批准", "rejected": "记下了平台上的要求修改（驳回）",
+                                           "withdrawn": "撤回了发布确认"}.get(r["decision"] or "", "没有新的决定")))
+        lines += [f"  {n}" for n in r["notes"]]
+    emit(args, {"changes": results}, "\n".join(lines) or "没有进行中的变更")
+    return 1 if any(r["error"] for r in results) else 0
 
 
 def _work_root() -> Path:
@@ -1006,6 +1090,11 @@ def _release(project: Project, change: Change, by: str) -> tuple[bool, list[str]
     urgent = None
     if ok:
         notes += _mark_released(change)
+        # 发布命令成功之后才推主干，只推被发布的提交、只能快进；推不上去如实写在这里，之后的命令会再推（第 21 节）
+        try:
+            notes += remote.push_trunk(project) if remote.enabled(project) else []
+        except AipmError as e:  # 已经发布了：推不上去不改变发布的结果
+            notes.append(f"主干没推上去：{e}。之后的引擎命令会再推")
         if (change.lane.get("followup") or {}).get("postmortem_candidate"):
             cand = maintain.open_postmortem(project, change, by="engine")
             notes.append(f"已起草复盘 {cand['id']}，需要在 {cand['due_at']} 之前处理，否则不能再开新的 hotfix")
@@ -1881,6 +1970,11 @@ def _dispatch(args, project: Project) -> int:
                     lines.append(f"  {cid} 已批准的文档被改动：已暂停，交给人处理（信号 {edited[cid]}）。{'；'.join(found)}")
         if costly or stuck or edited:
             jobs, waiting = agents.plan(project, args.change, args.role)
+        if getattr(args, "no_release", False):  # 这里没有发布凭据（CI 的调度作业）：按策略确认的发布留给发布作业（第 21 节）
+            held = [j for j in jobs if j.action == "auto_release"]
+            jobs = [j for j in jobs if j not in held]
+            waiting += [agents.Waiting(j.change_id, "按 auto_release 策略确认的发布：这个调度器带着 --no-release，"
+                                                    "留给有发布凭据的发布作业（aipm deploy ready、aipm deploy run）") for j in held]
         if not args.dry_run:  # 决定这一轮做什么时观察到的偶发失败：引擎据此行动，每一次都记下来（审查报告 C6）
             for j in jobs:
                 if j.findings and j.change_id:
@@ -2514,7 +2608,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--role", help="只处理这个角色的事")
     s.add_argument("--rounds", type=int, metavar="N", help="最多连续推进几轮；默认 1 轮")
     s.add_argument("--retry", metavar="KEY", help="清除一件事的无进展记录，让调度器重新尝试")
+    s.add_argument("--no-release", action="store_true",
+                   help="不执行按策略确认的发布（这里没有发布凭据时用，留给发布作业 aipm deploy run）")
     s.set_defaults(func=cmd_dispatch)
+
+    fg = sub.add_parser("forge", help="代码托管平台：合并请求和平台上的批准回流（第 21 节）").add_subparsers(dest="forge_command", required=True)
+    s = fg.add_parser("sync", parents=[common, target], help="为等人批准的变更开或更新请求，读评审，核对后用桥接密钥记下（人的机器或 CI 的专用作业）")
+    s.set_defaults(func=cmd_forge_sync)
 
     s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
     s.set_defaults(func=cmd_stats)

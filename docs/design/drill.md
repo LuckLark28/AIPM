@@ -2,7 +2,7 @@
 
 审查报告第 6 批（G4、G5、G6、E6）。到这一批之前，所有验证都在一个几十行的示例库（`scripts/run_scenario.py` 里的 textkit）上做的。
 演练在一个生产级的在线服务的代码仓上，把“需求 → 方案 → 代码 → 测试 → 发布 → 线上事故 → 回滚 → 修复 → 重新上线”走一遍，
-记下每一步的真实用时，并把走不通的地方修掉。远端、合并请求、CI（A3、A4）不在这一批。
+记下每一步的真实用时，并把走不通的地方修掉。带 `--remote` 时还接上远端和一个假的代码托管平台（A3、A4，见下面和 `02-engine.md` 第 21 节）。
 
 ## 组成
 
@@ -18,7 +18,7 @@
 ## 演练做什么
 
 1. **项目**：从 `--source`（默认 `$TMPDIR/practice/waitress`）用 `git clone --no-hardlinks` 复制出一个新目录（不改动原克隆，结束时核对它的 HEAD、引用、工作区状态没变），
-   或用 `--repo-url` + `--ref` 自己克隆（克隆失败、取不到提交时如实报错）。主干建在所选的提交上，去掉远端（演练不往任何地方推送）。
+   或用 `--repo-url` + `--ref` 自己克隆（克隆失败、取不到提交时如实报错）。主干建在所选的提交上，去掉原来的远端（演练不往任何真实的远端推送；`--remote` 时换成演练目录里的裸仓库）。
 2. **接入**：`aipm init`；写项目自己的配置——测试命令（排除这台机器上起不来的 unix 套接字测试，配置里写明原因）、各角色能写的路径
    （`tests/**`、`src/**`，发布脚本 `ops/**` 谁都不能改）、健康探测、审批人（临时生成的密钥，只在演练目录里）；写进项目级的发布脚本
    （`ops/release/`）和 `CLAUDE.md`，以人的身份提交。
@@ -43,6 +43,19 @@
 cd <AIPM 仓库的根目录>
 .venv/bin/python scripts/run_drill.py --agents fake --dir "$TMPDIR/aipm-drill-1/waitress"
 ```
+
+带着远端和代码托管平台（`--remote`）：远端是演练目录里的一个裸仓库（`<目录>-remote.git`，从项目 `clone --bare` 出来），
+平台是 `scripts/fake_forge.py`（请求和评审存成 `<目录>-forge/forge.json`）。项目配置 `state.remote`、`remote.name` 都是 `origin`，
+`forge` 的三条命令指向假平台，审批人登记了平台账号（`drill-approver-gh`），另有一把只用于桥接的密钥（`can: [bridge]`，私钥在 `AIPM_BRIDGE_KEY`）。
+人的批准（plan、design、deploy）都不在本机签名：脚本扮演的人在平台上批准请求，`aipm forge sync`（扮演 CI 的桥接作业）读到评审、核对、用桥接密钥记下。
+事故、回滚、修复、按策略发布照旧。报告最后多一节“远端和代码托管平台”：经平台回流的批准有几条、本机签名的有没有（应当没有）、
+远端的主干和状态分支是否和本地一致；不满足时以非零退出。
+
+```sh
+.venv/bin/python scripts/run_drill.py --agents fake --remote --dir "$TMPDIR/aipm-drill-2/waitress" --port 18781
+```
+
+“远端中途不可用时回滚照常完成、之后补推”在 `tests/test_remote.py` 里测（`test_rollback_happens_and_is_recorded_while_the_remote_is_down`），演练里没有注入。
 
 真实 agent（只给需求文字，不给预先写好的产出）。要在普通终端里运行，不在沙箱里；`claude` 不在 PATH 上，写它的完整路径
 （Claude 桌面应用自带的可执行文件，路径见你的环境）：

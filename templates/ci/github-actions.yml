@@ -1,116 +1,200 @@
-# AIPM 的 CI 模板（GitHub Actions）。放到 .github/workflows/aipm.yml 并按项目调整。
-# 这是模板，没有在真实的 CI 环境里运行过；安装 aipm 和项目依赖的步骤需要自己补。
+# AIPM 的 CI 模板（GitHub Actions）。放到 .github/workflows/aipm.yml，按项目调整标着“改这里”的地方。
+# 规则见 docs/design/02-engine.md 第 21 节；在自己的仓库上实际验证的步骤见 docs/design/remote.md。
 #
-# 要点：
-# - .github/ 对所有 agent 只读（aipm.yaml 的 always_deny），这个文件只能由人修改。
-# - 生产密钥只配置在名为 production 的环境里，只有 deploy 作业能拿到。
-# - production 环境要在仓库设置里开启“需要审批人”和“仅限受保护分支”。
+# 验证过的和没验证过的（如实写）：
+# - 引擎这一侧（远端同步、平台上的批准回流、桥接签名、--no-release、发布后推主干）在本机用裸仓库和假平台测过、演练过。
+# - 这个文件本身、templates/forge/github/forge.py、GitHub 的权限和事件（尤其是 pull_request_review 能不能触发、
+#   GITHUB_TOKEN 能不能推送状态分支和变更分支、受保护的主干能不能由发布作业快进）都没有在真实的 GitHub 上运行过：
+#   写它的环境不能访问 GitHub。第一次用之前按 docs/design/remote.md 一步一步核对。
+#
+# 状态怎么留下来：每个作业都是一次性的机器，什么都不留在本地。引擎状态在状态分支 aipm-state 上、代码在变更分支 chg/<id> 上，
+# 都推到 origin（aipm.yaml 的 state.remote 和 remote.name 都写 origin）。作业开始时 actions/checkout 取回全部分支
+# （fetch-depth: 0），引擎从 origin/aipm-state 建出状态、从 origin/chg/<id> 建出各变更的工作区；结束时引擎自己提交、推送。
+#
+# 三把钥匙分开，每个作业只拿自己的那一把（agent 会话和检查命令的环境变量是白名单，拿不到后两样）：
+#   AIPM_AGENT_API_KEY        只给 dispatch：agent 会话用（aipm.yaml 的 agents.env 里要列 ANTHROPIC_API_KEY）
+#   AIPM_BRIDGE_PRIVATE_KEY   只给 bridge：桥接密钥（approvals.approvers 里 can: [bridge] 的那一项的私钥），把平台上人的批准记成签名的审批
+#   DEPLOY_TOKEN 等发布凭据、AIPM_DEPLOY_SIGNING_KEY   只给 deploy（production 环境）：发布命令要的凭据，和一把登记过的
+#                             密钥（can: [deploy]，执行 aipm deploy run 要签名）
+# 平台的令牌是 GitHub 给每个作业的 GITHUB_TOKEN，权限按作业写（下面每个作业的 permissions）。
+# 注意：dispatch 和 deploy 两个作业的 GITHUB_TOKEN 是同一个身份。主干的规则如果允许 “GitHub Actions” 推送，dispatch 作业里
+# agent 写的代码（测试）也就有办法推主干。要挡住它，推主干用 production 环境里单独的一把部署密钥，主干只允许它推
+# （docs/design/remote.md 的“已知的限制”；没有在真实的 GitHub 上验证过）。
+# bridge 作业批准之前要重新运行闸门（agent 写的测试），桥接私钥这时是同一台机器上的文件：用 aipm.yaml 的 checks.wrapper
+# 把检查命令放进不挂载 $RUNNER_TEMP 的容器，否则环境变量挡住了、文件挡不住。
+#
+# 并发：会写状态的作业（dispatch、bridge、deploy）用同一个并发组 aipm-state，一个一个来。GitHub 的规则是同一组里正在排队的
+# 会被更新的那个顶掉（不会丢状态：下一次定时再来）。自己机器上的健康探测也写状态，它和这里没有锁，靠推送时的冲突检测
+# （被拒绝时取回、变基、重试；合不上就停下交给人）。
+#
+# 健康探测不放在这里：GitHub 的定时任务最短 5 分钟一次，而且不准时（高峰期常常推迟十几分钟，甚至不运行），
+# 达不到“发现故障后 5 分钟内回滚”。健康探测要放在自己的机器上（能连到线上服务、有回滚要的凭据），用 cron 每分钟跑：
+#   * * * * *  cd /srv/aipm/<项目> && AIPM_SIGNING_KEY=... aipm health check >> .aipm/health.log 2>&1
+# 那台机器上的 aipm.yaml 也写着 state.remote: origin：探测、事故判定、回滚、事故记录都在本机完成和提交，远端连不上时照样做，
+# 之后补推（第 21.5 节）。remote.timeout_seconds 设小一些（例如 10），远端卡住时不拖住探测。
 name: aipm
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   schedule:
-    - cron: "0 18 * * *"   # 每晚跑一次完整的 AI 配置回归
+    - cron: "*/10 * * * *"   # 调度、桥接、发布。GitHub 的定时最短 5 分钟、不准时；要更快就在自己的机器上用 cron 跑同样的命令
+    - cron: "0 18 * * *"     # 每晚跑一次完整的 AI 配置回归
+  pull_request_review:        # 人在请求上批准、要求修改、撤销评审之后尽快回流（不用等下一次定时）
+    types: [submitted, dismissed]
+  pull_request:
+    branches: [main]          # 改这里：主干的名字
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}               # 默认什么权限都没有，每个作业自己写
 
 jobs:
-  gate:
-    # 当前阶段的机器闸门，包含通道校验（G2）
-    if: github.event_name == 'pull_request'
+  dispatch:
+    # 让流程自己往前走：启动现在该工作的 agent。这里没有发布凭据，按策略确认的发布留给 deploy 作业（--no-release）
+    if: (github.event_name == 'schedule' && github.event.schedule == '*/10 * * * *') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write         # 推送状态分支和变更分支
+    concurrency: {group: aipm-state, cancel-in-progress: false}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0          # 通道校验要和主干比较
-      - name: Install aipm
-        run: echo "在这里安装 aipm 和项目依赖"
-      - name: Stage gates
-        run: aipm check
-      - name: Lane
-        run: aipm lane verify
+        with: {fetch-depth: 0}            # 全部分支：origin/aipm-state、origin/chg/*
+      - name: Install aipm and the agent
+        run: echo "改这里：安装 aipm（固定版本）、项目依赖和 Claude Code"
+      - name: Identity for agent commits
+        run: git config user.name "aipm-agent" && git config user.email "aipm-agent@users.noreply.github.com"
+      - name: Dispatch
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.AIPM_AGENT_API_KEY }}   # 只给 agent 会话；不是生产凭据，也不是桥接密钥
+        run: aipm dispatch --rounds 3 --no-release
 
-  contract:
-    # 契约的不兼容改动会显示在日志里；实现与契约不一致时失败
-    if: github.event_name == 'pull_request'
+  bridge:
+    # 为等人批准的变更开或更新合并请求，把平台上人的批准、要求修改核对后用桥接密钥记下。只有这个作业有桥接密钥
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '*/10 * * * *') || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request_review' && startsWith(github.event.pull_request.head.ref, 'chg/'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: write         # 推送状态分支（记下的批准）和变更分支
+      pull-requests: write    # 开、更新请求，读评审
+    concurrency: {group: aipm-state, cancel-in-progress: false}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        with: {fetch-depth: 0, ref: main}   # 改这里：主干的名字。配置（aipm.yaml、审批人名单）从主干读，不从请求的分支读
       - name: Install aipm
-        run: echo "在这里安装 aipm 和项目依赖"
-      - name: Contract
-        run: aipm contract diff --conformance
+        run: echo "改这里：安装 aipm（固定版本）和项目依赖（批准之前要在要批准的提交上重新运行闸门，包括测试）"
+      - name: Bridge platform approvals
+        env:
+          GH_TOKEN: ${{ github.token }}                       # 平台命令（.github/aipm/forge.py）用；aipm.yaml 的 forge.secret_env 列了它，会话和检查命令拿不到
+          BRIDGE_KEY: ${{ secrets.AIPM_BRIDGE_PRIVATE_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/aipm-bridge"
+          printf '%s\n' "$BRIDGE_KEY" > "$key"
+          unset BRIDGE_KEY
+          AIPM_BRIDGE_KEY="$key" aipm forge sync
+          rm -f "$key"
+
+  deploy-check:
+    # 有没有已经确认、等发布的变更。不拿任何凭据，决定要不要进入 production 环境
+    if: (github.event_name == 'schedule' && github.event.schedule == '*/10 * * * *') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      pending: ${{ steps.list.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Install aipm
+        run: echo "改这里：安装 aipm（固定版本）"
+      - id: list
+        run: |
+          pending=$(aipm status --all --json | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d["changes"] if isinstance(d,dict) else d; print(" ".join(c["change_id"] for c in rows if c["state"]=="awaiting_release"))')
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    # 执行已被确认的发布（人签名的确认，或引擎按 auto_release 策略的确认）。生产凭据只在这里。
+    # 发布命令成功之后引擎把被发布的提交推到主干（只能快进）。主干受保护时，要允许这个作业推送（见 docs/design/remote.md）
+    needs: deploy-check
+    if: needs.deploy-check.outputs.pending != ''
+    runs-on: ubuntu-latest
+    environment: production   # 改这里：在仓库设置里限定只有主干能用这个环境。人的批准已经在 aipm 里签过名，这里不必再要人点
+    permissions:
+      contents: write         # 推送状态分支和主干
+    concurrency: {group: aipm-state, cancel-in-progress: false}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Install aipm
+        run: echo "改这里：安装 aipm（固定版本）和发布要的工具"
+      - name: Deploy confirmed releases
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}         # 改这里：发布命令要的凭据
+          SIGNING_KEY: ${{ secrets.AIPM_DEPLOY_SIGNING_KEY }}
+          PENDING: ${{ needs.deploy-check.outputs.pending }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/aipm-deploy"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          status=0
+          for change in $PENDING; do
+            if aipm deploy ready --change "$change"; then
+              AIPM_SIGNING_KEY="$key" aipm deploy run --change "$change" || status=1
+            fi
+          done
+          rm -f "$key"
+          exit $status
+
+  gate:
+    # 请求上显示当前阶段的闸门（只读：不推送、不拿任何密钥）
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'chg/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, ref: main, persist-credentials: false}
+      - name: Install aipm
+        run: echo "改这里：安装 aipm 和项目依赖"
+      - name: Stage gates
+        run: aipm check --change "${GITHUB_HEAD_REF#chg/}"
 
   ai-eval-smoke:
     # AI 配置有变化时先跑小子集，快速发现明显的退步
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        with: {fetch-depth: 0, persist-credentials: false}
       - name: Install aipm
-        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
+        run: echo "改这里：安装 aipm、项目依赖和 agent 运行环境"
       - name: Smoke eval when AI config changed
         env:
-          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}   # 只用于运行 agent，不是生产密钥
+          ANTHROPIC_API_KEY: ${{ secrets.AIPM_AGENT_API_KEY }}   # 只用于运行 agent，不是生产密钥
         run: |
-          if git diff --name-only origin/main...HEAD | grep -Eq '^(CLAUDE\.md|\.claude/|aipm\.yaml|lanes\.yaml)'; then
+          if git diff --name-only origin/main...HEAD | grep -Eq '^(CLAUDE\.md|\.claude/|aipm\.yaml|lanes\.yaml|prompts/)'; then
             aipm eval run --smoke
           else
             echo "AI 配置没有变化"
           fi
 
   ai-eval-full:
-    # 每晚，以及合并到主干之后，跑完整的任务集。模型版本变化也靠它发现
-    if: github.event_name != 'pull_request'
+    # 每晚跑完整的任务集。模型版本变化也靠它发现
+    if: github.event_name == 'schedule' && github.event.schedule == '0 18 * * *'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        with: {fetch-depth: 0, persist-credentials: false}
       - name: Install aipm
-        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
+        run: echo "改这里：安装 aipm、项目依赖和 agent 运行环境"
       - name: Full eval
         env:
-          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.AIPM_AGENT_API_KEY }}
         run: aipm eval run
-
-  dispatch:
-    # 让流程自己往前走：定时启动现在该工作的角色。也可以放在自己的机器上用定时任务跑
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Install aipm
-        run: echo "在这里安装 aipm、项目依赖和 agent 运行环境"
-      - name: Dispatch
-        env:
-          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}   # 只用于运行 agent，不是生产密钥
-        run: aipm dispatch --rounds 3
-
-  deploy:
-    # 只在主干上运行；只发布已被人确认的提交；生产密钥只在这里
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Install aipm
-        run: echo "在这里安装 aipm"
-      - name: Release must be approved by a human
-        run: aipm deploy ready --change "$(git log -1 --format=%s | grep -o 'CHG-[0-9]*' | head -1)"
-      - name: Deploy
-        env:
-          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
-        run: echo "在这里执行发布脚本；发布失败时执行回滚脚本"

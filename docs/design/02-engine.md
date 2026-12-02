@@ -27,7 +27,8 @@
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
 | `aipm approve` / `aipm reject --reason` | 人（要签名） | 记录审批、文件哈希和审批人的签名，推进或退回。审技术方案时提示里带上审查意见。`reject` 也能撤回一次已经确认、还没执行的发布（`awaiting_release`，人确认的和按策略确认的都可以），回到 deploy 的进行中 |
-| `aipm dispatch [--dry-run] [--rounds N]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。同一个项目同一时间只有一个在运行。见第 11 节 |
+| `aipm dispatch [--dry-run] [--rounds N] [--no-release]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。同一个项目同一时间只有一个在运行。见第 11 节。`--no-release`：这里没有发布凭据（CI 的调度作业），按策略确认的发布留给发布作业 |
+| `aipm forge sync [--change]` | CI 的桥接作业、人（agent 会话里拒绝） | 为等人批准的变更开或更新合并请求；读平台上的评审，核对之后用桥接密钥（`AIPM_BRIDGE_KEY`）记下批准或驳回（第 21 节） |
 | `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
 | `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后合并进变更的工作区；冲突时撤销。每个角色合并进来的提交记进引擎状态 |
 | `aipm task start\|done <T>` | agent、人（要签名） | 更新任务状态；角色必须与任务匹配。人可以改任何任务，要签名 |
@@ -336,12 +337,12 @@ aipm candidates triage（定时）
 
 ## 9. 第一版的审批方式
 
-第一版不做工作台，审批借用代码托管平台的合并请求：
+第一版不做工作台，审批有两条路，记下的内容和核对的事一样（第 15、21 节）：
 
-- 每个需要人工闸门的阶段，引擎为产物文件开一个合并请求，描述里只放“假设”和“待定问题”。
-- 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审。
-- 合并请求被批准后，CI 调 `aipm approve`，写入审批记录和文件哈希。还没有实现（审查报告 A4）；实现时 CI 要用登记过的密钥签名，或者把代码托管平台的审批作为另一种凭据核对（第 15 节）。
-- L3、L4 的 CR 同样处理。
+- **本机签名**：人在自己的电脑上 `aipm approve` / `aipm reject`，用自己的 SSH 密钥签名。
+- **代码托管平台上的合并请求**（配置了 `remote.name` 和 `forge` 时）：每个等人批准的阶段，引擎为变更分支开（或更新）一个请求，描述里放人要看的东西：要批准的提交、审批的原因、AI 做的假设、待定问题、闸门在这个提交上的结果、怎么批准。人在平台上批准（或要求修改）；`aipm forge sync` 在可信的地方（人的机器、CI 的专用作业）读出评审、核对、用一把登记过的桥接密钥签名记下（`via: forge`），流程照常往下走。平台上的批准只是“人表达了同意”的另一个来源，信任根仍然只有登记过的密钥（第 21 节）。
+- 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
+- L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
 ## 11. 调度器
 
@@ -609,7 +610,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 - `aipm.yaml` 里 `state.remote`（例如 `origin`）留空时只在本地提交。换一个干净的检出（`git clone` 了这个仓库）也能看到状态：第一次运行引擎命令时，从 `refs/remotes/<任意远端>/aipm-state` 建本地分支并检出。
 - 配置了 `state.remote` 时：
-  - 人、CI、定时任务的每条命令开始前先拉取（`fetch` 后把本地的提交变基到远端上），结束提交后推送。
+  - 人、CI、定时任务的每条命令开始前先拉取（`fetch` 后把本地的提交变基到远端上），结束提交后推送。超时是 `remote.timeout_seconds`（没写时 300 秒），不等凭据输入；同一条命令里一次连不上，之后的远端操作都跳过（第 21.5 节）。
   - 推送被拒绝（别处先推了）：拉取、变基、重试，最多 3 次。仍然失败就报错退出（退出码 2），说明原因和手工推送的命令；本地的提交还在，网络恢复后任何一条引擎命令都会重新推送。
   - 变基冲突（两边改了同一份状态文件）：撤销变基，本地的提交保留，不推送，报错退出并给出手工处理的命令。`*.jsonl` 用 git 的 `union` 合并，两边各自追加的埋点和探测记录不算冲突。
   - 命令开始时拉取失败（网络）只提示，用本地的状态继续。
@@ -657,7 +658,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 - **建立**：`aipm new`、`aipm candidate approve`、引擎在回滚失败时自动发起的紧急 hotfix，都从主干 `base_branch` 切出 `chg/<id>`，检出到 `<worktrees_dir>/<id>/change`，文档建在里面。主干不存在（或还没有任何提交）时拒绝建立，不留下半个变更。
 - **谁在里面工作**：plan、design、architect（含 develop 期间落实变更请求、给紧急修复划定范围）、reviewer、releaser 的会话以它为工作目录。dev、test、e2e 仍各有自己的工作区，从变更工作区在进入 develop 时的提交（`baseline_commit`）切出，引擎把它们合并回变更的工作区。人写需求、回答待定问题、手工修文档也在这里，在这里运行 `aipm` 不用加 `--change`。
-- **找回**：进行中的变更的工作区不在了（`.aipm/` 被删、换了一台机器），带着这个变更运行的命令和调度器会从 `chg/<id>`（本地没有就从远端的同名分支）重新检出。分支也找不到时只提示：文档和代码只在建它的那台机器上（引擎还不推送代码分支，审查报告 A4）。
+- **找回**：进行中的变更的工作区不在了（`.aipm/` 被删、换了一台机器），带着这个变更运行的命令和调度器会从 `chg/<id>`（本地没有就从远端的同名分支）重新检出。分支也找不到时只提示：文档和代码只在建它的那台机器上。配置了 `remote.name` 时引擎推送变更分支，人和 CI 的每条命令开始时从远端取回，这台机器上还没有这个变更的工作区就从远端的分支建出来（第 21 节）。
 
 ### 13.2 文档从哪里读
 
@@ -728,8 +729,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 - ~~确认发布之后、执行之前，主干被别的变更先发布了，没有回到 deploy 重新确认的办法~~：已解决，引擎作废用不了的确认、回到 deploy 的进行中，跟上主干后重新确认；人也可以用 `aipm reject` 撤回确认（17.8）。
 - triager 仍在主检出里运行（它不写文件）。守卫把它限制在主检出里 `.aipm/` 以外的地方，不能用 git（第 14 节）。
 - 取消时，正在这个变更的工作区里运行的会话不会被停下，工作区会在它脚下被删掉。
-- 变更分支不推送（审查报告 A4）。换一台机器时状态在，工作区建不起来。
-- CI 模板（`templates/ci/github-actions.yml`）按旧模型写的：CI 的检出就是变更分支的内容，引擎却会另建一个工作区来判断。要随 A3 一起重写。
+- ~~变更分支不推送~~：配置了 `remote.name` 时推送，换一台机器从远端的分支重建工作区（第 21 节）。角色的分支 `wt/<id>/<角色>` 仍不推送：develop 期间换机器，各角色还没合并的提交只在原来那台机器上。
+- ~~CI 模板按旧模型写的~~：已重写（第 21.6 节）。
 
 ## 14. 会话的限制：Bash 守卫、读文件守卫、hook 的下发、环境变量、进程组
 
@@ -808,7 +809,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 - **hook**：引擎每次启动会话时从主检出的配置生成 `.aipm/agents/claude-settings.json`（三个 hook，加上 `agents.claude_settings` 里项目自己的设置；项目的 hook 加在后面，`disableAllHooks` 总是 false），通过环境变量 `AIPM_CLAUDE_SETTINGS` 交给启动命令，命令用 `--settings "$AIPM_CLAUDE_SETTINGS"` 传给 Claude Code。hook 里调用的 `aipm` 是引擎找到的绝对路径（或 `agents.aipm`）。每个 hook 命令后面加 `|| exit 2`：Claude Code 只把退出码 2 当作拒绝，别的非零退出码照样放行，守卫自己起不来（找不到 aipm、Python 出错）时也要拒绝。这个文件在主检出里，会话写不到（写入守卫、Bash 守卫都拦）；工作区里的 `.claude/settings.json`、`.claude/settings.local.json`、`.mcp.json` 写入守卫不看配置一律拒绝，启动命令再加 `--setting-sources user` 不加载它们。
 - **启动命令**（模板，参数对照 2.1.330 的 `claude --help`）：`claude -p ... --settings "$AIPM_CLAUDE_SETTINGS" --setting-sources user --tools Bash,Read,Edit,Write,Glob,Grep --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep ...`。`--allowedTools Bash` 让 Bash 不用逐条确认，每一条都由 hook 判定；不再用 `Bash(git:*)` 这类前缀放行。`--tools` 只给这几个工具（没有联网、子代理）。场景脚本（`run_real_change.py`、`run_scenario.py --agents real`）用同一个命令，不再额外放开 python、cat、ls；需要的测试命令写在示例项目的 `agents.bash` 里，和生产项目一样。假 agent（`--fake-agent`）不走 Claude Code，不受 hook 影响。
-- **环境变量白名单**：会话只拿到 `HOME`、`PATH`、`USER`、`LOGNAME`、`SHELL`、`TMPDIR`、`LANG`、`LANGUAGE`、`LC_*`、`TERM`、`TZ`、`__CF_USER_TEXT_ENCODING`、`CLAUDE_CONFIG_DIR`，引擎自己的 `AIPM_*`（审批用的 `AIPM_SIGNING_KEY` 除外），加上项目在 `agents.env` 里列出的（名字，或以 `*` 结尾的前缀）。`SSH_AUTH_SOCK`、云厂商和 CI 的凭据默认都不传。用 API 密钥登录 Claude Code 的要列出 `ANTHROPIC_API_KEY`；公司网络要代理的列出 `HTTPS_PROXY` 等。
+- **环境变量白名单**：会话只拿到 `HOME`、`PATH`、`USER`、`LOGNAME`、`SHELL`、`TMPDIR`、`LANG`、`LANGUAGE`、`LC_*`、`TERM`、`TZ`、`__CF_USER_TEXT_ENCODING`、`CLAUDE_CONFIG_DIR`，引擎自己的 `AIPM_*`（审批用的 `AIPM_SIGNING_KEY`、桥接密钥 `AIPM_BRIDGE_KEY` 除外），加上项目在 `agents.env` 里列出的（名字，或以 `*` 结尾的前缀；`forge.secret_env` 里的平台令牌列了也不给）。AI 配置回归启动的会话（`evals.agent_command`）用同一份白名单（第 6 批之前是调度器的全部环境）。`SSH_AUTH_SOCK`、云厂商和 CI 的凭据默认都不传。用 API 密钥登录 Claude Code 的要列出 `ANTHROPIC_API_KEY`；公司网络要代理的列出 `HTTPS_PROXY` 等。
 
 ### 14.5 挡得住什么，挡不住什么
 
@@ -900,7 +901,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - 同一内容的一条旧的有效批准被重新写进状态（重放），`G3` 看不出来。
 - 撤销一个审批人（从配置里删掉）后，他以前签的审批在进行中的变更里都不算数了，要重新审批。已经在进行中的变更在启用签名之前的审批没有签名，启用之后同样不算数：先走完或退回重审。
 - 条件审批（`conditional_gates`）只在提交那一刻判定。之后有人直接把状态从 `awaiting_approval` 改成下一阶段，`G3` 发现不了（它只核对固定的人工闸门）。
-- 代码托管平台的审批、CI 的身份还不能作为凭据（审查报告 A4）。
+- ~~代码托管平台的审批不能作为凭据~~：平台上的批准经桥接密钥签名记下（`via: forge`），`G3` 按签名和平台上的依据核对（第 21 节）。CI 的身份本身仍不是凭据：CI 的发布作业用一把登记过的密钥签 `deploy run`。
 ## 16. 技术方案的审查记录
 
 审查结论原来是 `tech-plan.md` 里的一节，architect 对整个文件有写权限，把状态写成“已完成”、不留阻断项，`A4` 就过了（审查报告 B4）。现在审查是引擎状态，只由引擎根据命令执行者的角色写。实现在 `src/aipm/review.py`。
@@ -1318,6 +1319,119 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 - 判定不了一律归人：一次偶然的超时也会暂停变更，要人 `aipm resume`。没有自动重试。
 - 事故处理不是可以续做的：进程在“事故已记下”和“回滚的结果已记下”之间被杀掉，之后的探测不会再回滚（要先分清回滚命令执行过没有，才能安全地重试：有的回滚脚本执行两次会换回出问题的版本）。`monitor run` 判定的事故没有 `_health_check` 那样的兜底。
 - 演练只在假 agent 下跑过；真实 agent 模式要人在自己的终端里运行（`docs/design/drill.md`）。
+
+## 21. 远端、合并请求和 CI（A3、A4）
+
+审查报告第 6 批的下半部分。到这一批之前，引擎除了状态分支以外不碰远端：变更分支只在本机，没有合并请求，人只能在本机用签名的 `aipm approve` 审批；CI 模板里的调度作业只有读权限、状态留不下来。实现在 `src/aipm/remote.py`（代码分支和主干的远端同步）和 `src/aipm/forge.py`（合并请求和平台上的批准回流），签名在 `signing.bridge`、`signing.forge_problem`，编排在 `cli.py` 的 `cmd_forge_sync`。在真实 GitHub 仓库上验证的步骤在 `docs/design/remote.md`。
+
+### 21.1 配置
+
+| 配置 | 默认 | 作用 |
+|---|---|---|
+| `remote.name` | 空 | 代码分支的远端（通常和 `state.remote` 一样是 `origin`）。空：变更分支和主干只在本机，和以前一样 |
+| `remote.timeout_seconds` | 30（模板） | 每次取回、推送最多等多少秒。状态分支的拉取和推送也用它（没写时 300 秒，和以前一样） |
+| `forge.open`、`forge.update`、`forge.reviews` | 空 | 开请求、更新请求、读评审的命令（约定见 21.3）。三条都要写才算配置了平台 |
+| `forge.timeout_seconds` | 120 | 平台命令的时限 |
+| `forge.bots` | 空 | 引擎、CI、机器人自己的平台账号：它们的评审永远不算 |
+| `forge.secret_env` | 空 | 平台命令要的环境变量（令牌）。会话和检查命令一律拿不到它们，`agents.env`、`checks.env` 里列了也不给 |
+| `approvals.approvers[].forge` | 无 | 审批人在平台上的账号。只有写了的账号的评审才可能算数；一个账号对应了几个审批人时都不算 |
+| `approvals.approvers[]` 里 `can: [bridge]` 的一项 | 无 | 桥接密钥。只能是 `bridge`（或 `bridge:<阶段>`），不能同时有别的权限，不能写 `forge`；`all` 不包含 `bridge`。私钥在运行 `aipm forge sync` 的地方的 `AIPM_BRIDGE_KEY` |
+
+### 21.2 代码分支和主干的远端同步
+
+引擎往远端推的只有三样：状态分支（第 12 节，原来就有）、变更分支 `chg/<id>`、主干（只在发布成功之后，只推被发布的提交，只能快进）。角色的分支 `wt/<id>/<角色>`、取消了的变更分支只在本机。agent 会话不碰网络（和状态分支一样）。
+
+- **命令开始**（人、CI、定时任务的命令；`state.begin` 里，在拉取状态分支之后）：取回远端的主干和全部 `chg/*`（到 `refs/remotes/<远端>/` 下）。
+  - 主干：远端比本地新（别处发布过），本地主干快进：主干检出在某个工作区里（通常是主检出）而且那里没有未提交的改动时在那里 `merge --ff-only`（和示例项目的发布脚本一样），没检出时移动引用；那里有改动、或两边分叉，不动，说明。这是引擎唯一会改主检出文件的地方，只做快进。
+  - 每个进行中的变更：远端的变更分支比本地新（别的机器推进过）就快进（工作区有未提交的改动时不快进，暂停交给人：两处同时在推进）；两边各有对方没有的提交，暂停交给人（`handoff.pause`，`gate: 远端`，原话里有两边的提交，命令写着怎么看、怎么由人合并后推送），谁的提交都不动；这台机器上还没有它的工作区，从远端的分支建出来（`workspace.ensure`）。
+- **命令结束**（`state.finish`，在提交和推送状态之前：别处看到的状态里提到的提交，远端已经有了；调度器每轮的 `checkpoint` 同样）：
+  - 本地比远端新的变更分支推上去。被拒绝（别处先推了）：取回、重新判断：远端是本地的祖先就再推（最多 3 次）；本地是远端的祖先就快进；两边分叉就暂停交给人。
+  - 主干：只推被成功发布过（`releases` 里 `deploy` 成功）、本地主干包含、远端还没有的那个提交，只能快进。人自己在本地主干上的提交（没发布过）不推；回滚命令把本地主干退回去了的，被退掉的发布不推；远端主干不在要推的提交的历史里（别处直接改了远端），不推，说明“引擎不强推，需要人决定”。
+- **发布**：`aipm deploy run`、调度器执行的按策略发布，发布命令成功、发布后检查通过之后马上推主干，输出里写明“主干已推到 origin”或“主干没推上去：原因”（推不上去不改变发布的结果；之后的每条命令会再推）。
+- **发布之前**（`release.ready`，即 `deploy ready`、`deploy run`、调度器、`resume`、作废检查）：被确认的提交还要包含远端的主干（本地主干没能快进时，别处发布的内容只在远端），否则不能发布、确认作废，跟上主干后重新确认。
+- **绝不强推**：推送不带 `--force`，引用规格不以 `+` 开头（`remote._refspec` 核对），不推送删除。取回用 `+` 是更新本地的远端镜像（`refs/remotes/`），不动任何人的分支。
+
+### 21.3 合并请求和平台命令的约定
+
+三条命令由 `aipm forge sync` 运行（`forge._call`）：输入写进一个临时文件，路径在 `AIPM_FORGE_INPUT`（动作也在 `AIPM_FORGE_ACTION`）；输出取标准输出里最后一个 JSON 对象；退出码非零、超时、没有 JSON 都算失败（这一次同步这个变更什么都不记，下一次再试）。环境是完整的（平台的令牌在这里），去掉审批人的签名密钥和桥接密钥。
+
+| 命令 | 输入 | 输出 |
+|---|---|---|
+| `forge.open` | `{"action": "open", "change", "branch", "base", "head", "stage", "title", "body"}` | `{"id", "url", "author"}`（`author` 是开请求的账号：引擎自己的，它的评审不算） |
+| `forge.update` | 同上，加 `"request"` | `{"id", "url"}` |
+| `forge.reviews` | `{"action": "reviews", "request", "url"}` | `{"state": "open"\|"closed"\|"merged", "head": 平台看到的分支最新提交, "author", "reviews": [{"id", "user", "bot", "state": "approved"\|"changes_requested"\|"commented"\|"dismissed"\|"pending", "commit": 评审针对的提交, "body", "submitted_at"}]}` |
+
+GitHub 的写法在 `templates/forge/github/forge.py`（用 `gh api`）。引擎里没有任何平台的特例（`tests/test_forge.py` 扫描源码）。
+
+**什么时候开、开在哪**：一个变更一个请求（`chg/<id>` → 主干）。变更在等人批准（`awaiting_approval`）时，`aipm forge sync` 先把变更分支推上去、核对远端就是工作区的提交（工作区有未提交的改动时不开：要批准的是哪个提交不确定），然后：还没有请求就开一个；这一次请人批准（阶段、要批准的提交、第几次请人批准）和上次描述的不一样，就更新标题和描述。描述里放：要批准的提交、审批的原因、`intent.md`/`spec.md`/`tech-plan.md` 里“AI 做的假设”“待定问题”两节、闸门在这个提交上的逐项结果、怎么批准（以及“不要在平台上合并”）。请求的编号、每次请人批准的阶段和提交、之前已有的评审、每条评审怎么处理的，记在状态分支的 `forge/<变更>.json`（`forge.save` 是唯一的写入途径，流转记录 `type: forge`）。
+
+### 21.4 批准回流：核对和桥接
+
+`aipm forge sync` 只在可信的地方运行：人的机器，或 CI 里只有它拿得到桥接密钥的那个作业。角色会话里直接拒绝（和 `health check` 一样），它不在 Bash 守卫的 agent 命令清单里；会话和检查命令的环境里没有 `AIPM_BRIDGE_KEY` 和 `forge.secret_env` 列出的令牌。
+
+**一条评审算不算**（`forge._classify`，按顺序；每条不算的都写明原因，记进 `forge/<变更>.json` 和流转记录，也在输出里列出来）：
+
+1. 评审人是机器人或引擎自己的账号（`forge.bots`、平台标成机器人的、请求的作者）：不算。
+2. 评审人的平台账号没有登记（`approvals.approvers[].forge`），或对应了几个审批人：不算。
+3. 被撤销了（`dismissed`）、只是评论、还没提交（`pending`）：不算。
+4. 评审针对的提交不是现在要批准的提交（之后分支上又有新提交）：不算，要对新提交重新批准。
+5. 这个审批人按 `can` 不能做这件事（批准或驳回这个阶段）：不算。
+6. 在引擎为这一次请人批准开请求或更新描述之前就提交的评审：不算（记成“之前提交的”）。同一个阶段、同一个提交被驳回后再提交，也是新的一次。每条评审只处理一次。
+
+**怎么决定**：每个审批人以他最后一条算数的评审为准。有人要求修改：记成一次驳回（同 `aipm reject`，理由是评审写的内容，带给这个阶段的角色），和别人的批准同时出现时驳回为准（批准记成“同时有人要求修改”）。只有批准：和本机 `aipm approve` 走同一段代码（`cli._approve`）——待定问题要答完；在要批准的提交上重新运行这个阶段的闸门，不通过就不记（“闸门现在不通过”）；通过了用桥接密钥签名、推进阶段。“平台上要求修改”不会被当成批准，也不会悄悄丢掉。
+
+**发布已确认、还没执行**（`awaiting_release`）：审批人在平台上对被确认的提交要求修改，等于撤回确认（同 `aipm reject` 撤回）；确认这次发布所依据的那条平台评审被撤销，确认作废（`via: engine`，回到 deploy 的进行中）。别的阶段批准之后评审才被撤销，已经记下的批准不撤回（输出里不再提），和人在本机签过的名不会因为事后改主意而失效一样。
+
+**记下的内容**：`status.yaml` 的 `approvals` 里一条（发布确认是两条：`deploy-plan.yaml` 和 `release`）记录：`by` 是平台上那个人对应的审批人，`via: forge`，`bridge` 是桥接密钥登记的名字，`forge` 是依据（请求的编号和地址、评审人的平台账号、评审的编号、评审针对的提交、提交时间），`signed` 是桥接密钥对“动作、变更、阶段、文档的哈希或提交、决定、`via: forge`、代表谁、依据”的签名。人的动作日志（`audit/human.jsonl`）里一条（`by` 是桥接密钥，`on_behalf` 是那个人）。流转记录里一条 `human`（记在那个人名下，带 `via: forge`、`bridge`、依据）、一条 `approval`，这次决定引起的流转也记在那个人名下（签名之后才算他的，`history.act_for`、`keep_actor`；`forge sync` 本身和签名之前据以拒绝的闸门运行是 engine）。
+
+**`G3` 怎么核对 `via: forge` 的记录**（`signing.forge_problem`）：未启用签名（`approvals.signing: off`）时一律不认；签名是 `bridge` 写的那把桥接密钥的（登记过、`can` 里有 `bridge` 或 `bridge:<这个阶段>`）；被签的内容和记录一致（动作和决定、变更、阶段、代表谁、依据）；代表的人现在仍是审批人、能做这件事；评审人的平台账号现在仍对应他、不在 `forge.bots` 里；文档的批准：签名里的哈希就是记录的，而且从评审针对的那个提交里重新取出这份文档算出来的哈希也是它（提交在这台机器上找不到也不认）；发布确认：确认的提交就是评审针对的提交；同一条平台评审只用于一次决定。配置改了（桥接密钥被撤、账号对应被删、加进了 `forge.bots`、权限收窄），之前记下的平台批准随之不算，和撤销审批人一样（15.6）。审批人自己的密钥不能冒充桥接（`all` 不包含 `bridge`），桥接密钥也不能当审批人签 `aipm approve`（它只有 `bridge`）。
+
+### 21.5 远端连不上
+
+所有远端操作都有超时（`remote.timeout_seconds`），不等凭据输入（`GIT_TERMINAL_PROMPT=0`；状态分支的 git 也取英文信息，认得出“远端没有这个分支”）。超时、出错按 `repo.GitFailure` 那一套：判定不了不等于通过，什么都不动。同一条命令里一次连不上（`remote.mark_down`），之后的取回、推送（包括状态分支的）都跳过，不在每一步都等一次超时；下一条命令再试。
+
+健康探测、事故判定、自动回滚、事故记录都不经过远端的任何一步：命令开始时取不回来只提示，用本地的继续；回滚命令在本机执行；状态在本机提交；命令结束时推不上去，标准错误上写“没推上去：引擎状态已在本地提交……”（退出码 2，命令本身做完了的事不撤回），下一条人或 CI 的命令补推。代码托管平台只在 `aipm forge sync` 里用到，和线上恢复无关；平台挂了，`forge sync` 这个变更这次什么都不记（退出码 1），下一次再试。有测试：远端换成一个连上就卡住的地址，健康探测照常判定事故、回滚、记录、在本机提交，几秒内结束，说明没推上去；远端恢复后下一条命令把回滚的记录推上去。
+
+### 21.6 CI 模板（`templates/ci/github-actions.yml`）
+
+| 作业 | 什么时候 | 权限 | 拿到的密钥 | 做什么 |
+|---|---|---|---|---|
+| dispatch | 定时（`*/10`）、手动 | `contents: write` | agent 的 API 密钥 | `aipm dispatch --rounds 3 --no-release`：推进流程，推送状态分支和变更分支；按策略确认的发布留给 deploy |
+| bridge | 定时、手动、请求上有评审（`pull_request_review`） | `contents: write`、`pull-requests: write` | 桥接私钥（写进临时文件，用完删掉）、`GITHUB_TOKEN`（作为 `GH_TOKEN`） | `aipm forge sync`。检出主干：配置和审批人名单从主干读 |
+| deploy-check | 定时、手动 | `contents: read` | 无 | 列出等发布的变更，决定要不要进入 production 环境 |
+| deploy | deploy-check 列出了变更 | `contents: write`，`environment: production` | 发布凭据、发布用的签名密钥（`can: [deploy]`） | 每个等发布的变更 `aipm deploy ready` 通过就 `aipm deploy run`；成功后引擎推主干 |
+| gate | 请求（`chg/*` 分支） | `contents: read`，不留凭据 | 无 | `aipm check` |
+| ai-eval-smoke、ai-eval-full | 请求、每晚 | `contents: read` | agent 的 API 密钥 | AI 配置回归 |
+
+- 状态怎么留下来：每个作业是一次性的机器。状态在 `aipm-state`、代码在 `chg/*` 和主干，都在 origin 上。作业检出全部分支（`fetch-depth: 0`），引擎从 `origin/aipm-state` 建出状态、从 `origin/chg/<id>` 建出工作区，结束时自己提交、推送。
+- 并发：写状态的三个作业用同一个并发组（`aipm-state`），一个一个来；GitHub 会让新排队的顶掉还在排队的那个（下一次定时再来，不丢状态）。别的机器（自己机器上的健康探测、人）写状态时没有锁，靠推送时的冲突检测（12.4、21.2）。
+- 健康探测不在 CI 里：GitHub 的定时任务最短 5 分钟一次，而且不准时，达不到“5 分钟内回滚”。放在自己的机器上用 cron 每分钟跑（模板开头写了怎么配）。
+- **验证过的**：引擎这一侧（远端同步、平台回流、桥接签名、`--no-release`、发布后推主干）在本机用裸仓库和假平台测过（`tests/test_remote.py`、`tests/test_forge.py`），并且演练过（`scripts/run_drill.py --remote`：waitress 上走完整个循环，人的批准全部从平台回流，事故、回滚、修复照旧）。**没验证过的**：模板本身、`templates/forge/github/forge.py`、GitHub 的权限和事件（`pull_request_review` 能不能触发、`GITHUB_TOKEN` 能不能推送、受保护的主干能不能被快进）。写这一批的环境不能访问 GitHub，要人在自己的仓库上按 `docs/design/remote.md` 核对。
+
+### 21.7 不变量和测试
+
+| 不变量 | 怎么保证 | 测试 |
+|---|---|---|
+| 1. 信任根只有一个：平台上的批准经桥接密钥签名记下，`G3` 照旧核对；伪造的、没签名的、桥接密钥没被允许的不算；角色会话做不了；会话和检查命令拿不到令牌和桥接密钥 | `signing.bridge`、`signing.forge_problem`、`approvers()` 的校验、`may` 里 `all` 不含 `bridge`；`cmd_forge_sync` 拒绝角色；`agents.NOT_FOR_SESSIONS`、`forge.secret_env` | `test_forge.py`：`test_platform_approval_is_bridged_signed_and_bound_to_the_reviewed_commit`、`test_forged_platform_records_fail_g3`（8 种伪造）、`test_records_stop_counting_when_the_config_no_longer_backs_them`、`test_one_platform_review_cannot_be_used_for_two_decisions`、`test_bridge_key_is_only_a_bridge`、`test_without_the_bridge_key_nothing_is_recorded`、`test_role_sessions_cannot_bridge`、`test_sessions_and_checks_never_get_the_platform_token_or_the_bridge_key`、`test_platform_commands_get_the_token_but_not_the_keys` |
+| 2. 批准绑定到提交，那个提交要过闸门；新提交、撤销、不是审批人、没权限、机器人都不算；要求修改记成驳回 | `forge._classify`、`_round`、`cli._approve` 重新运行闸门、`forge_problem` 从提交里重算哈希 | `test_reviews_that_are_not_approvals`（6 种）、`test_a_new_commit_after_the_review_needs_a_new_approval`、`test_a_review_submitted_before_the_request_asked_for_this_stage_does_not_count`、`test_a_dismissed_review_does_not_count`、`test_dismissing_the_review_behind_a_release_confirmation_withdraws_it`、`test_changes_requested_is_a_signed_rejection_and_wins_over_an_approval`、`test_changes_requested_after_confirmation_withdraws_the_release`、`test_per_stage_permissions_from_can`、`test_gates_are_rerun_before_a_platform_approval_counts`、`test_a_closed_or_merged_request_does_not_approve`、`test_document_stage_approval_binds_the_documents_to_the_reviewed_commit` |
+| 3. 绝不强推，不覆盖别人的提交 | `remote._push` 是代码唯一的推送、`_refspec`；被拒绝时取回重新判断；`release.ready` 核对远端主干 | `test_remote.py`：`test_every_push_in_the_engine_is_classified_and_never_forced`（源码扫描：每一处 push 归类）、每个远端测试结束时核对实际发出的每一条推送（`assert_never_forced`）、`test_release_pushes_the_released_commit_to_trunk_fast_forward_only`、`test_trunk_is_not_forced_over_someone_elses_commit`、`test_a_diverged_trunk_is_left_to_a_person` |
+| 4. 线上恢复不依赖平台：远端连不上时照常回滚、记录、在本机提交，说明没推上去，之后补推；有超时、不等凭据 | 21.5 | `test_rollback_happens_and_is_recorded_while_the_remote_is_down`、`test_a_dead_remote_does_not_stop_ordinary_commands`、`test_platform_down_is_reported_and_nothing_is_recorded`；推送和取回都带 `GIT_TERMINAL_PROMPT=0`（`assert_never_forced`） |
+| 5. 两台机器 | 21.2 | `test_a_change_started_on_one_machine_continues_on_another`、`test_two_machines_advancing_the_same_change_stop_the_later_one` |
+| 6. 引擎里不为某个平台写特例 | 平台的差异在配置和 `templates/forge/` 里 | `test_the_engine_has_no_platform_specific_code` |
+| 7. 没配置远端和平台时什么都不变 | 每个入口先看 `remote.enabled`、`forge.enabled` | `test_without_remote_and_forge_the_engine_never_touches_the_network`；原有的测试除了 `tests/test_checks.py` 的归类表加了一行，一个都没改 |
+| 8. 已有的不变量不破 | `guard.py` 没有改动；签名、`policy.py` 没有改动；新增的启动进程的地方（`forge._call`）归了类；新的状态变化都经过保存函数 | 原有的全部测试；`tests/test_checks.py` 的 `SITES` 加了 `("forge", "_call")`；`tests/conftest.py` 的 `_record_matches_state` 对新测试同样核对 |
+
+### 21.8 还没解决的
+
+- 模板、GitHub 的平台命令、权限和事件没有在真实的 GitHub 上运行过（21.6）。
+- bridge 作业批准之前要重新运行闸门（执行 agent 写的代码），这时桥接私钥是同一台机器上的一个文件：环境变量挡住了，文件挡不住（和 14.5、15.5 同一类）。要靠 `checks.wrapper` 放进容器，或者把闸门放到另一个作业里（没有做）。
+- 已经记下的平台批准，之后评审被撤销：只有“发布已确认、还没执行”时会撤回；别的阶段不撤回（21.4）。
+- 一个变更只开一个请求；变更结束后不关请求、不删远端的 `chg/*` 分支。取消的变更的请求要人关。
+- L3、L4 变更请求的人工裁决、`aipm answer`、`resume` 等其余人的动作还没有接到平台上，只能本机签名。
+- 平台上“请求的最新提交”和本地对不上时（刚推送、平台还没更新）只等下一次，不报错。
+- 角色的分支不推：develop 期间换机器，各角色没合并的提交只在原来那台机器上（13.8）。
+- 主干快进会改主检出的文件（只在干净、能快进时）：这是引擎唯一写主检出的地方。
+- 推不上去时退出码是 2（和原来状态分支推不上去一样），和“命令出错”是同一个退出码；输出里写明是“没推上去”。
 
 ## 10. 实现顺序
 

@@ -177,6 +177,10 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     if git(root, "merge-base", "--is-ancestor", trunk, approved) is None:
         return False, (f"被确认的提交 {approved[:8]} 不包含主干 {base} 现在的提交 {trunk[:8]}：确认之后别的变更先发布了，"
                        f"照原样发布会把它们盖掉。这次确认作废，变更要跟上主干、重新过 deploy 闸门并重新确认"), None
+    from . import remote  # 避免循环导入
+    behind = remote.trunk_problem(change.project, approved)  # 配置了远端：别处发布、本地主干还没跟上的也算
+    if behind:
+        return False, behind, None
     diff = git(root, "diff", "--name-only", approved, target) or ""
     extra = [f for f in diff.splitlines() if f and not permissions.matches(f, LEGACY_GLOBS)]
     if extra:

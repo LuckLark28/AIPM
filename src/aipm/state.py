@@ -57,11 +57,12 @@ def settings(project: Project) -> tuple[str, str]:
     return branch, str(conf.get("remote") or "")
 
 
-def _git(cwd: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+def _git(cwd: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
     # 定时任务和 CI 里没有人能回答提示：要凭据时直接失败，不要挂住
     try:
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                              stdin=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "LANGUAGE": "C"})  # 信息取英文：认得出“远端没有这个分支”
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"git {' '.join(args[:2])} 超过 {timeout} 秒没有结束")
 
@@ -105,7 +106,7 @@ def _checkout_kind(root: Path) -> str | None:
 
 def _remote_ref(project: Project, branch: str, remote: str) -> str | None:
     if remote:
-        _fetch(project.root, remote, branch)
+        _fetch(project.root, remote, branch, project)
         candidates = [f"refs/remotes/{remote}/{branch}"]
     else:  # 没配远端时也认克隆带来的那一份，换一个干净的检出状态还在
         r = _git(project.root, "for-each-ref", "--format=%(refname)", f"refs/remotes/*/{branch}")
@@ -257,10 +258,25 @@ def _commit(project: Project, message: str, dirty: list[str] | None = None) -> b
     return True
 
 
-def _fetch(cwd: Path, remote: str, branch: str) -> bool:
+def _timeout(project: Project | None) -> float:
+    """远端操作的超时：aipm.yaml 的 remote.timeout_seconds；没写时和以前一样是 300 秒。"""
+    conf = ((project.config.get("remote") or {}) if project else {}).get("timeout_seconds")
+    try:
+        return max(1.0, float(conf)) if conf else 300.0
+    except (TypeError, ValueError):
+        return 300.0
+
+
+def _fetch(cwd: Path, remote: str, branch: str, project: Project | None = None) -> bool:
     """取回远端的状态分支。远端还没有这个分支，或取不到（网络），返回 False。"""
-    r = _git(cwd, "fetch", "-q", "--no-tags", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}", timeout=300)
+    from . import remote as code_remote  # 避免循环导入
+
+    if code_remote.is_down(remote):  # 这条命令里已经连不上：不再等一次超时
+        print(f"提示：这条命令里 {remote} 已经连不上，没有拉取状态分支 {branch}，先用本地的状态继续", file=sys.stderr)
+        return False
+    r = _git(cwd, "fetch", "-q", "--no-tags", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}", timeout=_timeout(project))
     if r.returncode != 0 and "couldn't find remote ref" not in r.stderr:
+        code_remote.mark_down(remote)
         print(f"提示：从 {remote} 拉取状态分支 {branch} 失败，先用本地的状态继续：{r.stderr.strip()[-300:]}", file=sys.stderr)
     return r.returncode == 0
 
@@ -284,7 +300,7 @@ def pull(project: Project) -> None:
     if not remote or not git_backed(project):
         return
     with _locked(project):
-        if not _fetch(project.root, remote, branch):
+        if not _fetch(project.root, remote, branch, project):
             return
         _commit(project, "aipm：补交之前没有提交的状态")  # 变基要求工作区是干净的
         _rebase(project, f"refs/remotes/{remote}/{branch}", branch, remote)
@@ -297,17 +313,20 @@ def publish(project: Project) -> None:
     known = _git(root, "rev-parse", "--verify", "--quiet", tracking).returncode == 0
     if known and _git(root, "rev-list", "--count", f"{tracking}..HEAD").stdout.strip() == "0":
         return
-    last = ""
-    for _ in range(PUSH_ATTEMPTS):
-        r = _git(root, "push", "-q", "--no-verify", remote, f"HEAD:refs/heads/{branch}", timeout=300)
+    from . import remote as code_remote  # 避免循环导入
+
+    last = f"这条命令里 {remote} 已经连不上" if code_remote.is_down(remote) else ""
+    for _ in range(0 if last else PUSH_ATTEMPTS):
+        # 不强推：引用规格不带 +，被拒绝时取回、变基之后再推（tests/test_remote.py 扫描每一处 push）
+        r = _git(root, "push", "-q", "--no-verify", remote, f"HEAD:refs/heads/{branch}", timeout=_timeout(project))
         if r.returncode == 0:
             _git(root, "update-ref", tracking, "HEAD")
             return
         last = r.stderr.strip()
-        if not _fetch(project.root, remote, branch):
+        if not _fetch(project.root, remote, branch, project):
             break
         _rebase(project, tracking, branch, remote)
-    raise AipmError(f"引擎状态已在本地提交，但推送到 {remote} 失败（试了 {PUSH_ATTEMPTS} 次）：{last[-400:]}\n"
+    raise AipmError(f"没推上去：引擎状态已在本地提交，但推送到 {remote} 失败（试了 {PUSH_ATTEMPTS} 次）：{last[-400:]}\n"
                     f"  网络或权限的问题解决后，下一条引擎命令会重新推送；也可以手动推送：git -C {root} push {remote} HEAD:{branch}")
 
 
@@ -349,7 +368,11 @@ def begin(argv: list[str]) -> Session | None:
     for note in ensure(project):
         print(note, file=sys.stderr)
     if not _is_agent():  # agent 会话不碰网络，它的提交由调度器推送
+        from . import remote as code_remote  # 避免循环导入
+        code_remote.reset()
         pull(project)
+        for note in code_remote.start(project):  # 变更分支和主干（配置了 remote.name 时）
+            print(note, file=sys.stderr)
     _current = Session(project, list(argv), _snapshot(project), writes())
     return _current
 
@@ -358,7 +381,22 @@ def finish(session: Session, code: int) -> None:
     """命令结束（不论成败）：把这条命令写下的状态提交成一次。"""
     global _current
     _current = None
+    _push_code(session.project)
     _save(session, code, None)
+
+
+def _push_code(project: Project) -> None:
+    """变更分支和发布过的主干先推（配置了 remote.name 时），再提交、推送状态：别处看到的状态里提到的提交，远端已经有了。
+    agent 会话不碰网络。推不上去只说明，不影响已经做完的事。"""
+    if _is_agent():
+        return
+    from . import remote as code_remote  # 避免循环导入
+    try:
+        notes = code_remote.finish(project)
+    except AipmError as e:
+        notes = [f"推送变更分支和主干时出错，没有推：{e}"]
+    for note in notes:
+        print(note, file=sys.stderr)
 
 
 def checkpoint(label: str) -> None:
@@ -366,6 +404,7 @@ def checkpoint(label: str) -> None:
     s = _current
     if s is None:
         return
+    _push_code(s.project)
     _save(s, 0, label)
     s.before, s.writes = _snapshot(s.project), writes()
 

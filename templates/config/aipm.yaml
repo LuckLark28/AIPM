@@ -19,6 +19,31 @@ state:
   # 推送被拒绝（别处先推了）时自动变基重试。留空只在本地提交
   remote: ""
 
+# 代码分支的远端（docs/design/02-engine.md 第 21 节）。name 留空：变更分支和主干只在本机，和以前一样。
+# 写了（例如 origin，通常和上面的 state.remote 相同）：人、CI、定时任务的每条引擎命令开始前取回远端的主干和变更分支
+# （远端新就快进本地；两边分叉就暂停这个变更交给人），结束时把本地更新的变更分支推上去；发布命令成功之后把被发布的提交推到主干
+# （只能快进）。引擎只推状态分支、变更分支 chg/<id>、主干这三样，从不强推；推不上去照常在本地继续，说明“没推上去”，之后的命令再推。
+# 换一台机器（或 CI 的新检出）时，变更的工作区从远端的变更分支重建。agent 会话不碰网络
+remote:
+  name: ""
+  # 每次取回、推送最多等多少秒（不等凭据输入，超时算连不上）。状态分支的拉取、推送也用它（没写时是 300）。
+  # 健康探测的机器上设小一些：远端连不上时，探测和回滚不该被它拖住
+  timeout_seconds: 30
+
+# 代码托管平台（合并请求、平台上的批准回流，第 21 节）。三条命令都留空：不开请求，只能在本机用签名的 aipm approve 审批。
+# 要先配置上面的 remote.name。三条命令都从环境变量 AIPM_FORGE_INPUT 指向的文件读一个 JSON、在标准输出打印一个 JSON，
+# 约定见 docs/design/02-engine.md 21.3；GitHub 的写法见 templates/forge/github/（放到 .github/aipm/ 下，agent 改不了）。
+# 只有 aipm forge sync 运行它们，它只在人的机器或 CI 的专用作业里运行（agent 会话里拒绝）
+forge:
+  open: ""                       # 开请求：输出 {"id", "url", "author"}
+  update: ""                     # 更新请求的标题和描述（每个要人批准的阶段一次）：输出 {"id", "url"}
+  reviews: ""                    # 读请求的状态和评审：输出 {"state", "head", "author", "reviews": [...]}
+  timeout_seconds: 120
+  # 引擎、CI、机器人自己的平台账号：它们的评审永远不算（请求的作者、平台标成机器人的也不算）
+  bots: []
+  # 平台命令要的环境变量（令牌），例如 [GH_TOKEN]。agent 会话和检查命令一律拿不到它们，不管 agents.env、checks.env 怎么写
+  secret_env: []
+
 # 引擎运行的命令。test 的退出码为 0 即视为全部测试通过（闸门 V2）。
 # 这些命令都在变更的工作区里运行（V7 的第二次在“没有这次改动的代码”的临时副本里），
 # 环境变量 AIPM_PROJECT_ROOT 是主检出，AIPM_WORKSPACE 是变更的工作区，AIPM_CHANGE 是变更 ID。
@@ -160,10 +185,17 @@ approvals:
   # 每人一项。name：字母、数字、. _ @ -；key：公钥（cat ~/.ssh/id_ed25519.pub）；
   # can：能做的事，all 表示全部，或列出 approve、reject、deploy、rollback、resume、regress、cancel、lane、outcome、candidate、
   # signal、cr、task、hotfix、review、answer（回答角色上报的问题，见 aipm escalate）；只允许批准某个阶段写 approve:deploy 这样的形式。
+  # forge：他在代码托管平台上的账号。写了，他在平台上对合并请求的批准、要求修改由 aipm forge sync 核对后记下（第 21 节）。
   # 例如：
   #   - name: alice
   #     key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop"
   #     can: [all]
+  #     forge: alice-gh
+  # 桥接密钥（用平台上的批准时才要）：单独一项，can 只能是 bridge（或 bridge:<阶段>），不对应平台账号。它代平台上的审批人签名，
+  # 私钥只放在运行 aipm forge sync 的地方（环境变量 AIPM_BRIDGE_KEY），agent 会话和检查命令都拿不到。all 不包含 bridge
+  #   - name: ci-bridge
+  #     key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... aipm-bridge"
+  #     can: [bridge]
   approvers: []
 
 # 什么条件下可以不经人确认发布。只覆盖一种情况：引擎在事故回滚之后自动建立的修复（hotfix 通道，见 monitoring.incident_fix）。

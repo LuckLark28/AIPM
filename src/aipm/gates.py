@@ -118,6 +118,9 @@ def approval_problems(change: Change, status: dict | None = None) -> tuple[list[
             why = None if a["decision"] == "superseded" else f"引擎只会写“作废”，不会写“{a['decision']}”"
         elif via == "cr":
             why = _cr_approval_problem(change, a)
+        elif via == "forge":
+            # 代码托管平台上人的批准、要求修改，经桥接密钥签名记下（第 21 节）：按签名和平台上的依据核对
+            why = signing.forge_problem(project, change.id, a, records)
         elif via == "policy":
             # 引擎按主检出的 auto_release 策略代替人确认发布：不是人的批准，按记录的依据重新核对（02-engine.md 17.3）
             from . import policy
