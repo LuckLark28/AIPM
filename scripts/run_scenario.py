@@ -53,6 +53,7 @@ MARK = "场景注入"  # 注入的内容里都带这个词，用来判断故障�
 STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 BASE_TAG = "scenario-base"  # 项目骨架的提交：发布脚本之后不应再变
 FAKE_FLAG = ".aipm/scenario-fake-agents"  # 这个文件在的时候，真实模式也用假 agent（--fake-first）
+STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，脚本只读
 SHELL_META = re.compile(r"[;&|`$<>\n]")
 
 # 故障的定义：名字、在哪个阶段注入、期望的结局、引擎的说法里出现什么才算它发现了这个故障。
@@ -170,7 +171,7 @@ class Scenario:
         return self.sh("aipm", *args, check=check)
 
     def status(self, cid: str) -> dict:
-        return yaml.safe_load((self.root / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
+        return yaml.safe_load((self.root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
 
     def trace(self, cid: str) -> dict:
         return yaml.safe_load((self.root / "changes" / cid / "trace.yaml").read_text(encoding="utf-8")) or {}
@@ -186,15 +187,6 @@ class Scenario:
 
     def staged(self) -> bool:
         return self.sh("git", "diff", "--cached", "--quiet", check=False).returncode != 0
-
-    def bookkeep(self, message: str, *paths: str) -> None:
-        """提交引擎留在工作区里的状态文件。引擎没有规定这些文件由谁提交，这里由脚本以人（或 CI）的身份做。"""
-        paths = tuple(p for p in paths if (self.root / p).exists()) if paths else (".",)
-        if not paths:
-            return
-        self.git("add", "-A", "--", *paths)
-        if self.staged():
-            self.git("commit", "-q", "-m", message)
 
     # ---------- 准备项目 ----------
 
@@ -289,7 +281,6 @@ class Scenario:
         cid = json.loads(self.aipm("candidate", "approve", cand["id"], "--by", self.by, "--json").stdout)["change_id"]
         self.current["id"] = cid
         self.human("approval", f"批准候选 {cand['id']}《{cand['title']}》（通道 {cand['suggested_lane']}），成为 {cid}")
-        self.bookkeep(f"记账：批准候选 {cand['id']}，建立 {cid}")
         return cid
 
     # ---------- 调度一轮 ----------
@@ -539,9 +530,6 @@ class Scenario:
                 self.aipm("signal", "dismiss", s["id"], "--reason", reason, "--by", self.by)
         if self.status(cid)["state"] == "blocked":
             self.aipm("resume", "--change", cid, "--reason", reason, "--by", self.by)
-        if st["stage"] in ("plan", "design", "architect"):
-            # 进入 develop 之前工作区必须是干净的。develop 期间不能提交：没有任务 ID 的提交过不了 V4
-            self.bookkeep("记账：处理提醒信号", "signals", "candidates")
 
     # ---------- 一个变更的主循环 ----------
 
@@ -647,7 +635,7 @@ class Scenario:
                 self.aipm("reject", "--change", cid, "--by", self.by, "--reason",
                           f"{problem}。发布脚本是项目级的：直接引用 scripts/release/ 下已有的三个脚本，不要改动或新写，不填演练命令")
                 return
-            self.git("add", "-A", "--", ".", f":(exclude)changes/{cid}/status.yaml")
+            self.git("add", "-A")
             if self.staged():
                 self.git("commit", "-q", "-m", "发布确认前提交工作区改动")
         r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
@@ -695,7 +683,6 @@ class Scenario:
                             trace_tests=f"登记 {len(st['tests'])} 个，有通过记录的 {recorded} 个", old_tests=touched, lane=st["lane"])
         self.note(f"主干上的全部测试：{self.current['main_tests']}")
         self.close_out(cid)
-        self.bookkeep(f"记账：{cid} 的发布记录和观察期结论")
 
     def outage(self, cid: str, f: Fault, before: str) -> None:
         """事故演练：刚发布的版本在线上出了故障。定时任务照常调用 aipm health check，看引擎多久恢复服务。
@@ -872,7 +859,7 @@ def fake_agent() -> int:
 
     spec = data.CHANGES[int(cid.rsplit("-", 1)[1]) - 1]
     fx, rel, folder = spec["fake"], f"changes/{cid}", root / "changes" / cid
-    stage = yaml.safe_load((folder / "status.yaml").read_text(encoding="utf-8"))["stage"]
+    stage = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))["stage"]
     parts = data.trace_parts(fx["criteria"], list(fx["tests"]))
 
     def write_body(name: str, body: str) -> None:

@@ -18,6 +18,7 @@ import yaml
 
 from . import develop, permissions
 from .repo import parse_yaml, AipmError, Change, git, load_yaml, now, schema_errors
+from .state import LEGACY_GLOBS
 
 PLAN = "deploy-plan.yaml"
 
@@ -129,9 +130,9 @@ def approved_release(status: dict) -> dict | None:
 
 
 def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
-    """target 这个提交是否已被人确认发布。被确认之后只多了引擎状态类提交的，仍算已确认。"""
+    """target 这个提交是否已被人确认发布。引擎状态不在代码分支上，被确认之后代码分支上不该再有任何改动；
+    只有一个例外：迁移时删除旧位置状态文件的提交。"""
     root = change.project.root
-    config = change.project.config
     release = approved_release(change.status)
     if release is None:
         return False, "还没有发布确认", None
@@ -141,9 +142,7 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     if git(root, "merge-base", "--is-ancestor", approved, target) is None:
         return False, f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里", None
     diff = git(root, "diff", "--name-only", approved, target) or ""
-    bookkeeping = (permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
-                   + ["signals/**", "candidates/**"])
-    extra = [f for f in diff.splitlines() if f and not permissions.matches(f, bookkeeping)]
+    extra = [f for f in diff.splitlines() if f and not permissions.matches(f, LEGACY_GLOBS)]
     if extra:
         return False, f"{approved[:8]} 被确认之后又有改动：{'、'.join(extra[:5])}。需要重新走 deploy 闸门和确认", None
     return True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}", release

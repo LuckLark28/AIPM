@@ -115,7 +115,9 @@ def test_worktree_roles_write_only_in_their_worktree(ws, tmp_path_factory):
     allowed(ws, "dev", "src/onboarding/a.ts", work_root=wt)
     # 直接改主检出里的代码不行
     assert "请在你的工作区" in denied(ws, "dev", str(ws.root / "src/onboarding/a.ts"), work_root=wt)
-    for cr_file in (str(ws.dir / "change-requests" / "CR-001.yaml"), "changes/CHG-0001/change-requests/CR-001.yaml"):
+    # 状态分支上的变更请求，以及旧版本放变更请求的位置（主检出里的和工作区里的）
+    for cr_file in (str(ws.state_dir / "change-requests" / "CR-001.yaml"), str(ws.dir / "change-requests" / "CR-001.yaml"),
+                    "changes/CHG-0001/change-requests/CR-001.yaml"):
         assert "只由引擎写" in denied(ws, "dev", cr_file, work_root=wt)
     # 工作区里的上游文档同样只读
     assert "只读" in denied(ws, "dev", "contracts/api.openapi.yaml", work_root=wt)

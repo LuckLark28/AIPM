@@ -1,7 +1,8 @@
 """变更请求（CR）：develop 阶段向上游文档提出修改的唯一途径。
 
 生命周期：open → under_review → accepted → applied，或 → rejected。
-CR 文件只由引擎写，agent 通过 aipm cr 命令操作，所以级别、状态这些字段无法被自报。
+CR 文件在状态分支上（.aipm/state/changes/<变更>/change-requests/），只由引擎写，
+agent 通过 aipm cr 命令操作，所以级别、状态这些字段无法被自报。
 规则见 docs/design/01-protocol.md 第 8、9 节。
 """
 from __future__ import annotations
@@ -26,7 +27,7 @@ STAGE_ARTIFACTS = {"plan": ["intent.md"], "design": ["spec.md"], "architect": ["
 # ---------- 读写 ----------
 
 def cr_dir(change: Change) -> Path:
-    return change.path("change-requests")
+    return change.state_dir / "change-requests"
 
 
 def load(change: Change, cr_id: str) -> dict:
@@ -40,7 +41,6 @@ def save(change: Change, cr: dict) -> None:
     errs = schema_errors(cr, "change-request")
     if errs:
         raise AipmError(f"引擎内部错误：将要写入的 {cr['id']} 不合法：\n  " + "\n  ".join(errs))
-    cr_dir(change).mkdir(exist_ok=True)
     dump_yaml(cr, cr_dir(change) / f"{cr['id']}.yaml")
 
 

@@ -4,7 +4,7 @@
 健康探测跟着服务走，不管现在有没有变更在观察期，也不管变更走的是哪条通道。可用率和恢复时间只能从这里量。
 
 探测命令由项目提供（monitoring.health.command），退出码 0 表示可用。引擎不关心它是 HTTP 请求、冒烟脚本还是别的。
-探测记录和事故记录放在 .aipm/health/ 下，是运行环境的本地状态，不进 git：定时任务要在一个保留工作目录的环境里运行。
+探测记录和事故记录在状态分支的 health/ 下（.aipm/state/health/），随状态一起提交和共享：定时任务换一台机器，历史还在。
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .maintain import parse_time, project_lock
-from .repo import Project, now
+from .repo import Project, append_line, now, read_jsonl, remove, write_text
 
 DEFAULTS = {"timeout_seconds": 10, "failures_to_alarm": 2, "attribute_within_hours": 24}
 DEFAULT_TARGETS = {"availability_percent": 99.5, "recover_minutes": 5}
@@ -30,20 +30,15 @@ def targets(project: Project) -> dict:
 
 
 def _dir(project: Project) -> Path:
-    path = project.root / ".aipm" / "health"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return project.state_root / "health"
 
 
 def _read(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return read_jsonl(path)
 
 
 def _append(path: Path, item: dict) -> None:
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    append_line(path, json.dumps(item, ensure_ascii=False))
 
 
 def probes(project: Project) -> list[dict]:
@@ -65,9 +60,9 @@ def open_incident(project: Project) -> dict | None:
 def save_open(project: Project, incident: dict | None) -> None:
     path = _dir(project) / "open-incident.json"
     if incident is None:
-        path.unlink(missing_ok=True)
+        remove(path)
     else:
-        path.write_text(json.dumps(incident, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(path, json.dumps(incident, ensure_ascii=False, indent=2))
 
 
 def probe(project: Project, at: str | None = None) -> dict:

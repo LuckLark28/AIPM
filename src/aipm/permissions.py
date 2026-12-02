@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .repo import Project
+from .repo import STATE_DIR, Project
 
 # 角色只在对应的阶段工作
 ROLE_STAGE = {
@@ -106,6 +106,11 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     target = (target if target.is_absolute() else work_root / target).resolve()
     in_worktree = work_root != state_root
 
+    # 0. 引擎状态（状态分支的工作区）：引擎拥有，不看配置，对所有角色都不能写
+    if _is_under(target, project.state_root.resolve()):
+        return Decision(False, f"{target} 是引擎状态（状态分支的工作区 {STATE_DIR}/），只由引擎写。"
+                               "任务状态用 aipm task start / done，变更请求用 aipm cr，信号和候选用 aipm signal / aipm candidate。")
+
     if _is_under(target, work_root):
         rel, area = target.relative_to(work_root).as_posix(), "work"
     elif _is_under(target, state_root):
@@ -115,10 +120,11 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     else:
         return Decision(False, f"{target} 在项目目录之外。临时文件请写到系统临时目录。")
 
-    # 1. 对所有角色都禁止的路径
-    if matches(rel, named(config, "engine_state")):
-        return Decision(False, f"{rel} 只由引擎写。更新任务状态请用 aipm task start / aipm task done。")
-    if matches(rel, named(config, "change_requests")):
+    # 1. 对所有角色都禁止的路径。旧版本放引擎状态的位置也一样：第一次建立状态目录时会从那里导入，不能让 agent 先写进去。
+    # engine_state、change_requests 是旧配置里的名字，配置了就照样拦，旧配置的项目不会因为升级放开权限
+    if matches(rel, ["changes/*/status.yaml"] + named(config, "engine_state")):
+        return Decision(False, f"{rel} 只由引擎写（引擎状态在 {STATE_DIR}/）。更新任务状态请用 aipm task start / aipm task done。")
+    if matches(rel, ["changes/*/change-requests/**"] + named(config, "change_requests")):
         return Decision(False, "变更请求文件只由引擎写。提出用 aipm cr new，仲裁用 aipm cr arbitrate，"
                                "裁决用 aipm cr resolve，落实用 aipm cr apply。")
     if matches(rel, ["signals/**", "candidates/**"]):

@@ -101,7 +101,7 @@ def test_edited_approved_doc_goes_straight_to_a_human(ws):
     assert calls(ws) == []
     s = ws.status()
     assert s["state"] == "blocked" and s["blocked_reason"].startswith("G1 没有通过：spec.md 在")
-    reminder = yaml.safe_load((ws.root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    reminder = yaml.safe_load((ws.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
     assert reminder["type"] == "reminder" and "aipm regress" in reminder["summary"]
 
     # 没改回去就解除暂停：再停一次，仍然不启动会话
@@ -181,7 +181,7 @@ def test_dispute_goes_to_an_arbiter_in_an_isolated_directory(started, monkeypatc
     dispatch(started, "--role", "arbiter")
     assert ["arbiter", CHG, str(bundle.resolve()), str(started.root)] in [[c[0], c[1], str(Path(c[2]).resolve()), c[3]] for c in calls(started)]
     assert sorted(p.name for p in bundle.iterdir()) == ["CR-001.yaml", "README.md", "contracts", "disputed-test", "spec.md"]
-    cr = yaml.safe_load((started.dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
+    cr = yaml.safe_load((started.state_dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
     assert cr["status"] == "rejected" and cr["arbitration"]["verdict"] == "code_wrong"
 
 
@@ -282,7 +282,7 @@ def test_failure_nobody_can_fix_goes_to_a_human_at_once_with_the_reason(started,
     s = started.status()
     assert s["state"] == "blocked" and s["blocked_reason"].startswith("develop 阶段的闸门没有通过，而且不是哪个角色能修的：V4")
     assert "没有任务 ID" in s["blocked_reason"] and "rework" not in s
-    reminder = yaml.safe_load((started.root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    reminder = yaml.safe_load((started.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
     assert reminder["type"] == "reminder" and "aipm resume" in reminder["summary"]
 
 
@@ -439,7 +439,7 @@ def test_stalled_agent_pauses_the_change_and_alerts_a_human(started):
     assert "连续 2 次没有进展：已暂停并提醒人处理" in out
     s = started.status()
     assert s["state"] == "blocked" and "连续 2 次没有进展" in s["blocked_reason"]
-    reminder = yaml.safe_load((started.root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    reminder = yaml.safe_load((started.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
     assert reminder["type"] == "reminder" and "aipm resume" in reminder["summary"]
     # 暂停之后不再启动任何会话
     before = len(calls(started))
@@ -459,7 +459,7 @@ def test_failed_session_counts_even_if_it_changed_something(started):
     use_agents(started, {"dev": "echo x > src-note.txt; exit 3", "test": "true"})
     results = {r["role"]: r for r in dispatch(started, "--role", "dev")[0]["results"]}
     assert results["dev"]["exit"] == 3 and results["dev"]["ok"] is False and results["dev"]["progressed"] is True
-    state = json.loads((started.root / ".aipm" / "agents" / "state.json").read_text(encoding="utf-8"))
+    state = json.loads((started.state / "agents" / "state.json").read_text(encoding="utf-8"))
     assert state[f"{CHG}:dev:tasks"]["no_progress"] == 1
     assert "exit" in state[f"{CHG}:dev:tasks"]["last"]
 
@@ -499,7 +499,7 @@ def test_triager_session_can_curate_through_commands(ws):
     use_agents(ws, {"triager": f'{AIPM} candidate new --title "缩短引导" --signal {sid} --problem "反馈引导太长" --proposal "减到两步"'})
     result = dispatch(ws)[0]["results"][0]
     assert result["ok"] and result["progressed"]
-    cand = yaml.safe_load((ws.root / "candidates" / "CAND-0001.yaml").read_text(encoding="utf-8"))
+    cand = yaml.safe_load((ws.state / "candidates" / "CAND-0001.yaml").read_text(encoding="utf-8"))
     assert cand["created_by"] == "triager" and cand["sources"][0]["signal"] == sid
     assert planned(ws) == []  # 信号整理完，没事可做了
 
@@ -588,7 +588,7 @@ def test_arbiter_verdict_is_queued_when_it_cannot_write_engine_state(started, mo
     code, out = started.run("dispatch", "--role", "arbiter")
     assert code == 0 and "代 arbiter 执行：aipm cr arbitrate CR-001" in out and "→ 完成" in out, out
     assert "arbiter：结束，有进展" in out  # 留下了排队的命令，不算空转
-    cr = yaml.safe_load((started.dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
+    cr = yaml.safe_load((started.state_dir / "change-requests" / "CR-001.yaml").read_text(encoding="utf-8"))
     assert cr["status"] == "accepted" and cr["arbitration"]["verdict"] == "test_wrong"
     assert started.status()["tasks"]["T-02"]["status"] == "pending"  # 写测试的角色接着改
 
@@ -807,7 +807,7 @@ def test_sessions_wait_only_when_quota_is_used_up(started):
     assert len(calls(started)) == before and started.status()["state"] == "in_progress"  # 没启动会话，变更也没被暂停
 
     # 重置时间过了：照常启动
-    state = started.root / ".aipm" / "agents" / "state.json"
+    state = started.state / "agents" / "state.json"
     data = json.loads(state.read_text(encoding="utf-8"))
     data["_quota"]["five_hour"]["resets_at"] = 1
     state.write_text(json.dumps(data), encoding="utf-8")

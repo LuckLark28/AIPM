@@ -439,7 +439,7 @@ def v2_tests_pass(c: Context) -> Result:
 
 def v3_no_open_crs(c: Context) -> Result:
     open_ids = set(c.status["change_requests"]["open"])
-    cr_dir = c.change.path("change-requests")
+    cr_dir = c.change.state_dir / "change-requests"
     for path in sorted(cr_dir.glob("*.yaml")) if cr_dir.is_dir() else []:
         try:
             data = load_yaml(path) or {}

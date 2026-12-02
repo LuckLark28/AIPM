@@ -17,11 +17,11 @@ RELEASED = "2026-03-01T00:00:00Z"
 
 
 def sig(ws, sid: str) -> dict:
-    return yaml.safe_load((ws.root / "signals" / f"{sid}.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((ws.state / "signals" / f"{sid}.yaml").read_text(encoding="utf-8"))
 
 
 def cand(ws, cid: str) -> dict:
-    return yaml.safe_load((ws.root / "candidates" / f"{cid}.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((ws.state / "candidates" / f"{cid}.yaml").read_text(encoding="utf-8"))
 
 
 def ingest(ws, summary: str, type: str = "feedback", severity: str = "medium") -> str:
@@ -91,7 +91,7 @@ def test_approving_a_candidate_starts_a_change_and_closes_the_loop(ws):
     assert code == 0 and "已批准 CAND-0001" in out and "CHG-0002" in out
     c = cand(ws, "CAND-0001")
     assert c["status"] == "approved" and c["decision"]["change_id"] == "CHG-0002"
-    status = yaml.safe_load((ws.root / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
+    status = yaml.safe_load((ws.state / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
     assert status["origin"] == {"type": "metrics", "refs": [a]} and (status["stage"], status["lane"]) == ("plan", "feature")
     intent = (ws.root / "changes" / "CHG-0002" / "intent.md").read_text(encoding="utf-8")
     assert "origin: metrics" in intent and "来自候选 CAND-0001" in intent and "缩短到两步" in intent
@@ -142,7 +142,7 @@ def live(deploying):
         deploying.commit_all("指标来源")
         assert deploying.run("submit")[0] == 0 and deploying.run("approve", "--by", "alice")[0] == 0
         assert deploying.status()["stage"] == "maintain"
-        status_file = deploying.dir / "status.yaml"  # 把发布时间固定下来，方便算观察期
+        status_file = deploying.state_dir / "status.yaml"  # 把发布时间固定下来，方便算观察期
         status = yaml.safe_load(status_file.read_text(encoding="utf-8"))
         status["approvals"][-1]["at"] = RELEASED
         status_file.write_text(yaml.safe_dump(status, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -168,7 +168,7 @@ def test_monitor_reports_during_the_window_without_concluding(live):
     assert r["monitors"] == [{"id": "M-1", "measures": "SC-1", "value": 0.31, "target": ">= 0.35", "met": False, "breach": False}]
     assert r["signals"] == [] and live.status()["state"] == "in_progress"
     assert "未达标" in live.run("monitor", "run", "--at", "2026-03-10T00:00:00Z")[1]
-    report = yaml.safe_load((live.root / "signals" / "reports" / f"{CHG}.yaml").read_text(encoding="utf-8"))
+    report = yaml.safe_load((live.state / "signals" / "reports" / f"{CHG}.yaml").read_text(encoding="utf-8"))
     assert report["monitors"][0]["value"] == 0.31
     assert "由 aipm monitor run" in live.run("submit")[1]
 
@@ -194,7 +194,7 @@ def test_met_criterion_closes_the_change_quietly(live):
     metric(live, 0.4)
     code, r = monitor(live, "2026-04-05T00:00:00Z")
     assert code == 0 and r["outcome"] == {"SC-1": "met"} and r["signals"] == []
-    assert not (live.root / "signals" / "SIG-0001.yaml").exists()
+    assert not (live.state / "signals" / "SIG-0001.yaml").exists()
 
 
 def test_slo_breach_raises_one_incident_and_runs_the_hook(live):
@@ -207,7 +207,7 @@ def test_slo_breach_raises_one_incident_and_runs_the_hook(live):
     assert (s["type"], s["severity"], s["monitor"]) == ("incident", "high", "M-1") and "阈值 < 0.20" in s["summary"]
     assert "aipm rollback run" in live.run("monitor", "run", "--at", "2026-03-05T01:00:00Z")[1]
     # 同一个事故持续期间不重复报，处置脚本也只触发一次
-    assert sorted(p.name for p in (live.root / "signals").glob("SIG-*.yaml")) == ["SIG-0001.yaml"]
+    assert sorted(p.name for p in (live.state / "signals").glob("SIG-*.yaml")) == ["SIG-0001.yaml"]
     assert (live.root / "incidents.log").read_text(encoding="utf-8").split() == ["SIG-0001"]
 
 
@@ -262,7 +262,7 @@ def test_hotfix_release_opens_a_postmortem_with_a_deadline(hotfix, monkeypatch):
 def test_overdue_postmortem_freezes_new_hotfixes_until_handled(hotfix, monkeypatch):
     release_hotfix(hotfix, monkeypatch)
     assert hotfix.run("approve", "--by", "alice")[0] == 0
-    path = hotfix.root / "candidates" / "CAND-0001.yaml"
+    path = hotfix.state / "candidates" / "CAND-0001.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(cand(hotfix, "CAND-0001")["due_at"], "2020-01-01T00:00:00Z"), encoding="utf-8")
 
     code, out = hotfix.run(*HOTFIX, "--no-branch")
@@ -271,7 +271,7 @@ def test_overdue_postmortem_freezes_new_hotfixes_until_handled(hotfix, monkeypat
     # 处理复盘之后解除
     assert hotfix.run("candidate", "approve", "CAND-0001", "--by", "alice", "--no-branch")[0] == 0
     created = cand(hotfix, "CAND-0001")["decision"]["change_id"]
-    status = yaml.safe_load((hotfix.root / "changes" / created / "status.yaml").read_text(encoding="utf-8"))
+    status = yaml.safe_load((hotfix.state / "changes" / created / "status.yaml").read_text(encoding="utf-8"))
     assert status["origin"]["type"] == "postmortem" and status["lane"] == "minor" and status["title"] == "订单列表重复返回一条"
     assert hotfix.run(*HOTFIX, "--no-branch")[0] == 0
 

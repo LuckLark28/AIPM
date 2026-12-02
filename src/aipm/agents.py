@@ -21,9 +21,9 @@ from pathlib import Path
 
 from . import cr as crs
 from . import develop, gates, maintain, md
-from .repo import AipmError, Change, Project, find_work_root, git, now, resource_root
+from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
-STATE_DIR = ".aipm/agents"
+LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
 OUTBOX = ".aipm/outbox.jsonl"  # 相对会话自己的目录。会话写不了主检出时，改变状态的命令先记在这里
 ARBITRATION = ".aipm/arbitration"  # 仲裁材料目录，相对主检出：<变更>/<变更请求>/
 GATED_STAGES = ("plan", "design", "architect", "deploy")  # 这些阶段把未通过的闸门写进任务说明
@@ -270,7 +270,7 @@ def settings(project: Project) -> dict:
 
 
 def _state_file(project: Project) -> Path:
-    return project.root / STATE_DIR / "state.json"
+    return project.state_root / "agents" / "state.json"
 
 
 def load_state(project: Project) -> dict:
@@ -279,9 +279,7 @@ def load_state(project: Project) -> dict:
 
 
 def save_state(project: Project, state: dict) -> None:
-    path = _state_file(project)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(_state_file(project), json.dumps(state, ensure_ascii=False, indent=2))
 
 
 def forget(project: Project, change_id: str) -> None:
@@ -316,9 +314,10 @@ def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
 def fingerprint(project: Project, job: Job) -> str:
     """这件事相关的仓库内容的指纹。会话前后指纹不变，说明这次会话没有任何进展。"""
     digest = hashlib.sha256()
-    roots = [project.root / "signals", project.root / "candidates", project.root / "contracts", project.root / "scripts"]
+    state = project.state_root
+    roots = [state / "signals", state / "candidates", project.root / "contracts", project.root / "scripts"]
     if job.change_id:
-        roots.append(project.root / "changes" / job.change_id)
+        roots += [project.root / "changes" / job.change_id, state / "changes" / job.change_id]
     for base in roots:
         for path in sorted(p for p in base.rglob("*") if p.is_file()) if base.is_dir() else []:
             digest.update(str(path.relative_to(project.root)).encode() + b"\0" + path.read_bytes() + b"\0")
@@ -338,7 +337,7 @@ def launch(project: Project, job: Job) -> dict:
     command = conf.get("command")
     if not command:
         raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。")
-    base = project.root / STATE_DIR
+    base = project.root / LOCAL_DIR
     slug = job.key.replace(":", "_")
     for d in ("locks", "prompts", "logs"):
         (base / d).mkdir(parents=True, exist_ok=True)
@@ -591,19 +590,17 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
 
 # ---------- 埋点：每次会话、每个引擎动作、每次暂停都记一行，供 aipm stats 汇总 ----------
 
-EVENTS = f"{STATE_DIR}/events.jsonl"
+def _events_file(project: Project) -> Path:
+    return project.state_root / "agents" / "events.jsonl"
 
 
 def log_event(project: Project, type: str, job: Job | None = None, **fields) -> None:
-    """追加一条记录。只追加不修改；这个文件在 .aipm/ 下，不进 git。"""
+    """追加一条记录。只追加不修改；在状态分支上，随状态一起提交和共享。"""
     entry = {"at": now(), "type": type}
     if job:
         entry.update(key=job.key, change=job.change_id, role=job.role, reason=job.reason)
     entry.update({k: v for k, v in fields.items() if v is not None})
-    path = project.root / EVENTS
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    append_line(_events_file(project), json.dumps(entry, ensure_ascii=False))
 
 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
@@ -619,8 +616,7 @@ def _session_fields(project: Project, job: Job, result: dict) -> dict:
 
 
 def events(project: Project, change_id: str | None = None) -> list[dict]:
-    path = project.root / EVENTS
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.is_file() else []
+    rows = read_jsonl(_events_file(project))
     return [r for r in rows if change_id in (None, r.get("change"))]
 
 

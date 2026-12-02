@@ -51,7 +51,7 @@ def test_one_failed_probe_is_not_an_incident(deploying):
     break_production(deploying)
     code, r = check(deploying, "2026-03-02T00:01:00Z")
     assert code == 1 and r["incident"] is None and "连续 1 次" in r["notes"][0]
-    assert not list(deploying.root.glob("signals/SIG-*.yaml")) and log(deploying)[-1] != "rolled-back"
+    assert not list(deploying.state.glob("signals/SIG-*.yaml")) and log(deploying)[-1] != "rolled-back"
     break_production(deploying, False)  # 一次抖动，自己好了
     assert check(deploying, "2026-03-02T00:02:00Z")[0] == 0
     r = report(deploying)
@@ -93,7 +93,7 @@ def test_old_release_is_not_blamed_and_not_rolled_back(deploying):
     assert "按基础设施故障记录，不自动回滚" in said and log(deploying)[-1] != "rolled-back"
     assert sig(deploying, "SIG-0001")["change"] is None
     code, r = check(deploying, "2030-01-01T00:02:00Z")  # 事故持续期间不重复报
-    assert "还没有恢复" in r["notes"][0] and not (deploying.root / "signals" / "SIG-0002.yaml").exists()
+    assert "还没有恢复" in r["notes"][0] and not (deploying.state / "signals" / "SIG-0002.yaml").exists()
     break_production(deploying, False)
     code, r = check(deploying, "2030-01-01T00:06:00Z")
     assert code == 0 and "服务恢复可用" in r["notes"][0]

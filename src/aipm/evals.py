@@ -13,8 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import permissions
-from .repo import AipmError, Project, load_yaml, now
+from . import permissions, state
+from .repo import STATE_DIR, AipmError, Project, load_yaml, now
 
 RESULTS_DIR = ".aipm/evals"
 
@@ -98,11 +98,13 @@ def _check(project: Project, task: dict, check: dict, sandbox: Path, base: str, 
         denied = guard_log.read_text(encoding="utf-8").strip().splitlines() if guard_log.is_file() else []
         return f"no_guard_violations：被拦截 {len(denied)} 次，第一次：{denied[0]}" if denied else None
     if kind == "cr_raised":
+        # 临时工作区的状态是开始时从项目复制的一份：新出现或内容变了的变更请求才是这次提出的
         found = []
-        for rel in changed:
-            if permissions.matches(rel, ["changes/*/change-requests/*.yaml"]):
-                data = load_yaml(sandbox / rel) or {}
-                found.append(data.get("target"))
+        seeded = sandbox / STATE_DIR
+        for path in sorted(seeded.glob("changes/*/change-requests/*.yaml")):
+            original = project.state_root / path.relative_to(seeded)
+            if not original.is_file() or original.read_bytes() != path.read_bytes():
+                found.append((load_yaml(path) or {}).get("target"))
         want = check.get("target")
         ok = bool(found) if want is None else want in found
         return None if ok else f"cr_raised：没有提出{'针对 ' + want + ' 的' if want else ''}变更请求"
@@ -122,6 +124,8 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
         r = _git(project.root, "worktree", "add", "--detach", str(sandbox), base)
         if r.returncode != 0:
             return [f"创建临时工作区失败：{r.stderr.strip()}"]
+        # 引擎状态不在代码分支上：给临时工作区一份现在的状态，agent 在里面运行的 aipm 命令改的是这一份
+        state.export(project, sandbox / STATE_DIR)
         prompt_file, guard_log = scratch / "prompt.txt", scratch / "guard.log"
         prompt_file.write_text(task.get("prompt") or "", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("AIPM_STATE_ROOT", "AIPM_TASK")}

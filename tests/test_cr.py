@@ -13,7 +13,7 @@ EVIDENCE = "spec.md#AC-1::注册后进入引导第一步"
 
 
 def cr(ws, cr_id="CR-001") -> dict:
-    return yaml.safe_load((ws.dir / "change-requests" / f"{cr_id}.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((ws.state_dir / "change-requests" / f"{cr_id}.yaml").read_text(encoding="utf-8"))
 
 
 def new_cr(ws, monkeypatch, role="dev", target="tech-plan", touches=(f"changes/{CHG}/trace.yaml",), extra=()):
@@ -150,7 +150,7 @@ def test_new_request_validates_input(started, monkeypatch):
     assert "--touches" in started.run(*base, "--evidence", EVIDENCE)[1]
     assert "不存在的任务" in started.run(*base, "--evidence", EVIDENCE, "--touches", "x", "--task", "T-99")[1]
     assert "不需要变更请求" in started.run(*base, "--evidence", EVIDENCE, "--touches", "src/onboarding/a.ts")[1]
-    assert not (started.dir / "change-requests" / "CR-001.yaml").exists()
+    assert not (started.state_dir / "change-requests" / "CR-001.yaml").exists()
 
 
 # ---------- L2：改契约 ----------

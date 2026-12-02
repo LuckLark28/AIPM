@@ -108,7 +108,7 @@ def test_failed_health_check_rolls_back_immediately(deploying):
     assert [(r["action"], r["ok"]) for r in s["releases"]] == [("deploy", True), ("verify", False), ("rollback", True)]
     assert s["releases"][-1]["reason"] == "发布失败"
     assert (s["state"], s["blocked_reason"]) == ("blocked", "已回滚：发布失败")
-    assert not list(deploying.root.glob("signals/SIG-*.yaml"))  # 回滚成功，不需要紧急处理
+    assert not list(deploying.state.glob("signals/SIG-*.yaml"))  # 回滚成功，不需要紧急处理
 
 
 def test_manual_rollback_pauses_the_change(live, monkeypatch):
@@ -135,7 +135,7 @@ def test_failed_rollback_opens_an_urgent_hotfix(live):
     s = sig(live, "SIG-0001")
     assert (s["type"], s["severity"], s["status"], s["change"]) == ("incident", "high", "triaged", "CHG-0002")
     assert "回滚失败" in s["summary"] and "支付失败率飙升" in s["summary"]
-    urgent = yaml.safe_load((live.root / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
+    urgent = yaml.safe_load((live.state / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
     assert (urgent["lane"], urgent["stage"], urgent["state"]) == ("hotfix", "develop", "in_progress")
     assert urgent["origin"] == {"type": "incident", "refs": ["SIG-0001"]} and urgent["tasks"] == {}
     assert urgent["lane_history"][0]["by"] == "engine" and "回滚失败" in urgent["title"]

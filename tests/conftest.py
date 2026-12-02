@@ -179,8 +179,9 @@ def cached_state(name: str, root: Path, build) -> None:
     for child in root.iterdir():
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     shutil.copytree(snapshot, root, symlinks=True, dirs_exist_ok=True)
-    # git 在 worktree 的元数据里记了绝对路径，复制到新位置后要修正
+    # git 在 worktree 的元数据里记了绝对路径，复制到新位置后要修正。状态分支的工作区也是一个 worktree
     worktrees = [str(p) for p in (root / ".aipm" / "worktrees").glob("*/*") if p.is_dir()]
+    worktrees += [str(root / ".aipm" / "state")] if (root / ".aipm" / "state" / ".git").is_file() else []
     if worktrees:
         subprocess.run(["git", "-C", str(root), "worktree", "repair", *worktrees], capture_output=True, check=True)
 
@@ -189,7 +190,9 @@ class Workspace:
     def __init__(self, root: Path, capsys):
         self.root = root
         self.capsys = capsys
-        self.dir = root / "changes" / "CHG-0001"
+        self.dir = root / "changes" / "CHG-0001"                       # 文档，在变更分支上
+        self.state = root / ".aipm" / "state"                          # 引擎状态，在状态分支上
+        self.state_dir = self.state / "changes" / "CHG-0001"
 
     def run(self, *argv: str) -> tuple[int, str]:
         """运行一条 aipm 命令，返回 (退出码, 标准输出 + 标准错误)。"""
@@ -204,7 +207,7 @@ class Workspace:
         return {c["id"]: c for c in json.loads(out)["checks"]}
 
     def status(self) -> dict:
-        return yaml.safe_load((self.dir / "status.yaml").read_text(encoding="utf-8"))
+        return yaml.safe_load((self.state_dir / "status.yaml").read_text(encoding="utf-8"))
 
     def write_body(self, name: str, body: str) -> None:
         """保留引擎生成的 front matter，只替换正文。"""

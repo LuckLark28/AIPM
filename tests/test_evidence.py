@@ -173,8 +173,9 @@ def earlier_change(ws, state: str = "done") -> None:
     """一个已经交付的变更：登记过 TS-01，离开 develop 时核对通过。"""
     d = ws.root / "changes" / "CHG-0000"
     d.mkdir()
-    (d / "status.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0000", "stage": "deploy", "state": state,
-                                                   "tests": {"TS-01": {"status": "passing"}}}), encoding="utf-8")
+    (ws.state / "changes" / "CHG-0000").mkdir(parents=True)
+    (ws.state / "changes" / "CHG-0000" / "status.yaml").write_text(yaml.safe_dump(
+        {"change_id": "CHG-0000", "stage": "deploy", "state": state, "tests": {"TS-01": {"status": "passing"}}}), encoding="utf-8")
     (d / "trace.yaml").write_text(yaml.safe_dump({"change_id": "CHG-0000", "tests": [
         {"id": "TS-01", "kind": "unit", "verifies": ["AC-1"], "task": "T-02", "path": OLD_FILE}]}), encoding="utf-8")
 

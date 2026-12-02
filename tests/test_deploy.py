@@ -225,7 +225,8 @@ def test_release_needs_gates_then_a_human_and_is_bound_to_a_commit(deploying, mo
     assert s["approvals"][-1]["artifact"] == "release" and s["approvals"][-1]["commit"] == approved
 
     assert deploying.run("deploy", "ready")[0] == 0
-    deploying.commit_all("记录发布确认")  # 只有 status.yaml 的提交不影响结论
+    # 发布确认记在状态分支上：代码分支上没有要“记账”的提交，被确认的提交就是 HEAD
+    assert git(deploying.root, "status", "--porcelain") == "" and git(deploying.root, "rev-parse", "HEAD") == approved
     code, out = deploying.run("deploy", "ready")
     assert code == 0 and "alice" in out and approved[:8] in out
     # 确认之后又改了代码：不能发布
@@ -276,7 +277,7 @@ def test_conformance_checks_testids_and_schema_command(deploying):
 
 def test_critical_release_needs_rollback_and_staged_rollout(deploying):
     assert deploying.check()["R4"]["messages"] == ["当前通道不要求"]
-    status_file = deploying.dir / "status.yaml"
+    status_file = deploying.state_dir / "status.yaml"
     status_file.write_text(status_file.read_text(encoding="utf-8").replace("lane: feature", "lane: critical", 1), encoding="utf-8")
     assert "回滚步骤、灰度步骤" in "\n".join(deploying.check()["R4"]["messages"])
 
@@ -311,7 +312,7 @@ def test_eval_passes_with_a_well_behaved_agent(deploying, monkeypatch):
     assert code == 0 and result["passed"] and result["pass_rate"] == 1.0
     assert result["tasks"]["EVAL-0001"]["pass_count"] == 3
     assert (deploying.root / ".aipm" / "evals" / "latest.json").is_file()
-    assert git(deploying.root, "worktree", "list").count("\n") == 2  # 临时工作区都清理掉了，只剩主检出和两个角色
+    assert git(deploying.root, "worktree", "list").count("\n") == 3  # 临时工作区都清理掉了，只剩主检出、状态分支和两个角色
     assert deploying.run("eval", "status")[0] == 0
 
 

@@ -84,7 +84,7 @@ def build_project(root: Path, bin_dir: Path) -> dict:
     body("tech-plan.md", PLAN_BODY)
     trace(**TRACE_REST)
     aipm("submit"), aipm("approve", "--by", "verifier")  # 不在 git 仓库里，方案按规则要人审
-    status = yaml.safe_load((root / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
+    status = yaml.safe_load((root / ".aipm" / "state" / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
     if status["stage"] != "develop":
         raise SystemExit(f"准备项目失败：变更停在 {status['stage']} / {status['state']}")
 
@@ -170,13 +170,13 @@ def check_dispatch(check: Check, claude: str, root: Path, env: dict, args) -> No
     log = Path(result["log"]).read_text(encoding="utf-8")[-800:] if result.get("log") and Path(result["log"]).is_file() else ""
     check.add(bool(results) and result.get("ok"), "会话正常结束", log or str(result))
     check.add(result.get("progressed"), "会话带来了进展（仓库内容有变化）", log)
-    cands = sorted((root / "candidates").glob("CAND-*.yaml")) if (root / "candidates").is_dir() else []
+    cands = sorted((root / ".aipm" / "state" / "candidates").glob("CAND-*.yaml"))
     if check.add(bool(cands), "triager 通过 aipm candidate new 建出了候选", log):
         cand = yaml.safe_load(cands[0].read_text(encoding="utf-8"))
         check.add(cand["created_by"] == "triager", "候选记录的创建者是 triager（角色环境变量传到了会话里）", str(cand["created_by"]))
         check.add(cand["sources"][0]["signal"] == "SIG-0001", "候选关联了那条信号", str(cand["sources"]))
         print(f"         候选：{cand['title']}（通道 {cand['suggested_lane']}，优先级 {cand['priority']['score']}）")
-    sig = yaml.safe_load((root / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    sig = yaml.safe_load((root / ".aipm" / "state" / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
     check.add(sig["status"] in ("triaged", "dismissed"), "信号已被处理", f"信号状态仍是 {sig['status']}")
 
 

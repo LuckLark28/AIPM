@@ -4,7 +4,7 @@
 - 候选（candidates/）：由信号整理出的 intent 草稿，等人批量审批；批准后成为一个新变更。
 - 监控：确定性地按 trace.yaml 里的监控项取数，对比目标和事故阈值。
 
-这两类文件只由引擎写。整理信号的 triager agent 通过 aipm candidate 命令操作。
+这两类文件在状态分支上（.aipm/state/），只由引擎写。整理信号的 triager agent 通过 aipm candidate 命令操作。
 """
 from __future__ import annotations
 
@@ -49,12 +49,11 @@ def _save(project: Project, kind: str, item: dict) -> None:
     errs = schema_errors(item, schema)
     if errs:
         raise AipmError(f"引擎内部错误：将要写入的 {item['id']} 不合法：\n  " + "\n  ".join(errs))
-    (project.root / directory).mkdir(exist_ok=True)
-    dump_yaml(item, project.root / directory / f"{item['id']}.yaml")
+    dump_yaml(item, project.state_root / directory / f"{item['id']}.yaml")
 
 
 def _load_all(project: Project, directory: str, prefix: str) -> list[dict]:
-    d = project.root / directory
+    d = project.state_root / directory
     return [load_yaml(p) for p in sorted(d.glob(f"{prefix}-*.yaml"))] if d.is_dir() else []
 
 
@@ -65,7 +64,7 @@ def signals(project: Project) -> list[dict]:
 
 
 def signal(project: Project, signal_id: str) -> dict:
-    path = project.root / "signals" / f"{signal_id}.yaml"
+    path = project.state_root / "signals" / f"{signal_id}.yaml"
     if not path.is_file():
         raise AipmError(f"没有信号 {signal_id}。")
     return load_yaml(path)
@@ -74,7 +73,7 @@ def signal(project: Project, signal_id: str) -> dict:
 def ingest(project: Project, *, type: str, summary: str, source: str, change: str | None = None,
            monitor: str | None = None, severity: str = "medium", at: str | None = None) -> dict:
     with project_lock(project):
-        item = {"id": _next_id(project.root / "signals", "SIG"), "type": type, "at": at or now(), "summary": summary,
+        item = {"id": _next_id(project.state_root / "signals", "SIG"), "type": type, "at": at or now(), "summary": summary,
                 "source": source, "change": change, "monitor": monitor, "severity": severity,
                 "status": "new", "candidate": None}
         _save(project, "signal", item)
@@ -90,7 +89,7 @@ def _set_signal(project: Project, signal_id: str, **fields) -> None:
 def mark_handled(project: Project, refs: list[str], change_id: str) -> None:
     """一个变更直接由信号发起（例如事故触发的 hotfix）时，这些信号视为已处理。"""
     for ref in refs:
-        if (project.root / "signals" / f"{ref}.yaml").is_file():
+        if (project.state_root / "signals" / f"{ref}.yaml").is_file():
             _set_signal(project, ref, status="triaged", change=change_id)
 
 
@@ -101,7 +100,7 @@ def candidates(project: Project) -> list[dict]:
 
 
 def candidate(project: Project, cand_id: str) -> dict:
-    path = project.root / "candidates" / f"{cand_id}.yaml"
+    path = project.state_root / "candidates" / f"{cand_id}.yaml"
     if not path.is_file():
         raise AipmError(f"没有候选 {cand_id}。")
     return load_yaml(path)
@@ -135,7 +134,7 @@ def new_candidate(project: Project, *, title: str, signal_ids: list[str], proble
             if candidate(project, cid)["status"] != "rejected":
                 raise AipmError(f"{cid} 没有被否决过。")
         item = {
-            "id": _next_id(project.root / "candidates", "CAND"), "created_at": now(), "created_by": created_by,
+            "id": _next_id(project.state_root / "candidates", "CAND"), "created_at": now(), "created_by": created_by,
             "title": title, "sources": sources,
             "related": {"changes": related_changes, "candidates": [], "previously_rejected": previously_rejected},
             "problem": problem, "proposal": proposal, "suggested_lane": lane,
@@ -306,9 +305,7 @@ def monitor_change(project: Project, change: Change, at: str) -> dict:
             else:
                 locked["state"] = "done"
         report.update(closed=not waiting, outcome=outcome, awaiting=pending_evaluations(change))
-    reports = project.root / "signals" / "reports"
-    reports.mkdir(parents=True, exist_ok=True)
-    dump_yaml(report, reports / f"{change.id}.yaml")
+    dump_yaml(report, project.state_root / "signals" / "reports" / f"{change.id}.yaml")
     return report
 
 

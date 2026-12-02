@@ -217,9 +217,8 @@ def test_worktrees_are_isolated_and_start_from_baseline(started):
 
 def test_guard_reads_live_state_from_main_checkout_inside_a_worktree(started, monkeypatch):
     wt = started.wt("dev")
-    # 工作区里的 status.yaml 是 baseline 时的旧副本，停在 architect 阶段
-    stale = yaml.safe_load((wt / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
-    assert stale["stage"] == "architect"
+    # 状态不在代码分支上：工作区里没有任何一份 status.yaml，只能通过 AIPM_STATE_ROOT 读主检出的 .aipm/state/
+    assert not (wt / "changes" / CHG / "status.yaml").exists() and not (wt / ".aipm").exists()
 
     monkeypatch.chdir(wt)
     started.as_role(monkeypatch, "dev")
@@ -229,6 +228,8 @@ def test_guard_reads_live_state_from_main_checkout_inside_a_worktree(started, mo
     code, out = started.run("guard", "write", "--path", str(started.root / "src/onboarding/impl.txt"))
     assert code == 2 and "请在你的工作区" in out
     assert started.run("guard", "write", "--path", str(started.dir / "change-requests/CR-001.yaml"))[0] == 2
+    code, out = started.run("guard", "write", "--path", str(started.state_dir / "status.yaml"))
+    assert code == 2 and "引擎状态" in out
 
 
 # ---------- 任务状态 ----------
@@ -318,7 +319,7 @@ def test_conflicting_branches_are_rolled_back(started, monkeypatch):
     code, out = started.run("develop", "merge")
     assert code == 2 and "冲突" in out and "src/onboarding/impl.txt" in out
     assert git(started.root, "rev-parse", "HEAD") == head
-    assert git(started.root, "status", "--porcelain", "--untracked-files=no").replace(f" M changes/{CHG}/status.yaml", "") == ""
+    assert git(started.root, "status", "--porcelain", "--untracked-files=no") == ""
 
 
 # ---------- 闸门 ----------
@@ -334,10 +335,17 @@ def test_gate_catches_commits_made_directly_on_the_change_branch(started, monkey
     assert started.run("submit")[0] == 1
 
 
-def test_engine_state_commits_do_not_need_a_task_id(started, monkeypatch):
+def test_engine_state_never_lands_on_the_change_branch(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     assert started.run("develop", "merge")[0] == 0
-    started.commit_all("记录状态")  # 只有 status.yaml
+    # 任务状态、合并记录都在状态分支上：主检出没有要提交的东西，也就不会有不带任务 ID 的“记账”提交
+    assert git(started.root, "status", "--porcelain") == ""
+    assert git(started.state, "log", "-1", "--format=%s", "--", f"changes/{CHG}/status.yaml") == f"aipm task done T-02：{CHG}"
+    assert started.check()["V4"]["status"] == "pass"
+    # 迁移时删除旧位置状态文件的那个提交没有任务 ID，也不算违规
+    commit_file(started.root, f"changes/{CHG}/status.yaml", "旧版本留在代码分支上的状态文件", "stage: develop\n")
+    git(started.root, "rm", "-q", f"changes/{CHG}/status.yaml")
+    git(started.root, "commit", "-q", "-m", "引擎状态移到状态分支")
     assert started.check()["V4"]["status"] == "pass"
 
 
@@ -353,7 +361,8 @@ def test_undeclared_dependency_change_is_caught(started, monkeypatch):
 def test_open_change_request_blocks_develop_exit(started, monkeypatch):
     started.finish_all_work(monkeypatch)
     assert started.run("develop", "merge")[0] == 0
-    cr = started.dir / "change-requests" / "CR-001.yaml"
+    cr = started.state_dir / "change-requests" / "CR-001.yaml"
+    cr.parent.mkdir(parents=True, exist_ok=True)
     cr.write_text("id: CR-001\nstatus: open\n", encoding="utf-8")
     assert "CR-001" in "\n".join(started.check()["V3"]["messages"])
     cr.write_text("id: CR-001\nstatus: rejected\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""项目定位、配置加载、status.yaml 读写。"""
+"""项目定位、配置加载、status.yaml 读写，以及状态文件的原子写入。"""
 from __future__ import annotations
 
 import copy
@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -19,6 +20,7 @@ from jsonschema import Draft202012Validator
 
 STAGES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 CHANGE_ID = re.compile(r"^CHG-(\d{4,})$")
+STATE_DIR = ".aipm/state"  # 状态分支的工作区，相对主检出
 
 
 class AipmError(Exception):
@@ -43,8 +45,8 @@ def find_work_root(start: Path | None = None) -> Path:
 def find_project_root(start: Path | None = None) -> Path:
     """状态和配置所在的根目录（主检出）。
 
-    develop 阶段的 agent 在 worktree 里工作，worktree 里的 status.yaml 是创建时的旧副本，
-    所以引擎启动 agent 时用 AIPM_STATE_ROOT 指向主检出，状态和权限配置都从那里读。
+    develop 阶段的 agent 在 worktree 里工作，那里没有引擎状态，权限配置也可能被它自己改过，
+    所以引擎启动 agent 时用 AIPM_STATE_ROOT 指向主检出，状态（主检出的 .aipm/state/）和权限配置都从那里读。
     """
     env = os.environ.get("AIPM_STATE_ROOT")
     if env:
@@ -84,9 +86,55 @@ def load_yaml(path: Path):
     return copy.deepcopy(hit[1])  # 调用方会修改返回值，不能共用同一个对象
 
 
+_writes = 0  # 这个进程写过几次文件。没写过的命令不用去提交，也就不用调用 git
+
+
+def writes() -> int:
+    return _writes
+
+
+def write_text(path: Path, text: str) -> None:
+    """先写临时文件再改名：并发读取的一方只会看到完整的旧版本或新版本，不会读到写了一半的文件。"""
+    global _writes
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _writes += 1
+
+
+def remove(path: Path) -> None:
+    global _writes
+    path.unlink(missing_ok=True)
+    _writes += 1
+
+
+def append_line(path: Path, line: str) -> None:
+    """只追加的记录（埋点、探测）：一行一次写入。读的一方跳过末尾没写完的那一行。"""
+    global _writes
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(line.rstrip("\n") + "\n")
+    _writes += 1
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue  # 另一个进程正在追加的那一行
+    return rows
+
+
 def dump_yaml(data, path: Path) -> None:
-    with path.open("w", encoding="utf-8") as f:
-        yaml.dump(data, f, Dumper=_Dumper, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    write_text(path, yaml.dump(data, Dumper=_Dumper, allow_unicode=True, sort_keys=False, default_flow_style=False))
 
 
 @lru_cache(maxsize=None)
@@ -129,19 +177,29 @@ class Project:
 
     @property
     def changes_dir(self) -> Path:
+        """需求和方案文档，在变更分支上。"""
         return self.root / "changes"
 
+    @property
+    def state_root(self) -> Path:
+        """引擎状态：状态分支的工作区。和主检出当前在哪个分支无关。"""
+        return self.root / STATE_DIR
+
     def change_ids(self) -> list[str]:
-        if not self.changes_dir.is_dir():
+        """有状态的变更。以状态分支为准，不看当前分支上有哪些文档目录。"""
+        d = self.state_root / "changes"
+        if not d.is_dir():
             return []
-        return sorted(p.name for p in self.changes_dir.iterdir() if p.is_dir() and CHANGE_ID.match(p.name))
+        return sorted(p.name for p in d.iterdir() if (p / "status.yaml").is_file() and CHANGE_ID.match(p.name))
 
     def next_change_id(self) -> str:
-        nums = [int(CHANGE_ID.match(c).group(1)) for c in self.change_ids()]
+        # 当前分支上已有的文档目录也算上，新变更不会和它们撞号
+        docs = [p.name for p in self.changes_dir.iterdir()] if self.changes_dir.is_dir() else []
+        nums = [int(m.group(1)) for c in [*self.change_ids(), *docs] if (m := CHANGE_ID.match(c))]
         return f"CHG-{(max(nums) + 1 if nums else 1):04d}"
 
     def change(self, change_id: str) -> "Change":
-        if not (self.changes_dir / change_id / "status.yaml").is_file():
+        if not (self.state_root / "changes" / change_id / "status.yaml").is_file():
             raise AipmError(f"变更 {change_id} 不存在。")
         return Change(self, change_id)
 
@@ -170,7 +228,13 @@ class Change:
 
     @property
     def dir(self) -> Path:
+        """文档目录（intent.md、spec.md 等），在变更分支上。"""
         return self.project.changes_dir / self.id
+
+    @property
+    def state_dir(self) -> Path:
+        """状态目录（status.yaml、change-requests/），在状态分支上。"""
+        return self.project.state_root / "changes" / self.id
 
     def path(self, name: str) -> Path:
         return self.dir / name
@@ -181,14 +245,14 @@ class Change:
 
     @property
     def status(self) -> dict:
-        return load_yaml(self.path("status.yaml"))
+        return load_yaml(self.state_dir / "status.yaml")
 
     def save_status(self, status: dict) -> None:
         status["updated_at"] = now()
         errs = schema_errors(status, "status")
         if errs:
             raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
-        dump_yaml(status, self.path("status.yaml"))
+        dump_yaml(status, self.state_dir / "status.yaml")
 
     @contextmanager
     def locked_status(self):

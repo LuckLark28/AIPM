@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import permissions
 from .repo import AipmError, Change, git
+from .state import LEGACY_CHANGE_GLOBS
 
 ROLES = permissions.TASK_ROLES
 TASK_ID = re.compile(r"\bT-\d{2,}\b")
@@ -33,13 +34,12 @@ def _git_ok(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def dirty_files(change: Change) -> list[str] | None:
-    """未提交的文件（不含本变更的 status.yaml）。不在 git 仓库里返回 None。"""
+    """主检出里未提交的文件。引擎状态在 .aipm/state/（被忽略），不会出现在这里。不在 git 仓库里返回 None。"""
     root = change.project.root
     if git(root, "rev-parse", "--git-dir") is None:
         return None
     r = _git_ok(root, "status", "--porcelain", "-z", "--untracked-files=all")
-    own_status = f"changes/{change.id}/status.yaml"
-    return [e[3:] for e in r.stdout.split("\0") if len(e) > 3 and e[3:] != own_status]
+    return [e[3:] for e in r.stdout.split("\0") if len(e) > 3]
 
 
 def require_develop(change: Change) -> dict:
@@ -106,14 +106,14 @@ def _commits(root: Path, base: str, tip: str, exclude: str | None = None) -> lis
 def commit_scope_errors(change: Change, tip: str, only_role: str | None = None, exclude: str | None = None) -> list[str]:
     """每个提交都要带任务 ID，且只改这些任务声明范围内的文件。
 
-    引擎状态、变更请求、上游文档和契约不在这里核对：前两者是日常维护，后两者由 V5 管。
+    上游文档和契约不在这里核对，由 V5 管。引擎状态不在代码分支上；旧版本放状态的位置也不核对，
+    迁移时删除它们的那个提交没有任务 ID。
     exclude 指定一个分支，它已包含的提交不再核对（用于只看某个角色分支自己的提交）。
     """
     config = change.project.config
     base = change.status["baseline_commit"]
     tasks = {t["id"]: t for t in (change.trace or {}).get("tasks") or []}
-    housekeeping = (permissions.named(config, "engine_state") + permissions.named(config, "change_requests")
-                    + permissions.named(config, "upstream_docs") + permissions.named(config, "contracts"))
+    housekeeping = LEGACY_CHANGE_GLOBS + permissions.named(config, "upstream_docs") + permissions.named(config, "contracts")
     errs = []
     for sha, message, files in _commits(change.project.root, base, tip, exclude):
         files = [f for f in files if not permissions.matches(f, housekeeping)]

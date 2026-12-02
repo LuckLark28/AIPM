@@ -4,7 +4,7 @@
 
 ## 怎么做
 
-1. 读 `intent.md` 末尾的来源说明，以及 front matter 里 `origin_refs` 列出的信号（`signals/` 目录）和监控报告（`signals/reports/`）。
+1. 读 `intent.md` 末尾的来源说明，以及 front matter 里 `origin_refs` 列出的信号（`aipm signal list --all`，文件在 `.aipm/state/signals/`）和监控报告（`.aipm/state/signals/reports/`）。
 2. 按模板回答四个问题：解决谁的问题、核心价值、最小场景、成功标准。
 3. 每条成功标准用 `### SC-n 名称` 声明，并在 `trace.yaml` 里登记同样的 ID。
    - 能度量的写明指标、目标和观察窗口。

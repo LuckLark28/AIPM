@@ -34,7 +34,7 @@ import yaml  # noqa: E402
 from aipm.release import script_path  # noqa: E402
 
 CHG = "CHG-0001"
-OTHERS = (".", f":(exclude)changes/{CHG}/status.yaml")  # 引擎状态文件之外的所有路径
+STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，不在主检出的改动里
 DIFF_LINES = 200  # 审批时最多显示多少行未提交的改动
 # 只给 releaser 的命令权限：让它能自己测试写好的脚本。不放开发布和回滚脚本，避免在会话里直接动主干。
 # 这只防误操作，不是安全边界：脚本内容是 releaser 自己写的
@@ -131,7 +131,7 @@ class Run:
         return self.sh("aipm", *args, check=check)
 
     def status(self) -> dict:
-        return yaml.safe_load((self.root / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
+        return yaml.safe_load((self.root / STATE / "changes" / CHG / "status.yaml").read_text(encoding="utf-8"))
 
     def note(self, line: str) -> None:
         self.timeline.append(f"- {time.strftime('%H:%M:%S')} {line}")
@@ -240,14 +240,14 @@ class Run:
             say("\n注意：批准只是确认发布。这个脚本不会执行上面的发布脚本。")
 
     def show_uncommitted(self) -> bool:
-        """显示发布确认之前还没提交的改动（引擎自己的状态文件除外）。没有时返回 False。"""
+        """显示发布确认之前还没提交的改动。引擎状态不在主检出里，不会出现在这里。没有时返回 False。"""
         git = ("git", "-c", "core.quotepath=off")
-        listed = self.sh(*git, "status", "--porcelain", "--untracked-files=all", "--", *OTHERS).stdout.rstrip()
+        listed = self.sh(*git, "status", "--porcelain", "--untracked-files=all").stdout.rstrip()
         if not listed:
             return False
         say("\n注意：工作区有未提交的改动。要批准就得先提交它们，它们会进入被确认发布的版本：")
         say(listed)
-        diff = self.sh(*git, "diff", "HEAD", "--", *OTHERS).stdout.rstrip().splitlines()  # 包括文件权限的变化
+        diff = self.sh(*git, "diff", "HEAD").stdout.rstrip().splitlines()  # 包括文件权限的变化
         if diff:
             say("\n".join(diff[:DIFF_LINES]))
         if len(diff) > DIFF_LINES:
@@ -289,7 +289,7 @@ class Run:
             rejected = self.decide(f"提交上面这些改动并批准 {stage} 阶段吗？" if dirty else f"批准 {stage} 阶段吗？")
         if rejected is None:
             if dirty:
-                self.sh("git", "add", "-A", "--", *OTHERS)
+                self.sh("git", "add", "-A")
                 self.sh("git", "commit", "-q", "-m", "发布确认前提交工作区改动")
                 self.note("发布确认前提交了工作区改动")
             r = self.aipm("approve", "--by", self.args.approver, check=False)
@@ -361,8 +361,8 @@ class Run:
     def report(self, outcome: str) -> None:
         status = self.status()
         minutes = (time.time() - self.started) / 60
-        crs = sorted((self.root / "changes" / CHG / "change-requests").glob("CR-*.yaml"))
-        signals = sorted((self.root / "signals").glob("SIG-*.yaml")) if (self.root / "signals").is_dir() else []
+        crs = sorted((self.root / STATE / "changes" / CHG / "change-requests").glob("CR-*.yaml"))
+        signals = sorted((self.root / STATE / "signals").glob("SIG-*.yaml"))
         guard = self.root / ".aipm" / "guard.log"
         denials = guard.read_text(encoding="utf-8").splitlines() if guard.is_file() else []
         lines = [

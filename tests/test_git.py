@@ -57,9 +57,9 @@ def test_missing_base_branch_creates_change_without_branch(repo, capsys):
     assert cli.main(["new", "--title", "x", "--by", "alice"]) == 0
     assert "主干分支 trunk 不存在" in capsys.readouterr().out
     assert git(repo, "branch", "--show-current") == "main"
-    assert (repo / "changes" / "CHG-0001" / "status.yaml").is_file()
+    assert (repo / ".aipm" / "state" / "changes" / "CHG-0001" / "status.yaml").is_file()
 
 
 def test_no_branch_flag_leaves_git_alone(repo):
     assert cli.main(["new", "--title", "x", "--by", "alice", "--no-branch"]) == 0
-    assert git(repo, "branch", "--list") == "* main"
+    assert git(repo, "branch", "--list", "chg/*") == "" and git(repo, "branch", "--show-current") == "main"

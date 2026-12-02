@@ -17,17 +17,28 @@ changes/
     spec.md
     tech-plan.md
     trace.yaml               # 追溯链
-    status.yaml              # 运行状态，只由引擎写
+    deploy-plan.yaml
+evals/                       # AI 配置回归任务集
+```
+
+引擎的运行状态不在代码分支上，放在同一个仓库的一个专用分支 `aipm-state` 上（和代码历史无关的孤立分支），检出在 `.aipm/state/`，只由引擎写和提交（引擎层第 12 节）：
+
+```
+changes/
+  CHG-0001/
+    status.yaml              # 运行状态
     change-requests/
       CR-001.yaml
 signals/                     # 监控报告、反馈、工单的原始记录
+  reports/                   # 监控报告
 candidates/                  # intent 候选池
-evals/                       # AI 配置回归任务集
+agents/                      # 调度状态和埋点
+health/                      # 健康探测和事故记录
 ```
 
 契约放在仓库根目录而不是变更目录里：契约是整个系统累积的事实，每个变更在自己的分支上修改它，git diff 就是这次变更对契约的改动。
 
-每个变更对应一个分支 `chg/CHG-0001`。
+每个变更对应一个分支 `chg/CHG-0001`。变更的需求和方案文档在这个分支上；它的状态在状态分支上，所以主检出切到哪个分支都看得到所有变更的状态。
 
 ## 2. 标识符
 
@@ -39,7 +50,7 @@ evals/                       # AI 配置回归任务集
 | 任务 | `T-01` | `tech-plan.md` |
 | 测试 | `TS-01` | `tech-plan.md` |
 | 监控项 | `M-1` | `trace.yaml` |
-| 变更请求 | `CR-001` | `change-requests/` |
+| 变更请求 | `CR-001` | 状态分支的 `changes/<变更>/change-requests/` |
 
 变更内部用短 ID，跨变更引用时加前缀，如 `CHG-0001:AC-3`。
 
@@ -83,7 +94,7 @@ deploy 完成 ──→ done
 
 **审批绑定文件内容**。每条审批记录保存被审批文件的 sha256。文件在审批后被改动，且没有对应的已批准 CR，闸门就判失败。这样“先批准再偷改”在机制上不成立。
 
-`status.yaml` 只由引擎写。agent 和人都不直接编辑它。
+`status.yaml` 只由引擎写。agent 和人都不直接编辑它。它在状态分支上，引擎每条命令结束时自己提交，不进代码分支。
 
 ## 5. 追溯链
 
@@ -361,7 +372,7 @@ open → under_review → accepted → applied
 
 ## 11. 信号和候选
 
-信号和候选文件只由引擎写。triager agent 和人都通过 `aipm signal`、`aipm candidate` 命令操作。
+信号和候选文件在状态分支上，只由引擎写。triager agent 和人都通过 `aipm signal`、`aipm candidate` 命令操作。
 
 ```
 signals/   原始输入，按来源分：监控报告、用户反馈、客服工单、事故记录
@@ -389,4 +400,4 @@ candidates/ 由信号整理出的 intent 草稿
 - **去重**：一条信号只能归入一个候选。同一个问题的新信号要合并进已有候选。
 - **优先级**：影响面 × 严重程度 × 证据充分程度，由引擎按固定公式计算。agent 只提供三个分档，不直接打分。
 - **否决理由**会出现在 `aipm candidate brief` 里。新候选可以注明相似的问题曾被否决，审批的人能看到。
-- 这些命令在主干分支的检出里运行。
+- 这些命令在哪个分支的检出里运行都一样：信号、候选和变更状态都在状态分支上。

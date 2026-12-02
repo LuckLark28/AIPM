@@ -21,12 +21,14 @@ from pathlib import Path
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import io
 
 from concurrent.futures import ThreadPoolExecutor
 
 from . import agents, contracts, evals, health, maintain, release
+from . import state as store
 from . import cr as crs
 from . import develop, gates, lanes, md, permissions
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, now,
@@ -152,7 +154,9 @@ def cmd_init(args) -> int:
     if ".aipm/" not in lines:
         ignore.write_text("\n".join([*lines, ".aipm/"]) + "\n", encoding="utf-8")
         created.append(".gitignore 中的 .aipm/")
-    emit(args, {"created": created}, "已创建：" + "、".join(created) if created else "项目已初始化，无需改动。")
+    notes = store.ensure(Project(root))  # 状态分支检出在 .aipm/state/，所以要在忽略 .aipm/ 之后建
+    text = ("已创建：" + "、".join(created) if created else "项目已初始化，无需改动。") + "".join(f"\n{n}" for n in notes)
+    emit(args, {"created": created, "notes": notes}, text)
     return 0
 
 
@@ -186,7 +190,6 @@ def _create_change(args) -> dict:
     change_id = project.next_change_id()
     change = Change(project, change_id)
     change.dir.mkdir(parents=True)
-    (change.dir / "change-requests").mkdir()
 
     template = lane.get("intent_template") or ("intent-lite.md" if hotfix else "intent.md")
     text = _from_template(template).replace("<标题>", args.title, 1)
@@ -1277,11 +1280,45 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def _dispatch_lock(project: Project):
+    """同一个项目同一时间只有一个调度器在推进，引擎自己的动作（合并、升级通道、暂停）不会撞在一起。
+    返回（持有锁的文件，None）或（None，正在运行的那一个的说明）。锁随进程结束自动释放，不会留下死锁。"""
+    path = project.root / ".aipm" / "locks" / "dispatch.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.open("a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        holder = lock.read().strip() or "说不清是哪个进程"
+        lock.close()
+        return None, holder
+    lock.seek(0)
+    lock.truncate()
+    lock.write(f"进程 {os.getpid()}，{now()} 开始\n")
+    lock.flush()
+    return lock, None
+
+
 def cmd_dispatch(args) -> int:
     """看一眼仓库状态，启动现在该工作的角色，等它们结束。供定时任务或 CI 反复调用。"""
     if os.environ.get("AIPM_ROLE"):
         raise AipmError("调度器不能在 agent 会话里运行。")
     project = Project(find_project_root())
+    if args.dry_run:  # 只看计划，不改任何东西，不用排队
+        return _dispatch(args, project)
+    lock, holder = _dispatch_lock(project)
+    if lock is None:
+        # 定时任务撞上上一次还没跑完是正常的，不算失败
+        emit(args, {"skipped": True, "running": holder, "rounds": []},
+             f"已有一个 aipm dispatch 在运行（{holder}），这次什么都没做。等它结束后再运行；"
+             "它卡住了就结束那个进程，锁随进程结束自动释放")
+        return 0
+    with lock:
+        return _dispatch(args, project)
+
+
+def _dispatch(args, project: Project) -> int:
     conf = agents.settings(project)
     if args.retry:
         state = agents.load_state(project)
@@ -1398,6 +1435,7 @@ def cmd_dispatch(args) -> int:
                 (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.role}", None)
             agents.save_state(project, state)
         entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
+        store.checkpoint(f"第 {number} 轮")  # 一轮可能要几十分钟，不等整个调度结束才让别处看到
     final = agents.load_state(project)
     emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "quota": final.get("_quota") or {},
                 "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
@@ -1754,11 +1792,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
+    session, code = None, 2
     try:
-        return args.func(args)
+        # guard 是写文件之前的 hook，只读，要快；init 自己建状态目录
+        if args.func not in (cmd_init, cmd_guard_write):
+            session = store.begin(argv)
+        code = args.func(args)
     except AipmError as e:
         print(f"错误：{e}", file=sys.stderr)
-        return 2
     except OSError as e:
         if e.errno not in (errno.EPERM, errno.EACCES, errno.EROFS) or not os.environ.get("AIPM_STATE_ROOT"):
             raise
@@ -1767,10 +1808,19 @@ def main(argv: list[str] | None = None) -> int:
         own = agents.session_dir(Path(os.environ["AIPM_STATE_ROOT"]))
         if own is None:
             print(f"错误：无法写入引擎状态（{e}）。", file=sys.stderr)
-            return 2
-        agents.enqueue(own, argv)
-        print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
-        return 0
+        else:
+            agents.enqueue(own, argv)
+            print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
+            code = 0
+    finally:
+        # 不论成败都提交：已经写下的状态是事实，不能留在工作区里
+        if session is not None:
+            try:
+                store.finish(session, code)
+            except AipmError as e:
+                print(f"错误：{e}", file=sys.stderr)
+                code = code or 2
+    return code
 
 
 if __name__ == "__main__":
