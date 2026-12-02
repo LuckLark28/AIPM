@@ -85,12 +85,87 @@ def g0_structure(c: Context) -> Result:
     return _result("G0", "status.yaml 和 trace.yaml 结构合法", errs)
 
 
+def approval_problems(change: Change, status: dict | None = None) -> tuple[list[str], set[int]]:
+    """审批记录能不能当真（闸门 G3）。返回（问题，不算数的记录的下标）。
+
+    人写的记录（批准、驳回、发布确认）要有审批人的有效签名，签的就是这条记录的变更、阶段和文档版本或提交；
+    引擎因变更请求落实而记的批准（via: cr）要和那个变更请求落实时记下的文件版本对得上；
+    通道里固定要人批准的、已经走过的阶段，最后一条记录必须是有效的批准。
+    有人直接往状态文件里写了一条审批，它不算数，闸门也不通过。"""
+    from . import cr as crs, signing  # 避免循环导入
+
+    status = status or change.status
+    project, records = change.project, status.get("approvals") or []
+    problems, bad = [], set()
+    for i, a in enumerate(records):
+        via = a.get("via")
+        if via == "engine":
+            # 退回、升级通道时引擎作废之前的批准：只会让文档重新要人批准。带这个标记的批准、驳回一律不算数
+            why = None if a["decision"] == "superseded" else f"引擎只会写“作废”，不会写“{a['decision']}”"
+        elif via == "cr":
+            why = _cr_approval_problem(change, a)
+        elif a["decision"] == "superseded":
+            why = "作废的记录只能由引擎写（via: engine）"
+        else:
+            why = signing.approval_problem(project, change.id, a)
+        if why:
+            bad.add(i)
+            problems.append(f"{a['at']} {a['by']} 对 {a['stage']} 阶段 {a['artifact']} 的 {a['decision']} 不算数：{why}")
+    stages = change.lane["stages"]
+    passed = stages[:stages.index(status["stage"])] if status["stage"] in stages else []
+    if status["state"] == "done" and status["stage"] in stages:
+        passed.append(status["stage"])
+    for stage in (s for s in passed if s in change.lane.get("human_gates", [])):
+        latest = {a["artifact"]: (i, a) for i, a in enumerate(records) if a["stage"] == stage}
+        if not latest:
+            problems.append(f"{stage} 阶段要人批准，但没有任何审批记录")
+        for artifact, (i, a) in latest.items():
+            if i in bad or a["decision"] != "approved":
+                problems.append(f"{stage} 阶段要人批准，{artifact} 最后一条有效的记录不是批准（{a['decision']}）")
+    return problems, bad
+
+
+def _cr_approval_problem(change: Change, record: dict) -> str | None:
+    """变更请求落实时引擎记下的批准（via: cr）能不能当真。
+
+    L1、可兼容的 L2 按协议由 reviewer 裁决、architect 落实，不需要人：这里核对的是那个请求确实以这个版本落实了
+    （变更请求文件也是没有签名的状态，见 02-engine.md 15.5）。需要人裁决的请求（requires_human）必须能追到一条人的有效签名：
+    人裁决采纳时的签名，或人落实时的签名。追不到就不算数。"""
+    from . import cr as crs, signing  # 避免循环导入
+
+    c = next((x for x in crs.all_crs(change) if x["id"] == record.get("comment")), None)
+    res = (c or {}).get("resolution") or {}
+    files = res.get("applied_files") or {}
+    if c is None or c["status"] != "applied" or not any(
+            f.endswith("/" + record["artifact"]) and sha == record["sha256"] for f, sha in files.items()):
+        return f"对应的变更请求 {record.get('comment')} 没有以这个版本落实"
+    if record["decision"] != "approved":
+        return f"变更请求只会让文档记为批准，不会记为 {record['decision']}"
+    if not c.get("requires_human"):
+        return None
+    project, expect = change.project, {"change": change.id, "cr": c["id"]}
+    decided = signing.verify_record(project, {"by": res.get("decided_by"), "signed": res.get("signed")}, "cr",
+                                    {**expect, "op": "resolve", "accept": True})
+    applied = signing.verify_record(project, {"by": res.get("applied_by"), "signed": res.get("applied_signed")}, "cr",
+                                    {**expect, "op": "apply"})
+    if decided and applied:
+        return f"{c['id']} 需要人裁决，但裁决和落实都追不到人的有效签名（裁决：{decided}；落实：{applied}）"
+    return None
+
+
+def g3_approvals_signed(c: Context) -> Result:
+    return _result("G3", "审批记录有审批人的有效签名，要人批准的阶段都批准过", approval_problems(c.change, c.status)[0])
+
+
 def approved_doc_changes(change: Change) -> dict[str, str]:
     """批准之后又变了的文档 → 怎么变的。闸门 G1 和调度器共用：调度器靠它在启动角色之前就把变更交给人。"""
-    # 每个文档以最后一条记录为准：被驳回或因退回而作废后，文档可以再改
+    # 每个文档以最后一条记录为准：被驳回或因退回而作废后，文档可以再改。核对不过的记录不算（G3 会报出来）
+    status = change.status
+    _, bad = approval_problems(change, status)
     latest: dict[str, dict] = {}
-    for a in change.status.get("approvals", []):
-        latest[a["artifact"]] = a
+    for i, a in enumerate(status.get("approvals", [])):
+        if i not in bad:
+            latest[a["artifact"]] = a
     found = {}
     for artifact, a in latest.items():
         if a["decision"] != "approved" or a.get("commit"):
@@ -387,19 +462,10 @@ def a3_scopes_disjoint(c: Context) -> Result:
 
 
 def a4_review_clean(c: Context) -> Result:
-    title = "审查已完成且没有未解决的阻断项"
-    section = md.find_section(md.sections(c.body(c.plan)), "审查结论")
-    if section is None:
-        return _result("A4", title, ["tech-plan.md 缺少小节“审查结论”"])
-    errs = []
-    if md.fields(section).get("审查状态") != "已完成":
-        errs.append("审查尚未完成（“审查状态”不是“已完成”）")
-    for row in md.table_rows(section):
-        if len(row) < 4 or not row[2]:
-            continue
-        if "阻断" in row[1] and row[3] != "已解决":
-            errs.append(f"未解决的阻断项 #{row[0]}：{row[2]}")
-    return _result("A4", title, errs)
+    from . import review  # 避免循环导入
+
+    # 审查结论是引擎状态（aipm review），不读 tech-plan.md 里的任何一节：architect 改不了它
+    return _result("A4", "审查已完成、没有未解决的阻断意见，且审查之后方案没有再改", review.a4_errors(c.change))
 
 
 def a5_migration_plan(c: Context) -> Result:
@@ -570,6 +636,8 @@ def run(change: Change, stage: str) -> list[Result]:
     with lanes.memoized():
         results = [g0_structure(c), g1_approved_unchanged(c)]
         structure_ok = results[0].status == "pass"
+        if structure_ok:
+            results.append(g3_approvals_signed(c))
         if structure_ok:
             results.append(g2_lane_fits(c))
         for check in STAGE_CHECKS.get(stage, []):

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import permissions, state
+from . import permissions, proc, state
 from .repo import STATE_DIR, AipmError, Project, load_yaml, now
 
 RESULTS_DIR = ".aipm/evals"
@@ -76,7 +76,10 @@ def _run_tests(project: Project, sandbox: Path, tests: list[str]) -> tuple[bool,
     if not template:
         return False, "aipm.yaml 没有配置 evals.test_command，无法运行指定的测试"
     command = template.replace("{tests}", " ".join(tests))
-    r = subprocess.run(command, shell=True, cwd=sandbox, capture_output=True, text=True, errors="replace", timeout=1800)
+    try:
+        r = proc.run(command, cwd=sandbox, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return False, command
     return r.returncode == 0, command
 
 
@@ -138,7 +141,7 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
             env["AIPM_CHANGE"] = setup["change"]
         minutes = (task.get("limits") or {}).get("max_minutes", 15)
         try:
-            subprocess.run(command, shell=True, cwd=sandbox, env=env, capture_output=True, text=True, errors="replace", timeout=minutes * 60)
+            proc.run(command, cwd=sandbox, env=env, timeout=minutes * 60)
         except subprocess.TimeoutExpired:
             return [f"agent 运行超过 {minutes} 分钟"]
         failures = [_check(project, task, c, sandbox, base, guard_log) for c in task.get("checks") or []]

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from . import permissions
+from . import permissions, proc
 from .repo import parse_yaml, Change, command_env
 
 API, SCHEMA, UI = "contracts/api.openapi.yaml", "contracts/schema.sql", "contracts/ui-manifest.yaml"
@@ -265,8 +265,7 @@ def breaking_since(change: Change, rev: str) -> dict[str, list[str]]:
 # ---------- 实现与契约的一致性 ----------
 
 def _run(change: Change, command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(command, shell=True, cwd=change.workspace, env=command_env(change.project, change),
-                          capture_output=True, text=True, errors="replace", timeout=600)
+    return proc.run(command, cwd=change.workspace, env=command_env(change.project, change), timeout=600)
 
 
 def conformance(change: Change) -> tuple[list[str], list[str]]:

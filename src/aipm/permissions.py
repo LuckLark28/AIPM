@@ -127,6 +127,9 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     if matches(rel, ["changes/*/change-requests/**"] + named(config, "change_requests")):
         return Decision(False, "变更请求文件只由引擎写。提出用 aipm cr new，仲裁用 aipm cr arbitrate，"
                                "裁决用 aipm cr resolve，落实用 aipm cr apply。")
+    if matches(rel, [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]):
+        # 会话的 hook、权限和 MCP 配置：能改它们，前面的规则就都形同虚设。不看配置，放不开
+        return Decision(False, f"{rel} 是 agent 会话的权限和 hook 配置，对所有 agent 只读。需要修改请交给人处理。")
     if matches(rel, ["signals/**", "candidates/**"]):
         return Decision(False, "信号和候选只由引擎写。记录信号用 aipm signal ingest，整理候选用 aipm candidate new / merge。")
     if matches(rel, named(config, "migrations")):

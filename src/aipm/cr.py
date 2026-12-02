@@ -139,7 +139,7 @@ def supersede_approvals(change: Change, status: dict, from_stage: str, by: str, 
             path = change.path(artifact)
             if latest.get(artifact, {}).get("decision") == "approved" and path.is_file():
                 status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
-                                            "decision": "superseded", "by": by, "at": now(), "comment": comment})
+                                            "decision": "superseded", "by": by, "at": now(), "comment": comment, "via": "engine"})
 
 
 def regress(change: Change, status: dict, to_stage: str, by: str, comment: str) -> None:
@@ -335,7 +335,7 @@ def brief(change: Change, cr_id: str) -> Path:
 # ---------- 裁决（L1–L4） ----------
 
 def resolve(change: Change, cr_id: str, *, accept: bool, reason: str, by: str,
-            redo_tasks: list[str], redo_tests: list[str]) -> tuple[dict, list[str]]:
+            redo_tasks: list[str], redo_tests: list[str], signed: dict | None = None) -> tuple[dict, list[str]]:
     role = _actor_is_agent()
     notes = []
     with change.locked_status() as status:
@@ -376,6 +376,8 @@ def resolve(change: Change, cr_id: str, *, accept: bool, reason: str, by: str,
             status["change_requests"]["open"].append(cr["id"])  # 回到 develop 之前仍算未落实
             regress(change, status, to_stage, by, cr_id)
             notes.append(f"已采纳。变更退回 {to_stage} 阶段，按正常流程修改并重新审批；回到 develop 时 {cr_id} 自动标记为已落实")
+        if signed:  # 人的裁决：签名随裁决保存，闸门 G3 据此认定改动已批准文档的是人
+            cr["resolution"]["signed"] = signed
         save(change, cr)
     return cr, notes
 
@@ -386,7 +388,7 @@ def _git_out(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
 
 
-def apply(change: Change, cr_id: str, *, by: str) -> tuple[dict, list[str]]:
+def apply(change: Change, cr_id: str, *, by: str, signed: dict | None = None) -> tuple[dict, list[str]]:
     from . import develop, gates  # 避免循环导入
 
     role = _actor_is_agent()
@@ -444,10 +446,12 @@ def apply(change: Change, cr_id: str, *, by: str) -> tuple[dict, list[str]]:
                 if f.startswith(f"changes/{change.id}/") and name in approved:
                     stage = next(s for s, arts in STAGE_ARTIFACTS.items() if name in arts)
                     status["approvals"].append({"stage": stage, "artifact": name, "sha256": sha256(root / f),
-                                                "decision": "approved", "by": by, "at": now(), "comment": cr_id})
+                                                "decision": "approved", "by": by, "at": now(), "comment": cr_id, "via": "cr"})
             notes.append("已落实：" + "、".join(changed))
 
-        res["applied_at"] = now()
+        res["applied_at"], res["applied_by"] = now(), by
+        if signed:
+            res["applied_signed"] = signed
         cr["status"] = "applied"
         _release(status, cr, redo.get("tasks") or [], redo.get("tests") or [])
         if redo.get("tasks"):

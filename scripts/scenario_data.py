@@ -280,7 +280,7 @@ def claude_md(python: str) -> str:
         # textkit
 
         - Python 包在 `src/textkit/`，测试在 `tests/unit/`，用 pytest。
-        - 运行测试：`PYTHONPATH=src {python} -m pytest -q tests`
+        - 运行测试：`{python} -m pytest -q tests`（pytest.ini 已经把 `src` 加进导入路径，命令前不要再加环境变量）
         - 公开函数都要有文档字符串，说明规则和边界情况。
         - 发布方式是项目级的，由人维护，所有变更共用，agent 不能修改：`scripts/release/deploy.sh <变更 ID>` 把主干快进到被确认发布的提交，`scripts/release/verify.sh` 在主干的内容上跑全部测试，`scripts/release/rollback.sh <变更 ID>` 把主干退回发布前。发布方案（deploy-plan.yaml）直接引用这三个脚本，写成 `sh scripts/release/deploy.sh <变更 ID>` 这样的形式；不要新写脚本，不填演练命令。
         - 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。
@@ -293,6 +293,8 @@ def project_files(python: str) -> dict[str, str]:
         "tests/unit/test_word_count.py": TEST_WORD_COUNT,
         "CLAUDE.md": claude_md(python),
         ".gitignore": "__pycache__/\n.pytest_cache/\n",
+        # agent 的 Bash 不能在命令前设置环境变量（守卫拦掉），导入路径写在这里
+        "pytest.ini": "[pytest]\npythonpath = src\n",
     }
     files.update({f"scripts/release/{name}": body for name, body in RELEASE_SCRIPTS.items()})
     files["scripts/release/health.sh"] = HEALTH_SCRIPT
@@ -338,8 +340,7 @@ def plan_body(title: str, overview: str, criteria: list, test_paths: list[str]) 
     for i, (name, *_rest) in enumerate(criteria, 1):
         lines += [f"### TS-{i:02d} {name}", "", "- 类型：unit", f"- 验证验收标准：AC-{i}", "- 所属任务：T-02",
                   f"- 输入：见 spec 的 AC-{i}", f"- 预期：见 spec 的 AC-{i}", ""]
-    lines += ["## 6. 监控", "", "没有可度量的成功标准，不设监控项。", "", "## 8. 审查结论", "", "- 审查状态：待审查", "",
-              "| # | 级别 | 意见 | 状态 |", "|---|---|---|---|", "| 1 |  |  |  |", ""]
+    lines += ["## 6. 监控", "", "没有可度量的成功标准，不设监控项。", ""]
     return "\n".join(lines)
 
 

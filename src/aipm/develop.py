@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import permissions
+from . import permissions, proc
 from .repo import AipmError, Change, command_env, git
 from .state import LEGACY_CHANGE_GLOBS
 
@@ -164,10 +164,11 @@ def upstream_change_errors(change: Change, tip: str) -> list[str]:
 
 
 def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
-    """把变更分支的最新内容合并进各角色的工作区，让它们看到经变更请求修改后的上游文档。
+    """把变更分支上的最新内容带进各角色的工作区，让它们看到经变更请求修改后的上游文档。
 
-    roles 指定只同步哪些角色。测试不过退回 dev 时只同步 dev：它要看到测试才能修，
-    而 test、e2e 的工作区里不能出现实现代码。"""
+    dev 合并整个变更分支：它本来就能看测试，测试不过退回 dev 时它要看到测试才能修。
+    test、e2e 只拿上游文档和契约：变更分支上可能已经合并了实现，合并进来的话实现就进了它们的工作区和历史（审查报告 B5）。
+    roles 指定只同步哪些角色。"""
     root = change.workspace
     branch = change.status["branch"]
     notes = []
@@ -176,6 +177,11 @@ def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
             continue
         wt = wt_path(change, role)
         if not wt.exists():
+            continue
+        if role != "dev":
+            note = sync_upstream(change, role)
+            if note:
+                notes.append(note)
             continue
         if _git_ok(root, "merge-base", "--is-ancestor", branch, wt_branch(change.id, role)).returncode == 0:
             continue  # 已经是最新
@@ -189,6 +195,35 @@ def sync(change: Change, roles: tuple[str, ...] | None = None) -> list[str]:
         else:
             notes.append(f"{role} 的工作区已同步上游改动")
     return notes
+
+
+def sync_upstream(change: Change, role: str) -> str | None:
+    """只把变更分支上的上游文档和契约拿进这个角色的工作区，做成一个提交；不合并变更分支，别的角色的产出进不来。
+
+    之后这个角色的分支合并进变更分支时，这些文件两边内容一样，不会冲突。合并之前（precheck）引擎会再同步一次，
+    中间漏掉的同步（例如当时工作区有未提交的改动）也补上。没有要同步的返回 None。"""
+    wt, branch = wt_path(change, role), change.status["branch"]
+    protected = permissions.named(change.project.config, "upstream_docs") + permissions.named(change.project.config, "contracts")
+    r = _git_ok(wt, "diff", "--name-only", "-z", "--no-renames", "HEAD", f"refs/heads/{branch}")
+    changed = [f for f in r.stdout.split("\0") if f and permissions.matches(f, protected)]
+    if not changed:
+        return None
+    if _git_ok(wt, "status", "--porcelain").stdout.strip():
+        return f"{role} 的工作区有未提交的改动，没有同步上游文档。提交后运行 aipm develop sync"
+    present = set(_git_ok(wt, "ls-tree", "-r", "--name-only", "-z", f"refs/heads/{branch}", "--", *changed).stdout.split("\0"))
+    kept, gone = [f for f in changed if f in present], [f for f in changed if f not in present]
+    steps = ([["checkout", f"refs/heads/{branch}", "--", *kept]] if kept else []) + ([["rm", "-q", "--", *gone]] if gone else [])
+    for step in steps:
+        r = _git_ok(wt, *step)
+        if r.returncode != 0:
+            _git_ok(wt, "reset", "-q", "--hard", "HEAD")
+            return f"{role} 的工作区同步上游文档失败，已撤销：{r.stderr.strip()}"
+    r = _git_ok(wt, "-c", "user.name=aipm", "-c", "user.email=aipm@localhost", "-c", "commit.gpgsign=false", "commit", "-q",
+                "--no-verify", "-m", f"aipm: 同步 {change.id} 的上游文档和契约（只同步这些文件）")
+    if r.returncode != 0:
+        _git_ok(wt, "reset", "-q", "--hard", "HEAD")
+        return f"{role} 的工作区同步上游文档失败，已撤销：{r.stderr.strip()}"
+    return f"{role} 的工作区已同步上游文档和契约：{'、'.join(changed)}"
 
 
 # ---------- 合并 ----------
@@ -243,6 +278,8 @@ def precheck(change: Change) -> tuple[list[tuple[str, str]], dict[str, list[str]
     branches = []
     problems: dict[str, list[str]] = {}
     for role in roles_with_tasks(change):
+        if role != "dev" and wt_path(change, role).exists():
+            sync_upstream(change, role)  # 补上漏掉的同步：合并时上游文件两边一样，不冲突，V5 也对得上
         branch = wt_branch(change.id, role)
         found = problems.setdefault(role, [])
         if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
@@ -295,8 +332,7 @@ def run_tests(change: Change) -> tuple[bool, str]:
         return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
     timeout = commands.get("test_timeout_seconds", 1800)
     try:
-        r = subprocess.run(command, shell=True, cwd=change.workspace, env=command_env(change.project, change),
-                           capture_output=True, text=True, errors="replace", timeout=timeout)
+        r = proc.run(command, cwd=change.workspace, env=command_env(change.project, change), timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"测试命令超过 {timeout} 秒未结束：{command}"
     if r.returncode == 0:

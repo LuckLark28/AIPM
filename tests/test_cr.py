@@ -85,7 +85,7 @@ def test_l1_change_request_end_to_end(started, monkeypatch):
     widen_scope(started)
     code, out = as_agent(started, monkeypatch, "architect", "cr", "apply", "CR-001")
     assert code == 0, out
-    assert "dev 的工作区已同步上游改动" in out and "test 的工作区已同步上游改动" in out
+    assert "dev 的工作区已同步上游改动" in out and "test 的工作区已同步上游文档和契约" in out
     c = cr(started)
     assert c["status"] == "applied" and list(c["resolution"]["applied_files"]) == [f"changes/{CHG}/trace.yaml"]
     s = started.status()
@@ -234,6 +234,7 @@ def test_l3_request_pauses_change_and_sends_it_back_to_design(started, monkeypat
 
     assert started.run("submit")[0] == 0 and started.run("approve", "--by", "alice")[0] == 0
     started.commit_all("修改后的 spec")
+    started.review_clean()  # spec 改了，方案要按新的 spec 重新审查
     code, out = started.run("submit")  # architect：方案不用改，没有命中条件审批
     assert code == 0 and "CR-001 已随上游文档的重新审批落实" in out, out
     s = started.status()
@@ -268,7 +269,8 @@ def test_fix_attempts_are_limited(started):
     assert "已尝试修复 0/3 次" in started.run("test", "result", "TS-01", "fail")[1]
     assert "已尝试修复 1/3 次" in started.run("test", "result", "TS-01", "fail")[1]
     assert started.run("test", "result", "TS-01", "pass")[0] == 0
-    assert started.status()["tests"]["TS-01"]["status"] == "passing"
+    # “已核对通过”只由引擎在 V7 通过时记录，agent 报告的通过只中断连续失败的计数
+    assert started.status()["tests"]["TS-01"]["status"] == "pending"
     out = fail_until_exhausted(started)
     assert "次数已用完" in out and "aipm cr new --target test --test TS-01" in out
     assert started.status()["state"] == "in_progress"

@@ -19,7 +19,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import permissions
+from . import permissions, proc
 from .repo import Change, command_env, git
 
 RANK = {"passed": 0, "skipped": 1, "failed": 2}
@@ -66,8 +66,7 @@ def run(change: Change, cwd: Path, paths: list[str]) -> tuple[dict[str, str] | N
         command = (commands["test_report"].replace("{report}", shlex.quote(str(report)))
                    .replace("{tests}", " ".join(shlex.quote(p) for p in paths)))
         try:
-            r = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout,
-                               env=command_env(change.project, change, AIPM_TEST_REPORT=str(report)))
+            r = proc.run(command, cwd=cwd, timeout=timeout, env=command_env(change.project, change, AIPM_TEST_REPORT=str(report)))
         except subprocess.TimeoutExpired:
             return None, f"超过 {timeout} 秒未结束：{command}"
         cases = read_report(report)

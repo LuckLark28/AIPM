@@ -232,6 +232,44 @@
                 "type": "string"
               },
               "description": "落实时改动的上游文件及其 sha256，V5 据此放行"
+            },
+            "signed": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "payload",
+                "signature"
+              ],
+              "properties": {
+                "payload": {
+                  "type": "string"
+                },
+                "signature": {
+                  "type": "string"
+                }
+              },
+              "description": "人裁决时审批人的签名（ssh-keygen -Y sign）。需要人裁决的请求，闸门 G3 靠它或 applied_signed 认定是人做的决定"
+            },
+            "applied_signed": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "payload",
+                "signature"
+              ],
+              "properties": {
+                "payload": {
+                  "type": "string"
+                },
+                "signature": {
+                  "type": "string"
+                }
+              },
+              "description": "人落实时审批人的签名"
+            },
+            "applied_by": {
+              "type": "string",
+              "description": "落实的人或角色"
             }
           }
         }

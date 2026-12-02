@@ -135,6 +135,7 @@ def test_plain_plan_is_auto_approved(dev):
 def test_contract_change_requires_human_approval(dev):
     (dev.work / "contracts").mkdir(exist_ok=True)  # 空目录不进 git，工作区里没有它
     (dev.work / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+    dev.review_clean()  # 契约改了，审查要重做
     code, out = dev.run("submit")  # 契约还没提交也算改动
     assert code == 0 and "修改了契约" in out and "contracts/schema.sql" in out
     s = dev.status()
@@ -155,11 +156,13 @@ def test_contract_change_requires_human_approval(dev):
 def test_rejected_plan_goes_back_and_is_rechecked(dev):
     (dev.work / "contracts").mkdir(exist_ok=True)  # 空目录不进 git，工作区里没有它
     (dev.work / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+    dev.review_clean()
     assert dev.run("submit")[0] == 0
     assert dev.run("reject", "--by", "alice", "--reason", "不需要新表")[0] == 0
     assert (dev.status()["state"], dev.status()["approval_reasons"]) == ("in_progress", [])
-    # 去掉契约改动后重新提交，不再需要审批
+    # 去掉契约改动后重新审查、重新提交，不再需要审批
     (dev.work / "contracts" / "schema.sql").unlink()
+    dev.review_clean()
     s, out = submit_architect(dev)
     assert s["stage"] == "develop"
 
@@ -171,6 +174,7 @@ def test_rejected_plan_goes_back_and_is_rechecked(dev):
 def test_declared_risks_require_human_approval(dev, old, new, expected):
     body = PLAN_BODY.replace(old, new).replace("- 迁移步骤：", "- 迁移步骤：双写后切换").replace("- 回滚步骤：", "- 回滚步骤：切回")
     dev.write_body("tech-plan.md", body)
+    dev.review_clean()
     s, out = submit_architect(dev)
     assert s["state"] == "awaiting_approval" and expected in out
 

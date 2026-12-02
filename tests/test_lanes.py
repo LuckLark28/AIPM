@@ -71,6 +71,7 @@ def fill_minor(ws) -> None:
     assert ws.status()["stage"] == "architect"
     ws.write_body("tech-plan.md", MINOR_PLAN)
     ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST)
+    ws.review_clean()
 
 
 def test_open_questions_stop_a_minor_change_at_plan_until_a_human_answers(minor):
@@ -228,6 +229,7 @@ def test_escalation_keeps_stage_when_plan_was_already_human_approved(dev):
     (dev.work / "contracts").mkdir(exist_ok=True)
     (dev.work / "contracts" / "schema.sql").write_text("CREATE TABLE t (id TEXT PRIMARY KEY);\n", encoding="utf-8")
     dev.commit_all("上游文档")
+    dev.review_clean()
     assert dev.run("submit")[0] == 0 and dev.run("approve", "--by", "alice")[0] == 0  # 条件审批：人批过方案
     assert dev.status()["stage"] == "develop"
     commit_file(dev.work, "src/payments/charge.ts", "T-01 改了支付")

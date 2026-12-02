@@ -27,12 +27,12 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, health, maintain, release, workspace
+from . import agents, contracts, evals, health, maintain, proc, release, workspace
 from . import state as store
 from . import cr as crs
-from . import develop, gates, lanes, md, permissions
+from . import develop, gates, guard, lanes, md, permissions, review, signing
 from .repo import (STAGES, AipmError, Change, Project, command_env, dump_yaml, find_project_root, find_work_root, git,
-                   now, resource_root, sha256)
+                   load_yaml, now, resource_root, sha256)
 
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
@@ -129,9 +129,16 @@ def _actor(args) -> str:
 
 
 def _refuse_agents() -> None:
+    """agent 会话里直接给出明确的拒绝。这只是提示，不是判断“是不是人”的依据：人的身份只认签名（signing.human）。"""
     role = os.environ.get("AIPM_ROLE")
     if role:
-        raise AipmError(f"当前会话的角色是 {role}。审批只能由人执行。")
+        raise AipmError(f"当前会话的角色是 {role}。这个操作只能由人执行，要用审批人自己的密钥签名。")
+
+
+def _role_or_human(args, project: Project, action: str, payload: dict) -> tuple[str, dict | None]:
+    """角色和人都能做、但人能做得更多的命令：有角色时按角色办；没有角色就是在以人的身份行事，要签名。返回（谁，签名）。"""
+    role = os.environ.get("AIPM_ROLE")
+    return (role, None) if role else signing.human(project, args, action, payload)
 
 
 # ---------- 命令 ----------
@@ -264,7 +271,7 @@ def cmd_status(args) -> int:
         changes = [project.change(args.change)]
     rows = [c.status for c in changes]
     lines = []
-    for s in rows:
+    for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
         for r in s.get("approval_reasons") or []:
             line += f"\n          需要审批的原因：{r}"
@@ -277,9 +284,13 @@ def cmd_status(args) -> int:
             done = sum(1 for t in s["tasks"].values() if t["status"] == "done")
             line += f"\n          任务 {done}/{len(s['tasks'])} 完成：" + "，".join(
                 f"{t} {v['status']}" for t, v in sorted(s["tasks"].items()))
-        for a in s["approvals"]:
-            verdict = "批准" if a["decision"] == "approved" else "驳回"
-            line += f"\n          {a['at']} {a['by']} {verdict} {a['artifact']}"
+        problems, bad = gates.approval_problems(c, s)
+        for i, a in enumerate(s["approvals"]):
+            verdict = {"approved": "批准", "rejected": "驳回"}.get(a["decision"], "作废")
+            mark = "（不算数，见 aipm verify）" if i in bad else ""
+            line += f"\n          {a['at']} {a['by']} {verdict} {a['artifact']}{mark}"
+        line += "".join(f"\n          审批核对不过：{p}" for p in problems if "不算数" not in p)
+        line += review_lines(c, s)
         lines.append(line)
     emit(args, {"changes": rows}, "\n".join(lines) if lines else "还没有任何变更。")
     return 0
@@ -327,6 +338,8 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         status["approval_reasons"] = reasons
         notes = [f"{stage} 阶段闸门通过，等待人工审批（aipm approve / aipm reject）"]
         notes += [f"需要审批的原因：{r}" for r in reasons]
+        if stage == "architect":  # 审批技术方案的人要看到审查意见和回应
+            notes += review.lines(change)
         if questions:
             notes.append("回答待定问题：在文档里把 [ ] 改成 [x] 并写上答案，提交后再 aipm approve")
     else:
@@ -336,16 +349,14 @@ def _submit(change: Change) -> tuple[int, dict, str]:
             f"{change.id}：" + "；".join(notes))
 
 
-def _record(change: Change, status: dict, stage: str, decision: str, by: str, comment: str) -> None:
-    artifacts = list(gates.STAGE_ARTIFACTS.get(stage, []))
+def _record(change: Change, status: dict, stage: str, decision: str, comment: str, args) -> str:
+    """记一次审批。审批人对“哪个变更、哪个阶段、哪些文档的哪个版本（或哪个提交）、什么决定”签名，签名随每条记录保存。返回审批人。"""
+    names = list(gates.STAGE_ARTIFACTS.get(stage, []))
     lane = change.lane
     if stage == "architect" and "plan" in lane["stages"] and "plan" not in lane.get("human_gates", []):
-        artifacts.insert(0, "intent.md")  # plan 没有单独审批的通道，intent 在这里一并审
-    for artifact in artifacts:
-        path = change.path(artifact)
-        if path.is_file():
-            status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": sha256(path),
-                                        "decision": decision, "by": by, "at": now(), "comment": comment})
+        names.insert(0, "intent.md")  # plan 没有单独审批的通道，intent 在这里一并审
+    artifacts = {name: sha256(change.path(name)) for name in names if change.path(name).is_file()}
+    head = None
     if stage == "deploy":
         # 发布确认针对的是一个提交：变更工作区现在的提交。CI 只发布被批准的那个提交
         head = workspace.head(change) if change.project.uses_git else None
@@ -358,9 +369,18 @@ def _record(change: Change, status: dict, stage: str, decision: str, by: str, co
             if workspace.behind(change):
                 raise AipmError(f"主干 {change.project.base} 在这个变更切出之后又前进了，现在的提交发布不了（会盖掉先发布的变更）。"
                                 f"运行 aipm dispatch --change {change.id}：引擎会把主干合进变更的工作区并重新过 deploy 闸门，之后再批准")
+    action = "approve" if decision == "approved" else "reject"
+    by, signed = signing.human(change.project, args, action, {"change": change.id, "stage": stage, "decision": decision,
+                                                             "artifacts": artifacts, "commit": head, "comment": comment}, stage)
+    extra = {"signed": signed} if signed else {}
+    for artifact, digest in artifacts.items():
+        status["approvals"].append({"stage": stage, "artifact": artifact, "sha256": digest,
+                                    "decision": decision, "by": by, "at": now(), "comment": comment, **extra})
+    if head:
         status["approvals"].append({"stage": stage, "artifact": "release", "commit": head,
                                     "sha256": hashlib.sha256(head.encode()).hexdigest(),
-                                    "decision": decision, "by": by, "at": now(), "comment": comment})
+                                    "decision": decision, "by": by, "at": now(), "comment": comment, **extra})
+    return by
 
 
 def _awaiting(args) -> tuple[Change, dict]:
@@ -384,7 +404,7 @@ def cmd_approve(args) -> int:
         emit(args, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
              f"{change.id} 的 {stage} 阶段闸门现在不通过，无法批准。请驳回后修正。\n{render_results(results)}")
         return 1
-    _record(change, status, stage, "approved", _actor(args), args.comment or "")
+    _record(change, status, stage, "approved", args.comment or "", args)
     notes = _advance(change, status)
     status["approval_reasons"] = []
     change.save_status(status)
@@ -400,7 +420,7 @@ def cmd_approve(args) -> int:
 def cmd_reject(args) -> int:
     change, status = _awaiting(args)
     stage = status["stage"]
-    _record(change, status, stage, "rejected", _actor(args), args.reason)
+    _record(change, status, stage, "rejected", args.reason, args)
     status["state"] = "in_progress"
     status["approval_reasons"] = []
     change.save_status(status)
@@ -409,34 +429,135 @@ def cmd_reject(args) -> int:
     return 0
 
 
-def cmd_guard_write(args) -> int:
-    """PreToolUse hook 的入口。放行返回 0；拒绝返回 2，并把原因和出路写到标准错误。"""
-    role = os.environ.get("AIPM_ROLE")
-    try:
-        if args.path:
-            target = args.path
-        else:
-            raw = sys.stdin.read()
-            payload = json.loads(raw) if raw.strip() else {}
-            tool_input = payload.get("tool_input") or {}
-            target = tool_input.get("file_path") or tool_input.get("notebook_path")
-        if not role or not target:
-            return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
-        decision = permissions.decide(Project(find_project_root()), find_work_root(), role,
-                                      os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target))
-    except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
-        if not role:
-            return 0
-        print(f"aipm guard 无法判定这次写入，已拒绝：{e}", file=sys.stderr)
-        return 2
-    if decision.allowed:
+def _work_root() -> Path:
+    """agent 所在的工作区。引擎启动会话时用 AIPM_WORK_ROOT 指定，不随会话里的 cd 改变；没有时按当前目录找。"""
+    env = os.environ.get("AIPM_WORK_ROOT")
+    return Path(env).resolve() if env else find_work_root()
+
+
+def _hook_payload() -> dict:
+    raw = sys.stdin.read()
+    payload = json.loads(raw) if raw.strip() else {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _guard_who(role: str, payload: dict) -> guard.Who:
+    work = _work_root()
+    # 会话自己的临时文件（输出太长时 Claude Code 存成文件让模型读）在会话记录旁边以会话号命名的目录里
+    extra = [Path(payload["transcript_path"]).parent / payload["session_id"]] \
+        if payload.get("transcript_path") and payload.get("session_id") else []
+    return guard.Who(Project(find_project_root()), role, os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"),
+                     work, Path(payload.get("cwd") or work), extra)
+
+
+def _verdict(role: str, kind: str, target, reason: str | None) -> int:
+    """hook 的退出码：放行 0；拒绝 2，原因和出路写到标准错误（Claude Code 把它交给模型）。"""
+    if reason is None:
         return 0
     log = os.environ.get("AIPM_GUARD_LOG")
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.write(f"{role} {target}: {decision.reason}\n")
-    print(decision.reason, file=sys.stderr)
+            f.write(f"{role} {kind} {' '.join(str(target).split())[:300]}: {reason}\n")
+    print(reason, file=sys.stderr)
     return 2
+
+
+def cmd_guard_write(args) -> int:
+    """PreToolUse hook 的入口（Edit、Write、NotebookEdit）。放行返回 0；拒绝返回 2，并把原因和出路写到标准错误。"""
+    role = os.environ.get("AIPM_ROLE")
+    target = args.path
+    try:
+        if not target:
+            tool_input = _hook_payload().get("tool_input") or {}
+            target = tool_input.get("file_path") or tool_input.get("notebook_path")
+        if not role or not target:
+            return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
+        decision = permissions.decide(Project(find_project_root()), _work_root(), role,
+                                      os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target))
+        reason = None if decision.allowed else decision.reason
+    except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
+        if not role:
+            return 0
+        reason = f"aipm guard 无法判定这次写入，已拒绝：{e}"
+    return _verdict(role, "write", target, reason)
+
+
+def cmd_guard_bash(args) -> int:
+    """PreToolUse hook 的入口（Bash）：每一条命令执行之前判定，默认拒绝。规则见 guard.py。"""
+    role = os.environ.get("AIPM_ROLE")
+    command = args.command
+    try:
+        payload = {} if command is not None else _hook_payload()
+        if command is None:
+            command = (payload.get("tool_input") or {}).get("command")
+        if not role:
+            return 0
+        reason = guard.decide_bash(_guard_who(role, payload), command) if isinstance(command, str) \
+            else "认不出要运行的命令，按拒绝处理。"
+    except Exception as e:
+        if not role:
+            return 0
+        reason = f"aipm guard 无法判定这条命令，已拒绝：{e}"
+    return _verdict(role, "bash", command, reason)
+
+
+def cmd_guard_read(args) -> int:
+    """PreToolUse hook 的入口（Read、Glob、Grep）：只能读自己的工作区和系统临时目录。"""
+    role = os.environ.get("AIPM_ROLE")
+    tool_input: dict = {"file_path": args.path} if args.path else {}
+    try:
+        payload = {} if args.path else _hook_payload()
+        tool_input = tool_input or payload.get("tool_input") or {}
+        if not role:
+            return 0
+        reason = guard.decide_read(_guard_who(role, payload), str(payload.get("tool_name") or "Read"), tool_input)
+    except Exception as e:
+        if not role:
+            return 0
+        reason = f"aipm guard 无法判定这次读取，已拒绝：{e}"
+    return _verdict(role, "read", tool_input, reason)
+
+
+def review_lines(change: Change, status: dict) -> str:
+    return "".join(f"\n          {line}" for line in review.lines(change)) if status["stage"] == "architect" else ""
+
+
+def cmd_review(args) -> int:
+    """技术方案的审查。意见、回应和结论都由引擎记录，谁能做什么由命令执行者的角色决定。"""
+    change = Project(find_project_root()).resolve_change(args.change)
+    op = args.review_command
+    if op == "show":
+        data = review.load(change)
+        emit(args, {"change_id": change.id, **data, "stale": review.stale(change, data)},
+             "\n".join(review.lines(change)) or f"{change.id} 的技术方案还没有提交审查。")
+        return 0
+    role = os.environ.get("AIPM_ROLE")
+    fields = {k: getattr(args, k, None) for k in ("id", "level", "text", "reason")}
+    by = role or signing.human(change.project, args, "review", {"change": change.id, "op": op, **fields})[0]
+    if op == "request":
+        notes = review.request(change, role, by)
+    elif op == "comment":
+        notes = [f"已登记 {review.comment(change, role, by, args.level, args.text)['id']}"]
+    elif op == "respond":
+        notes = [f"已回应 {review.respond(change, role, by, args.id, args.text)['id']}"]
+    elif op in ("resolve", "reopen"):
+        item = review.resolve(change, role, by, args.id, args.reason, reopen=op == "reopen")
+        notes = [f"{item['id']} → {item['status']}"]
+    else:
+        notes = review.done(change, role, by)
+    emit(args, {"change_id": change.id, "notes": notes, "review": review.load(change)}, f"{change.id}：" + "；".join(notes))
+    return 0
+
+
+def cmd_verify(args) -> int:
+    """重新核对全部审批记录和人的动作日志的签名。供人和 CI 定期运行，发现被改动过的状态。"""
+    project = Project(find_project_root())
+    problems = [f"{cid}：{p}" for cid in project.change_ids() for p in gates.approval_problems(project.change(cid))[0]]
+    problems += [f"人的动作日志 {p}" for p in signing.audit(project)]
+    mode = "已启用签名" if signing.enabled(project) else "未启用签名（approvals.signing: off），只核对了审批是否齐全"
+    emit(args, {"signing": signing.enabled(project), "problems": problems},
+         "\n".join([f"审批核对：{mode}", *problems] if problems else [f"审批核对：{mode}，没有发现问题"]))
+    return 1 if problems else 0
 
 
 def cmd_develop_start(args) -> int:
@@ -470,6 +591,8 @@ def _set_task(args, new: str) -> int:
     role = os.environ.get("AIPM_ROLE")
     if role and role != task["role"]:
         raise AipmError(f"{args.task} 是 {task['role']} 的任务，当前会话的角色是 {role}。")
+    if not role:  # 人可以改任何角色的任务：要签名
+        signing.human(change.project, args, "task", {"change": change.id, "task": args.task, "status": new})
     with change.locked_status() as status:
         entry = status["tasks"].setdefault(args.task, {"status": "pending", "blocked_by": None})
         if entry["status"] == "blocked":
@@ -498,7 +621,7 @@ def cmd_develop_sync(args) -> int:
 
 
 def _who(args) -> str:
-    """操作者：agent 会话用角色名，人用 --by 或 git 用户名。"""
+    """操作者：agent 会话用角色名，人用 --by 或 git 用户名。只用于不需要人的权威的命令。"""
     return os.environ.get("AIPM_ROLE") or _actor(args)
 
 
@@ -563,15 +686,19 @@ def cmd_cr_brief(args) -> int:
 
 def cmd_cr_arbitrate(args) -> int:
     change = Project(find_project_root()).resolve_change(args.change)
+    by, _ = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "arbitrate",
+                                                        "verdict": args.verdict, "reasoning": args.reasoning})
     c, notes = crs.arbitrate(change, args.cr, verdict=args.verdict, cited=args.cite or [],
-                             reasoning=args.reasoning, retarget=args.retarget, by=_who(args))
+                             reasoning=args.reasoning, retarget=args.retarget, by=by)
     _emit_cr(args, change, c, notes)
     return 0
 
 
 def cmd_cr_resolve(args) -> int:
     change = Project(find_project_root()).resolve_change(args.change)
-    c, notes = crs.resolve(change, args.cr, accept=args.accept, reason=args.reason, by=_who(args),
+    by, signed = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "resolve",
+                                                             "accept": args.accept, "reason": args.reason})
+    c, notes = crs.resolve(change, args.cr, accept=args.accept, reason=args.reason, by=by, signed=signed,
                            redo_tasks=args.redo_task or [], redo_tests=args.redo_test or [])
     _emit_cr(args, change, c, notes)
     return 0
@@ -579,7 +706,8 @@ def cmd_cr_resolve(args) -> int:
 
 def cmd_cr_apply(args) -> int:
     change = Project(find_project_root()).resolve_change(args.change)
-    c, notes = crs.apply(change, args.cr, by=_who(args))
+    by, signed = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "apply"})
+    c, notes = crs.apply(change, args.cr, by=by, signed=signed)
     _emit_cr(args, change, c, notes)
     return 0
 
@@ -597,8 +725,10 @@ def cmd_test_result(args) -> int:
         if entry["status"] == "disputed":
             raise AipmError(f"{args.test} 正在争议中，等仲裁结论。")
         if args.result == "pass":
-            entry["status"] = "passing"
-            note = "通过"
+            # “测试已核对通过”（passing）只由引擎在 V7 通过时写，V8 和报告都把它当真。这里只结束连续失败的计数
+            if entry["status"] == "failing":
+                entry["status"] = "pending"
+            note = "记为一次通过，连续失败的计数中断。“已核对通过”只由引擎在出 develop 阶段、V7 逐个核对通过时记录"
         else:
             if entry["status"] == "failing":
                 entry["fix_attempts"] += 1  # 第一次失败不算修复尝试
@@ -616,9 +746,10 @@ def cmd_test_result(args) -> int:
     return 0
 
 
-def _human_change(args) -> tuple[Change, str]:
+def _human_change(args, action: str, **payload) -> tuple[Change, str]:
     _refuse_agents()
-    return Project(find_project_root()).resolve_change(args.change), _actor(args)
+    change = Project(find_project_root()).resolve_change(args.change)
+    return change, signing.human(change.project, args, action, {"change": change.id, **payload})[0]
 
 
 def _reset_and_regress(change: Change, status: dict, to_stage: str, by: str, reason: str) -> list[str]:
@@ -680,9 +811,12 @@ def _escalate(project: Project, change: Change, reason: str, detail: str) -> dic
     hook_ok = None
     if hook:
         import subprocess
-        r = subprocess.run(hook, shell=True, cwd=project.root, timeout=600,
-                           env=command_env(project, AIPM_URGENT_CHANGE=created["change_id"], AIPM_URGENT_SIGNAL=sig["id"]))
-        hook_ok = r.returncode == 0
+        try:  # 它可能有意在后台接着处理（例如启动调度器），正常结束时不清理，只在超时时结束整个进程组
+            r = proc.run(hook, cwd=project.root, timeout=600, reap=False,
+                         env=command_env(project, AIPM_URGENT_CHANGE=created["change_id"], AIPM_URGENT_SIGNAL=sig["id"]))
+            hook_ok = r.returncode == 0
+        except subprocess.TimeoutExpired:
+            hook_ok = False
     return {"signal": sig["id"], "hotfix": created["change_id"], "hook_ok": hook_ok}
 
 
@@ -710,7 +844,7 @@ def cmd_deploy_run(args) -> int:
     ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里，或找不到要发布的提交", None)
     if not ok:
         raise AipmError(f"{change.id} 不能发布：{why}")
-    by = _actor(args)
+    by = signing.human(project, args, "deploy", {"change": change.id, "commit": target})[0]
     ok, notes = release.deploy(change, by)
     urgent = None
     if not ok:
@@ -726,7 +860,8 @@ def cmd_rollback_run(args) -> int:
     _refuse_agents()
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
-    ok, notes, urgent = _rollback(project, change, _actor(args), args.reason)
+    by = signing.human(project, args, "rollback", {"change": change.id, "reason": args.reason})[0]
+    ok, notes, urgent = _rollback(project, change, by, args.reason)
     emit(args, {"change_id": change.id, "rolled_back": ok, "notes": notes, "urgent": urgent}, "\n".join(notes))
     return 0 if ok else 1
 
@@ -737,6 +872,8 @@ def cmd_hotfix_scope(args) -> int:
     if role and role != "architect":
         raise AipmError(f"范围由 architect 或人划定，当前会话的角色是 {role}。")
     change = Project(find_project_root()).resolve_change(args.change)
+    if not role:
+        signing.human(change.project, args, "hotfix", {"change": change.id, "scope": args.scope, "test_path": args.test_path})
     with change.locked_status() as status:
         trace = change.trace or {}
         if change.lane["stages"][0] != "develop" or status["stage"] != "develop":
@@ -759,7 +896,8 @@ def cmd_outcome_set(args) -> int:
     _refuse_agents()
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
-    status, signal_id = maintain.set_outcome(project, change, args.criterion, args.verdict, args.note, _actor(args))
+    by = signing.human(project, args, "outcome", {"change": change.id, "criterion": args.criterion, "verdict": args.verdict, "note": args.note})[0]
+    status, signal_id = maintain.set_outcome(project, change, args.criterion, args.verdict, args.note, by)
     left = [w["id"] for w in maintain.pending_evaluations(change)]
     text = f"{change.id}：{args.criterion} 记为 {args.verdict}。"
     if signal_id:
@@ -874,15 +1012,30 @@ def cmd_signal_list(args) -> int:
     return 0
 
 
+def cmd_signal_report(args) -> int:
+    """一个变更最近一次的监控报告（planner 起草需求时要看，它读不到状态目录）。"""
+    project = Project(find_project_root())
+    path = project.state_root / "signals" / "reports" / f"{args.change_id}.yaml"
+    if not path.is_file():
+        raise AipmError(f"{args.change_id} 没有监控报告。")
+    text = path.read_text(encoding="utf-8")
+    emit(args, {"change_id": args.change_id, "report": load_yaml(path)}, text.rstrip())
+    return 0
+
+
 def cmd_signal_dismiss(args) -> int:
     project = Project(find_project_root())
-    by = _who(args)
+    found = maintain.signal(project, args.signal)
+    if found["type"] in ("incident", "postmortem"):
+        if os.environ.get("AIPM_ROLE"):
+            raise AipmError("事故和复盘信号只能由人忽略。")
+        by = signing.human(project, args, "signal", {"signal": args.signal, "reason": args.reason})[0]
+    else:
+        by = _who(args)
     with maintain.project_lock(project):
         s = maintain.signal(project, args.signal)
         if s["status"] != "new":
             raise AipmError(f"{args.signal} 的状态是 {s['status']}，不能忽略。")
-        if s["type"] in ("incident", "postmortem") and os.environ.get("AIPM_ROLE"):
-            raise AipmError("事故和复盘信号只能由人忽略。")
         s.update(status="dismissed", dismissed={"by": by, "at": now(), "reason": args.reason})
         maintain._save(project, "signal", s)
     emit(args, s, f"已忽略 {args.signal}。理由：{args.reason}")
@@ -962,7 +1115,7 @@ def cmd_candidate_approve(args) -> int:
     c = maintain.candidate(project, args.candidate)
     if c["status"] != "pending":
         raise AipmError(f"{args.candidate} 的状态是 {c['status']}，不能再处理。")
-    by = _actor(args)
+    by = signing.human(project, args, "candidate", {"candidate": c["id"], "decision": "approve", "lane": args.lane, "reason": args.reason})[0]
     types = [s["type"] for s in c["sources"]]
     origin = next(t for t in ("postmortem", "incident", "metrics", "ticket", "feedback") if t in types)
     created = _create_change(argparse.Namespace(
@@ -981,7 +1134,9 @@ def cmd_candidate_approve(args) -> int:
 
 def cmd_candidate_reject(args) -> int:
     _refuse_agents()
-    c = maintain.decide(Project(find_project_root()), args.candidate, approved=False, by=_actor(args), reason=args.reason)
+    project = Project(find_project_root())
+    by = signing.human(project, args, "candidate", {"candidate": args.candidate, "decision": "reject", "reason": args.reason})[0]
+    c = maintain.decide(project, args.candidate, approved=False, by=by, reason=args.reason)
     emit(args, c, f"已否决 {c['id']}。理由：{args.reason}")
     return 0
 
@@ -1448,6 +1603,9 @@ def _dispatch(args, project: Project) -> int:
         sessions = [j for j in jobs if j.kind == "agent"]
         if sessions and not conf.get("command"):
             raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
+        if sessions and "AIPM_CLAUDE_SETTINGS" not in conf["command"]:
+            lines.append("  注意：agents.command 没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"，会话不受引擎的 Bash、读写守卫约束"
+                         "（见 docs/design/02-engine.md 第 14 节）")
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
             results = list(pool.map(lambda j: agents.launch(project, j), sessions))
         for job, result in zip(sessions, results):
@@ -1504,7 +1662,7 @@ def cmd_lane_verify(args) -> int:
 
 def cmd_lane_set(args) -> int:
     """人工指定通道。这是降级的唯一途径。"""
-    change, by = _human_change(args)
+    change, by = _human_change(args, "lane", lane=args.lane, reason=args.reason)
     if args.lane not in change.project.lanes:
         raise AipmError(f"lanes.yaml 里没有通道 {args.lane}。")
     with change.locked_status() as status:
@@ -1519,7 +1677,7 @@ def cmd_lane_set(args) -> int:
 
 def cmd_regress(args) -> int:
     """人工把变更退回到更早的阶段。熔断后用它退回 architect。"""
-    change, by = _human_change(args)
+    change, by = _human_change(args, "regress", to=args.to, reason=args.reason)
     with change.locked_status() as status:
         if status["state"] in ("done", "cancelled"):
             raise AipmError(f"{change.id} 已经是 {status['state']}。")
@@ -1535,7 +1693,7 @@ def cmd_regress(args) -> int:
 
 def cmd_resume(args) -> int:
     """人工解除暂停，让变更在当前阶段继续。"""
-    change, by = _human_change(args)
+    change, by = _human_change(args, "resume", reason=args.reason)
     with change.locked_status() as status:
         if status["state"] != "blocked":
             raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有被暂停。")
@@ -1551,13 +1709,14 @@ def cmd_resume(args) -> int:
             entry.update(attempts=0, reset_used=False)  # 原因留着：任务可能还开着，角色仍然需要它
         status["state"], status["blocked_reason"] = "in_progress", None
     agents.forget(change.project, change.id)  # agent 无进展的计数清零，调度器会重新尝试
+    review.reset_rounds(change)  # 审查谈不拢交给人之后，轮数从头计
     emit(args, {"change_id": change.id, "state": "in_progress"},
          f"{change.id}：{by} 解除了暂停（原因：{reason}）。理由：{args.reason}")
     return 0
 
 
 def cmd_cancel(args) -> int:
-    change, by = _human_change(args)
+    change, by = _human_change(args, "cancel", reason=args.reason)
     with change.locked_status() as status:
         if status["state"] in ("done", "cancelled"):
             raise AipmError(f"{change.id} 已经是 {status['state']}。")
@@ -1570,13 +1729,23 @@ def cmd_cancel(args) -> int:
 
 # ---------- 参数 ----------
 
-def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="以 JSON 输出")
-    target = argparse.ArgumentParser(add_help=False)
-    target.add_argument("--change", metavar="CHG", help="变更 ID；默认从环境变量、分支或唯一进行中的变更推断")
+class _Parser(argparse.ArgumentParser):
+    """不接受参数缩写：argparse 默认把 --chang 当成 --change，守卫按写全的名字核对的规则就被绕过了。子命令的解析器沿用这个类。"""
 
-    p = argparse.ArgumentParser(prog="aipm", description="AI 场景下自主迭代的项目开发管理引擎")
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _Parser(add_help=False)
+    common.add_argument("--json", action="store_true", help="以 JSON 输出")
+    target = _Parser(add_help=False)
+    target.add_argument("--change", metavar="CHG", help="变更 ID；默认从环境变量、分支或唯一进行中的变更推断")
+    signer = _Parser(add_help=False)
+    signer.add_argument("--key", metavar="密钥文件", help="人的操作用来签名的 SSH 密钥（私钥，或 ssh-agent 里的密钥对应的公钥）；默认取环境变量 AIPM_SIGNING_KEY")
+
+    p = _Parser(prog="aipm", description="AI 场景下自主迭代的项目开发管理引擎")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", parents=[common], help="在当前目录初始化项目").set_defaults(func=cmd_init)
@@ -1603,12 +1772,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("submit", parents=[common, target], help="闸门通过后请求出阶段").set_defaults(func=cmd_submit)
 
-    s = sub.add_parser("approve", parents=[common, target], help="批准当前阶段（仅限人）")
+    s = sub.add_parser("approve", parents=[common, target, signer], help="批准当前阶段（仅限人）")
     s.add_argument("--by", help="审批人；默认取 git 用户名")
     s.add_argument("--comment")
     s.set_defaults(func=cmd_approve)
 
-    s = sub.add_parser("reject", parents=[common, target], help="驳回当前阶段（仅限人）")
+    s = sub.add_parser("reject", parents=[common, target, signer], help="驳回当前阶段（仅限人）")
     s.add_argument("--reason", required=True)
     s.add_argument("--by", help="审批人；默认取 git 用户名")
     s.set_defaults(func=cmd_reject)
@@ -1617,6 +1786,37 @@ def build_parser() -> argparse.ArgumentParser:
     s = g.add_parser("write", help="判断当前角色能否写某个文件；从标准输入读 hook 的 JSON")
     s.add_argument("--path", help="直接指定路径，用于手动排查")
     s.set_defaults(func=cmd_guard_write)
+    s = g.add_parser("bash", help="判断当前角色能否运行一条 Bash 命令；从标准输入读 hook 的 JSON")
+    s.add_argument("--command", help="直接指定命令，用于手动排查")
+    s.set_defaults(func=cmd_guard_bash)
+    s = g.add_parser("read", help="判断当前角色能否读某个路径（Read、Glob、Grep）；从标准输入读 hook 的 JSON")
+    s.add_argument("--path", help="直接指定路径，用于手动排查")
+    s.set_defaults(func=cmd_guard_read)
+
+    rv = sub.add_parser("review", help="技术方案的审查：意见和结论由引擎记录").add_subparsers(dest="review_command", required=True)
+    rv.add_parser("show", parents=[common, target], help="查看审查状态、意见和回应").set_defaults(func=cmd_review)
+    for name, text in (("request", "提交审查（architect）"), ("done", "结束这一轮审查（reviewer）")):
+        s = rv.add_parser(name, parents=[common, target, signer], help=text)
+        s.add_argument("--by", help="人操作时：审批人的名字")
+        s.set_defaults(func=cmd_review)
+    s = rv.add_parser("comment", parents=[common, target, signer], help="提一条审查意见（reviewer，或 architect 登记自己解决不了的问题）")
+    s.add_argument("--level", required=True, choices=list(review.LEVELS))
+    s.add_argument("text")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_review)
+    s = rv.add_parser("respond", parents=[common, target, signer], help="回应一条意见：怎么改的，或为什么不改（architect）")
+    s.add_argument("id", metavar="R-N")
+    s.add_argument("text")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_review)
+    for name, text in (("resolve", "确认一条意见已解决（reviewer 或人）"), ("reopen", "确认一条意见没有解决（reviewer 或人）")):
+        s = rv.add_parser(name, parents=[common, target, signer], help=text)
+        s.add_argument("id", metavar="R-N")
+        s.add_argument("--reason", required=True)
+        s.add_argument("--by")
+        s.set_defaults(func=cmd_review)
+
+    sub.add_parser("verify", parents=[common], help="重新核对全部审批和人的动作的签名").set_defaults(func=cmd_verify)
 
     d = sub.add_parser("develop", help="develop 阶段的编排").add_subparsers(dest="develop_command", required=True)
     d.add_parser("start", parents=[common, target], help="为各角色创建互相隔离的工作区").set_defaults(func=cmd_develop_start)
@@ -1639,12 +1839,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_cr_list)
     for name, fn, text in (("show", cmd_cr_show, "查看一个变更请求"), ("brief", cmd_cr_brief, "准备仲裁材料"),
                            ("apply", cmd_cr_apply, "确认上游修改已完成，解除阻塞")):
-        s = c.add_parser(name, parents=[common, target], help=text)
+        s = c.add_parser(name, parents=[common, target] + ([signer] if name == "apply" else []), help=text)
         s.add_argument("cr", metavar="CR-NNN")
         if name == "apply":
             s.add_argument("--by", help="操作人；默认取 git 用户名")
         s.set_defaults(func=fn)
-    s = c.add_parser("arbitrate", parents=[common, target], help="对测试争议给出结论（arbiter 或人）")
+    s = c.add_parser("arbitrate", parents=[common, target, signer], help="对测试争议给出结论（arbiter 或人）")
     s.add_argument("cr", metavar="CR-NNN")
     s.add_argument("--verdict", required=True, choices=list(crs.VERDICTS))
     s.add_argument("--cite", action="append", help="引用的条款，可重复")
@@ -1652,7 +1852,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--retarget", choices=["tech-plan", "contract", "spec"], help="结论为 spec_ambiguous 时：要改哪一层")
     s.add_argument("--by", help="操作人；默认取 git 用户名")
     s.set_defaults(func=cmd_cr_arbitrate)
-    s = c.add_parser("resolve", parents=[common, target], help="裁决 L1–L4 的变更请求（reviewer 或人）")
+    s = c.add_parser("resolve", parents=[common, target, signer], help="裁决 L1–L4 的变更请求（reviewer 或人）")
     s.add_argument("cr", metavar="CR-NNN")
     g2 = s.add_mutually_exclusive_group(required=True)
     g2.add_argument("--accept", dest="accept", action="store_true")
@@ -1673,25 +1873,25 @@ def build_parser() -> argparse.ArgumentParser:
     s = dp.add_parser("ready", parents=[common, target], help="这个提交是否已被人确认发布（供 CI 的发布作业调用）")
     s.add_argument("--commit", help="默认为 HEAD")
     s.set_defaults(func=cmd_deploy_ready)
-    s = dp.add_parser("run", parents=[common, target], help="执行被确认的发布方案；失败时自动回滚（人或 CI）")
+    s = dp.add_parser("run", parents=[common, target, signer], help="执行被确认的发布方案；失败时自动回滚（人或 CI）")
     s.add_argument("--by")
     s.set_defaults(func=cmd_deploy_run)
 
     s = sub.add_parser("rollback", help="回滚").add_subparsers(dest="rollback_command", required=True).add_parser(
-        "run", parents=[common, target], help="执行被确认的发布方案里的回滚命令（人或监控）")
+        "run", parents=[common, target, signer], help="执行被确认的发布方案里的回滚命令（人或监控）")
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
     s.set_defaults(func=cmd_rollback_run)
 
     s = sub.add_parser("hotfix", help="紧急修复").add_subparsers(dest="hotfix_command", required=True).add_parser(
-        "scope", parents=[common, target], help="给引擎自动发起的紧急 hotfix 划定范围（architect 或人）")
+        "scope", parents=[common, target, signer], help="给引擎自动发起的紧急 hotfix 划定范围（architect 或人）")
     s.add_argument("--scope", action="append", required=True, metavar="GLOB", help="允许修改的实现文件，可重复")
     s.add_argument("--test-path", required=True, metavar="PATH", help="回归测试文件的路径")
     s.set_defaults(func=cmd_hotfix_scope)
 
     oc = sub.add_parser("outcome", help="成功标准的结论").add_subparsers(dest="outcome_command", required=True)
     oc.add_parser("show", parents=[common, target], help="查看结论和等待人工评估的标准").set_defaults(func=cmd_outcome_show)
-    s = oc.add_parser("set", parents=[common, target], help="记录一条不可度量的成功标准是否达成（仅限人）")
+    s = oc.add_parser("set", parents=[common, target, signer], help="记录一条不可度量的成功标准是否达成（仅限人）")
     s.add_argument("criterion", metavar="SC-N")
     s.add_argument("verdict", choices=["met", "not_met"])
     s.add_argument("--note", required=True, help="依据，例如访谈了谁、结论是什么")
@@ -1726,7 +1926,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sg.add_parser("list", parents=[common], help="列出未处理的信号")
     s.add_argument("--all", action="store_true")
     s.set_defaults(func=cmd_signal_list)
-    s = sg.add_parser("dismiss", parents=[common], help="忽略一条信号")
+    s = sg.add_parser("report", parents=[common], help="查看一个变更的监控报告")
+    s.add_argument("change_id", metavar="CHG")
+    s.set_defaults(func=cmd_signal_report)
+    s = sg.add_parser("dismiss", parents=[common, signer], help="忽略一条信号")
     s.add_argument("signal", metavar="SIG-NNNN")
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
@@ -1758,13 +1961,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("absorb", metavar="CAND-并入")
     s.add_argument("--by")
     s.set_defaults(func=cmd_candidate_merge)
-    s = cd.add_parser("approve", parents=[common], help="批准候选并创建变更（仅限人）")
+    s = cd.add_parser("approve", parents=[common, signer], help="批准候选并创建变更（仅限人）")
     s.add_argument("candidate", metavar="CAND-NNNN")
     s.add_argument("--lane", choices=["minor", "feature", "critical"], help="默认用候选建议的通道")
     s.add_argument("--reason")
     s.add_argument("--by")
     s.set_defaults(func=cmd_candidate_approve)
-    s = cd.add_parser("reject", parents=[common], help="否决候选（仅限人）")
+    s = cd.add_parser("reject", parents=[common, signer], help="否决候选（仅限人）")
     s.add_argument("candidate", metavar="CAND-NNNN")
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
@@ -1800,38 +2003,51 @@ def build_parser() -> argparse.ArgumentParser:
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")
     s.add_argument("--apply", action="store_true", help="命中升级规则时直接升级")
     s.set_defaults(func=cmd_lane_verify)
-    s = ln.add_parser("set", parents=[common, target], help="人工指定通道（降级的唯一途径）")
+    s = ln.add_parser("set", parents=[common, target, signer], help="人工指定通道（降级的唯一途径）")
     s.add_argument("lane", choices=["hotfix", "minor", "feature", "critical"])
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
     s.set_defaults(func=cmd_lane_set)
 
-    s = sub.add_parser("regress", parents=[common, target], help="把变更退回更早的阶段（仅限人）")
+    s = sub.add_parser("regress", parents=[common, target, signer], help="把变更退回更早的阶段（仅限人）")
     s.add_argument("--to", required=True, choices=["plan", "design", "architect"])
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
     s.set_defaults(func=cmd_regress)
     for name, fn, text in (("resume", cmd_resume, "解除暂停（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）")):
-        s = sub.add_parser(name, parents=[common, target], help=text)
+        s = sub.add_parser(name, parents=[common, target, signer], help=text)
         s.add_argument("--reason", required=True)
         s.add_argument("--by")
         s.set_defaults(func=fn)
 
     t = sub.add_parser("task", help="更新任务状态").add_subparsers(dest="task_command", required=True)
     for name, fn, text in (("start", cmd_task_start, "标记任务开始"), ("done", cmd_task_done, "标记任务完成")):
-        s = t.add_parser(name, parents=[common, target], help=text)
+        s = t.add_parser(name, parents=[common, target, signer], help=text)
         s.add_argument("task", metavar="T-NN")
+        s.add_argument("--by", help="人代某个角色改任务状态时：审批人的名字（要签名）")
         s.set_defaults(func=fn)
     return p
 
 
+def _own_change_only(args) -> None:
+    """agent 会话（有角色、有变更）只能对自己的变更运行命令。不只靠 hook：待办箱代执行的命令也走这里。"""
+    role, mine = os.environ.get("AIPM_ROLE"), os.environ.get("AIPM_CHANGE")
+    asked = getattr(args, "change", None)
+    if role and mine and asked not in (None, mine):
+        raise AipmError(f"你在处理 {mine}，不能对 {asked} 运行 aipm 命令。")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(argv)
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:  # 参数不对：调度器代执行待办箱里的命令时，不能让它把调度器也退出了
+        return e.code if isinstance(e.code, int) else 2
     session, code = None, 2
     try:
+        _own_change_only(args)
         # guard 是写文件之前的 hook，只读，要快；init 自己建状态目录
-        if args.func not in (cmd_init, cmd_guard_write):
+        if args.func not in (cmd_init, cmd_guard_write, cmd_guard_bash, cmd_guard_read):
             session = store.begin(argv)
         code = args.func(args)
     except AipmError as e:

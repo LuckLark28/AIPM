@@ -37,9 +37,12 @@ CHG = "CHG-0001"
 STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，不在主检出的改动里
 WORK = Path(".aipm") / "worktrees" / CHG / "change"  # 变更的工作区：文档、代码和提交都在这里，主检出一直停在主干上
 DIFF_LINES = 200  # 审批时最多显示多少行未提交的改动
-# 只给 releaser 的命令权限：让它能自己测试写好的脚本。不放开发布和回滚脚本，避免在会话里直接动主干。
-# 这只防误操作，不是安全边界：脚本内容是 releaser 自己写的
-RELEASER_TOOLS = ("Bash(bash -n scripts/release/*)", "Bash(bash scripts/release/rehearse*)", "Bash(bash scripts/release/verify*)")
+# 各角色在 Bash 里还能运行的命令，写进 aipm.yaml 的 agents.bash，和生产项目一样由引擎的守卫判定。
+# releaser 能自己测试写好的脚本；不放开发布和回滚脚本，避免在会话里直接动主干。
+# 这只防误操作，不是安全边界：脚本和测试的内容是角色自己写的，它们运行时做什么守卫管不到
+ROLE_COMMANDS = {"dev": [f"{sys.executable} -m pytest", "python3 -m pytest", "python -m pytest"],
+                 "test": [f"{sys.executable} -m pytest", "python3 -m pytest", "python -m pytest"],
+                 "releaser": ["bash -n scripts/release/*", "bash scripts/release/rehearse*", "bash scripts/release/verify*"]}
 QUOTA = {"five_hour": "5 小时额度", "seven_day": "7 天额度", "seven_day_overage_included": "7 天额度（按模型）"}
 
 INTENT = """
@@ -93,18 +96,36 @@ def say(text: str = "") -> None:
     print(text, flush=True)
 
 
+TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep")
+
+
 def agent_command(claude: str, budget: str) -> str:
-    """启动一个真实 agent 会话的命令（填进 aipm.yaml 的 agents.command）。run_scenario.py 也用它。"""
-    tools = ["Bash(aipm:*)", "Bash(git:*)", "Bash(python:*)", "Bash(python3:*)", f"Bash({sys.executable}:*)", "Bash(PYTHONPATH=src:*)",
-             "Bash(ls:*)", "Bash(cat:*)", "Read", "Edit", "Write", "Glob", "Grep"]
-    by_role = (f'if [ "$AIPM_ROLE" = releaser ]; then set -- {" ".join(shlex.quote(t) for t in RELEASER_TOOLS)}; '
-               "else set --; fi;")
-    return " ".join([by_role, "CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
-                     "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"', "--permission-mode", "acceptEdits",
-                     "--allowedTools", *[shlex.quote(t) for t in tools], '"$@"',
+    """启动一个真实 agent 会话的命令（填进 aipm.yaml 的 agents.command）。run_scenario.py 也用它。
+
+    和生产项目的模板一样：hook 由引擎用 --settings 指定，Bash 命令不按前缀放行，每一条都由 aipm guard bash 判定。"""
+    return " ".join(["CLAUDE_CODE_PROMPT_CACHE_TTL=5m", shlex.quote(claude), "-p", '"$(cat "$AIPM_PROMPT_FILE")"',
+                     "--model", '"$AIPM_MODEL"', "--effort", '"$AIPM_EFFORT"',
+                     "--settings", '"$AIPM_CLAUDE_SETTINGS"', "--setting-sources", "user", "--tools", ",".join(TOOLS),
+                     "--permission-mode", "acceptEdits", "--allowedTools", *TOOLS,
                      "--output-format", "stream-json", "--verbose", "--exclude-dynamic-system-prompt-sections",
                      "--disable-slash-commands", "--strict-mcp-config",  # 让会话之间能共用缓存，见 02-engine.md 11.5
                      "$AIPM_SESSION_ARGS", "--max-budget-usd", shlex.quote(budget)])
+
+
+def approver_key(where: Path, name: str) -> tuple[Path, str]:
+    """脚本扮演的人用来签名的密钥：临时生成，登记成审批人。agent 会话拿不到它。返回（私钥文件，aipm.yaml 里的那一段）。"""
+    key = where / "approver-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "aipm-script-approver", "-f", str(key)], check=True)
+    pub = " ".join(Path(f"{key}.pub").read_text(encoding="utf-8").split()[:2])
+    return key, f'  approvers:\n    - name: {name}\n      key: "{pub}"\n      can: [all]'
+
+
+def role_commands(text: str) -> str:
+    """把 ROLE_COMMANDS 写进 aipm.yaml 的 agents.bash。"""
+    for role, commands in ROLE_COMMANDS.items():
+        line = next(l for l in text.splitlines() if l.startswith(f"    {role}: []"))
+        text = text.replace(line, f"    {role}: {json.dumps(commands)}")
+    return text
 
 
 class Run:
@@ -151,10 +172,9 @@ class Run:
         self.bin.mkdir(parents=True, exist_ok=True)
         wrapper = self.bin / "aipm"
         wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{REPO / "src"}" exec "{sys.executable}" -m aipm "$@"\n', encoding="utf-8")
-        hook = self.bin / "guard-hook"
-        hook.write_text(f'#!/bin/sh\nexec "{wrapper}" guard write\n', encoding="utf-8")
-        for f in (wrapper, hook):
-            f.chmod(0o755)
+        wrapper.chmod(0o755)
+        key, approvers = approver_key(self.bin, self.args.approver)
+        self.env["AIPM_SIGNING_KEY"] = str(key)
 
         # 一个很小的真实项目
         (self.root / "src" / "textkit").mkdir(parents=True)
@@ -166,16 +186,15 @@ class Run:
             "from textkit import word_count\n\n\ndef test_word_count():\n    assert word_count('a b  c') == 3\n", encoding="utf-8")
         (self.root / "CLAUDE.md").write_text(
             "# textkit\n\n- Python 包在 `src/textkit/`，测试在 `tests/unit/`，用 pytest。\n"
-            f"- 运行测试：`PYTHONPATH=src {sys.executable} -m pytest -q tests`\n"
+            f"- 运行测试：`{sys.executable} -m pytest -q tests`（pytest.ini 已经把 `src` 加进导入路径，命令前不要再加环境变量）\n"
             "- 公开函数都要有文档字符串，说明规则和边界情况。\n"
             "- 发布脚本放在 `scripts/release/`：演练脚本的文件名以 `rehearse` 开头，发布后检查脚本以 `verify` 开头。"
             "releaser 会话可以运行 `bash -n scripts/release/…`、`bash scripts/release/rehearse…`、`bash scripts/release/verify…`"
             "（用相对路径，命令前不要加环境变量赋值）。发布和回滚脚本只在演练的临时副本里执行，不要对本仓库直接运行。\n"
             "- 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。\n", encoding="utf-8")
         (self.root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")  # 否则会话跑测试留下的缓存会挡住合并
-        (self.root / ".claude").mkdir()
-        hooks = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": str(hook)}]}]}}
-        (self.root / ".claude" / "settings.json").write_text(json.dumps(hooks, ensure_ascii=False, indent=2), encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\npythonpath = src\n", encoding="utf-8")  # agent 不能在命令前设置环境变量
+        # hook 不放在项目的 .claude/settings.json 里：引擎启动会话时用 --settings 指定
 
         self.sh("git", "init", "-q", "-b", "main")
         self.sh("git", "config", "user.name", "aipm-agent")
@@ -192,11 +211,12 @@ class Run:
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
+            ("  approvers: []", approvers),
         ):
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
-        config.write_text(text, encoding="utf-8")
+        config.write_text(role_commands(text), encoding="utf-8")
         self.sh("git", "add", "-A")
         self.sh("git", "commit", "-q", "-m", "初始项目")
 

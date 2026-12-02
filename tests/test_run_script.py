@@ -101,29 +101,29 @@ def test_scripts_called_through_bash_are_shown_for_review(waiting, monkeypatch):
     assert shown == [f"changes/{CHG}/deploy-plan.yaml", "scripts/release/deploy.sh", DIRTY, "scripts/release/rollback.sh"]
 
 
-def test_only_the_releaser_may_run_its_rehearsal_and_check_scripts(tmp_path):
+def test_sessions_get_production_permissions_and_only_the_releaser_runs_its_scripts(tmp_path):
     claude = tmp_path / "claude"
     claude.write_text('#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done\n', encoding="utf-8")  # 把收到的参数逐行打印出来
     claude.chmod(0o755)
     run = script.Run(argparse.Namespace(dir=str(tmp_path / "textkit"), auto_approve=False, approver="alice",
                                         claude=str(claude), minutes=15, budget="2.00", max_cost="10"))
     run.setup()
-    command = yaml.safe_load((run.root / "aipm.yaml").read_text(encoding="utf-8"))["agents"]["command"]
+    config = yaml.safe_load((run.root / "aipm.yaml").read_text(encoding="utf-8"))
     prompt = tmp_path / "prompt.md"
     prompt.write_text("提示词", encoding="utf-8")
-
-    def allowed(role: str) -> list[str]:
-        env = dict(run.env, AIPM_ROLE=role, AIPM_PROMPT_FILE=str(prompt), AIPM_MODEL="m", AIPM_EFFORT="low",
-                   AIPM_SESSION_ARGS="--no-session-persistence")
-        r = subprocess.run(command, shell=True, cwd=run.root, env=env, capture_output=True, text=True, check=True)
-        args = r.stdout.splitlines()
-        assert args[:2] == ["-p", "提示词"] and args[-2:] == ["--max-budget-usd", "2.00"]
-        return args[args.index("--allowedTools") + 1:args.index("--output-format")]
-
-    shell_tools = lambda tools: [t for t in tools if t.startswith("Bash(bash")]
-    releaser, dev_tools = allowed("releaser"), allowed("dev")
-    assert shell_tools(releaser) == ["Bash(bash -n scripts/release/*)", "Bash(bash scripts/release/rehearse*)",
-                                     "Bash(bash scripts/release/verify*)"]
-    assert shell_tools(dev_tools) == [] and [t for t in releaser if t not in shell_tools(releaser)] == dev_tools
+    env = dict(run.env, AIPM_ROLE="dev", AIPM_PROMPT_FILE=str(prompt), AIPM_MODEL="m", AIPM_EFFORT="low",
+               AIPM_SESSION_ARGS="--no-session-persistence", AIPM_CLAUDE_SETTINGS="/x/settings.json")
+    args = subprocess.run(config["agents"]["command"], shell=True, cwd=run.root, env=env, capture_output=True, text=True,
+                          check=True).stdout.splitlines()
+    assert args[:2] == ["-p", "提示词"] and args[-2:] == ["--max-budget-usd", "2.00"]
+    # hook 由引擎指定，Bash 不按前缀放行，没有额外放开 python、cat、ls
+    assert args[args.index("--settings") + 1] == "/x/settings.json" and args[args.index("--setting-sources") + 1] == "user"
+    assert args[args.index("--allowedTools") + 1:args.index("--output-format")] == ["Bash", "Read", "Edit", "Write", "Glob", "Grep"]
+    assert not any("Bash(" in a for a in args)
+    assert not (run.root / ".claude").exists()
+    bash = config["agents"]["bash"]
+    assert bash["releaser"] == ["bash -n scripts/release/*", "bash scripts/release/rehearse*", "bash scripts/release/verify*"]
+    assert all("bash" not in " ".join(bash[r]) for r in ("dev", "test", "e2e"))
+    assert config["approvals"]["approvers"][0]["name"] == "alice" and run.env["AIPM_SIGNING_KEY"]
     notes = (run.root / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "`rehearse` 开头" in notes and "`verify` 开头" in notes
+    assert "`rehearse` 开头" in notes and "`verify` 开头" in notes and "PYTHONPATH" not in notes

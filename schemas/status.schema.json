@@ -163,6 +163,30 @@
           "commit": {
             "type": "string",
             "description": "发布确认时被批准的提交。有这个字段的记录针对的是提交，不是文档"
+          },
+          "signed": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "payload",
+              "signature"
+            ],
+            "description": "审批人的签名（ssh-keygen -Y sign，命名空间 aipm）和被签的内容。闸门 G3 和发布前都重新核对",
+            "properties": {
+              "payload": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              }
+            }
+          },
+          "via": {
+            "enum": [
+              "cr",
+              "engine"
+            ],
+            "description": "引擎写的记录：cr 是变更请求落实时记的批准（comment 是变更请求编号），engine 是退回或升级通道时作废之前的批准。没有这个字段的是人的审批，要有签名"
           }
         }
       }

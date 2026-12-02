@@ -2,11 +2,24 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "aipm guard write" }
+          { "type": "command", "command": "aipm guard bash || exit 2" }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "aipm guard write || exit 2" }
+        ]
+      },
+      {
+        "matcher": "Read|Glob|Grep|LS|NotebookRead",
+        "hooks": [
+          { "type": "command", "command": "aipm guard read || exit 2" }
         ]
       }
     ]
-  }
+  },
+  "disableAllHooks": false
 }

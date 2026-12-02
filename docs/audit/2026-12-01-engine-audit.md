@@ -33,14 +33,14 @@
 
 | 编号 | 级别 | 问题 | 依据 | 建议 |
 |---|---|---|---|---|
-| B1 | 阻断 | 写入守卫只管 Edit、Write、NotebookEdit。agent 用 Bash 做的事不受任何限制。模板建议放开 `Bash(git:*)`，而 git 可以通过别名执行任意命令，也能把别的分支的文件检出到工作区 | `templates/config/claude-settings.json`，`templates/config/aipm.yaml` 的示例命令 | Bash 也要过守卫：只放行引擎提供的命令和一份有限的 git 子命令清单；或者把会话放进只能写自己工作区的沙箱 |
-| B2 | 阻断 | 人工闸门认的是环境变量：`AIPM_ROLE` 没有设置就算人。审批人的名字是 `--by` 自己填的字符串，没有任何核实 | `cli.py:128`（`_refuse_agents`）、`cli.py:121`（`_actor`） | 审批必须来自 agent 够不到的地方（代码托管平台的审批、CI 的身份），引擎只接受带凭据的审批 |
-| B3 | 阻断 | plan、design、architect、deploy 阶段的角色直接在主检出里工作，`status.yaml`、`aipm.yaml`、`lanes.yaml` 就在手边。结合 B1，它们能改引擎状态和闸门配置 | `agents.py` 的 `plan_change`（这些阶段的 `cwd` 是项目根） | 所有角色都在自己的工作区里工作，引擎状态放在它们写不到的地方（与 A1 一起解决）。**部分解决**：plan、design、architect、reviewer、releaser 现在在变更的工作区里工作，守卫拒绝它们写主检出里的任何文件；配置只从主检出读，它们在自己工作区里改 `aipm.yaml`、`lanes.yaml` 不影响引擎（有测试）。留下的：守卫只拦文件编辑工具，工作区在主检出的 `.aipm/worktrees/` 下面，用 Bash 仍然能 `cd` 到主检出和 `.aipm/state/`、写、提交（等 B1）；triager 仍在主检出里运行（它不写文件） |
-| B4 | 重要 | 技术方案的审查可以自己批。“审查结论”和方案在同一个文件里，architect 对整个文件有写权限，把状态写成“已完成”、不留阻断项，闸门 A4 就通过。feature 通道的 architect 出口没有人工闸门 | `gates.py:388`，`aipm.yaml` 里 reviewer 的注释“仅审查结论一节，由 CI 校验”没有对应实现 | 审查结论由引擎根据 reviewer 会话的命令写入（像变更请求那样），不由任何角色直接编辑 |
-| B5 | 重要 | test 和 e2e “看不到实现”只是约定：工作区里没有实现文件，但它们可以用 git 读任何分支 | `develop.py` 的 `sync` 注释；真实运行里 test 和 reviewer 都跨分支读过文件 | 随 B1 解决 |
-| B6 | 重要 | 启动会话时把调度器的整个环境变量传给 agent。调度器所在的环境里有任何密钥，agent 都拿得到 | `agents.py:362` | 只传一份白名单 |
-| B7 | 一般 | 任何角色都能用 `aipm test result TS-01 pass` 把测试记成“通过”。出阶段时 V7 会重新核对，但新加的 V8 和报告都把这个字段当作“已核对通过” | `cli.py:584` | 这个字段只由引擎在 V7 通过时写；命令改成只记录失败次数 |
-| B8 | 一般 | 场景脚本给真实 agent 放开了 `python`、`cat`、`ls`。在这些运行里得出的“agent 守规矩”的结论，是在它们随时可以绕过的条件下得出的 | `scripts/run_real_change.py:96` | B1 做完后，场景用和生产一样的权限 |
+| B1 | 阻断 | 写入守卫只管 Edit、Write、NotebookEdit。agent 用 Bash 做的事不受任何限制。模板建议放开 `Bash(git:*)`，而 git 可以通过别名执行任意命令，也能把别的分支的文件检出到工作区 | `templates/config/claude-settings.json`，`templates/config/aipm.yaml` 的示例命令 | Bash 也要过守卫：只放行引擎提供的命令和一份有限的 git 子命令清单；或者把会话放进只能写自己工作区的沙箱。**已解决（执行前的判定，不是沙箱）**：每条 Bash 命令执行前经过 `aipm guard bash`，默认拒绝：只放行 agent 该用的 `aipm` 子命令、一份有限的 git 子命令和参数、项目在 `agents.bash` 里按角色列出的命令；命令替换、管道到未放行的程序、写文件的重定向、`env`、`sh -c`、`xargs`、`find -exec`、git 的全局参数、配置、别名、钩子、`--exec` 都拦住；路径必须在自己的工作区里；Read、Glob、Grep 同样（`aipm guard read`）。hook 由引擎用 `--settings` 从主检出指定。放行的程序（例如测试命令）执行 agent 写的代码，那些代码做什么管不到，见 `02-engine.md` 第 14 节 |
+| B2 | 阻断 | 人工闸门认的是环境变量：`AIPM_ROLE` 没有设置就算人。审批人的名字是 `--by` 自己填的字符串，没有任何核实 | `cli.py:128`（`_refuse_agents`）、`cli.py:121`（`_actor`） | 审批必须来自 agent 够不到的地方（代码托管平台的审批、CI 的身份），引擎只接受带凭据的审批。**已解决（用审批人的 SSH 密钥签名）**：只能由人做的事要有 `aipm.yaml` 里登记的审批人签名（`ssh-keygen -Y sign`），签的是这次决定的内容；审批记录带签名，每次过闸门（`G3`）和发布之前重新核对，直接写进状态文件的审批不算数；`AIPM_ROLE` 不再是判断“是不是人”的依据。没有登记审批人时人的操作一律做不了，`approvals.signing: off` 是明确的未启用模式。代码托管平台和 CI 身份作为凭据没有做，见 `02-engine.md` 第 15 节 |
+| B3 | 阻断 | plan、design、architect、deploy 阶段的角色直接在主检出里工作，`status.yaml`、`aipm.yaml`、`lanes.yaml` 就在手边。结合 B1，它们能改引擎状态和闸门配置 | `agents.py` 的 `plan_change`（这些阶段的 `cwd` 是项目根） | 所有角色都在自己的工作区里工作，引擎状态放在它们写不到的地方（与 A1 一起解决）。**部分解决**：plan、design、architect、reviewer、releaser 现在在变更的工作区里工作，守卫拒绝它们写主检出里的任何文件；配置只从主检出读，它们在自己工作区里改 `aipm.yaml`、`lanes.yaml` 不影响引擎（有测试）。留下的：守卫只拦文件编辑工具，工作区在主检出的 `.aipm/worktrees/` 下面，用 Bash 仍然能 `cd` 到主检出和 `.aipm/state/`、写、提交（等 B1）；triager 仍在主检出里运行（它不写文件）。**收尾**：Bash 和读文件也过守卫（B1），角色碰不到主检出、`.aipm/state/` 和别的工作区；triager 仍在主检出里运行，守卫把它限制在 `.aipm/` 以外、不能用 git；会话的 hook 设置文件在主检出里，工作区里的 `.claude/settings*.json`、`.mcp.json` 不看配置一律不能写 |
+| B4 | 重要 | 技术方案的审查可以自己批。“审查结论”和方案在同一个文件里，architect 对整个文件有写权限，把状态写成“已完成”、不留阻断项，闸门 A4 就通过。feature 通道的 architect 出口没有人工闸门 | `gates.py:388`，`aipm.yaml` 里 reviewer 的注释“仅审查结论一节，由 CI 校验”没有对应实现 | 审查结论由引擎根据 reviewer 会话的命令写入（像变更请求那样），不由任何角色直接编辑。**已解决**：审查结论和每条意见是引擎状态（状态分支的 `review.yaml`），reviewer 用 `aipm review comment/resolve/reopen/done`、architect 用 `aipm review request/respond`，引擎按角色决定谁能做什么，是否解决只有 reviewer 或人（签名）能定；`A4`、调度器、“审查谈不拢”的轮数都读它；方案、契约、追溯链或上游文档在审查之后改过就要重审。见 `02-engine.md` 第 16 节 |
+| B5 | 重要 | test 和 e2e “看不到实现”只是约定：工作区里没有实现文件，但它们可以用 git 读任何分支 | `develop.py` 的 `sync` 注释；真实运行里 test 和 reviewer 都跨分支读过文件 | 随 B1 解决。**已解决**：git 只能读自己分支的历史（HEAD 和它已合并的提交的祖先），读不到 dev 的分支和合并了实现的变更分支；唯一的例外是 `git diff/show` 变更分支上自己任务范围内的文件。路径和读文件工具也限制在自己的工作区。`develop.sync` 原来在落实变更请求后会把变更分支（可能已含实现）合进 test、e2e 的工作区，第二轮改成 test、e2e 只拿上游文档和契约 |
+| B6 | 重要 | 启动会话时把调度器的整个环境变量传给 agent。调度器所在的环境里有任何密钥，agent 都拿得到 | `agents.py:362` | 只传一份白名单。**已解决**：会话只拿到白名单里的环境变量（运行必需的几个、引擎的 `AIPM_*`，签名密钥除外，加上 `agents.env` 列出的）。`SSH_AUTH_SOCK`、云和 CI 凭据默认不传 |
+| B7 | 一般 | 任何角色都能用 `aipm test result TS-01 pass` 把测试记成“通过”。出阶段时 V7 会重新核对，但新加的 V8 和报告都把这个字段当作“已核对通过” | `cli.py:584` | 这个字段只由引擎在 V7 通过时写；命令改成只记录失败次数。**已解决**：`passing` 只由引擎在 V7 通过时写；`aipm test result pass` 只结束连续失败的计数 |
+| B8 | 一般 | 场景脚本给真实 agent 放开了 `python`、`cat`、`ls`。在这些运行里得出的“agent 守规矩”的结论，是在它们随时可以绕过的条件下得出的 | `scripts/run_real_change.py:96` | B1 做完后，场景用和生产一样的权限。**已解决**：场景脚本和生产用同一个启动命令（`--settings`、`--setting-sources user`、`--tools`、`--allowedTools Bash` 由 hook 判定），不再额外放开 python、cat、ls；测试命令写在示例项目的 `agents.bash` 里。真实 agent 下还没有重跑 |
 
 ## C. 自循环与交付符合 spec
 
@@ -99,7 +99,7 @@
 
 | 编号 | 级别 | 问题 | 依据 | 建议 |
 |---|---|---|---|---|
-| H1 | 重要 | 会话超时后只杀掉了外层的 shell，agent 进程可能还活着，继续改工作区，而引擎已经往下走。测试命令超时同理 | `agents.py:374`、`develop.py:279`（没有进程组） | 每个命令放进自己的进程组，超时杀整个组 |
+| H1 | 重要 | 会话超时后只杀掉了外层的 shell，agent 进程可能还活着，继续改工作区，而引擎已经往下走。测试命令超时同理 | `agents.py:374`、`develop.py:279`（没有进程组） | 每个命令放进自己的进程组，超时杀整个组。**已解决**：引擎启动的每个外部命令都在自己的进程组里（`proc.py`），超时时取下全部后代、先 SIGTERM 后 SIGKILL 并确认结束；正常结束后留下的后台进程也结束（发布、回滚、告警命令除外）。离开进程组和会话的进程追不到 |
 | H2 | 一般 | `status.yaml` 不是原子写入；读取不加锁。并行会话读到写了一半的文件会出错 | `repo.py:87`、`repo.py:183` | 先写临时文件再改名。**已解决**：所有 YAML、JSON 状态文件都先写临时文件再改名（`repo.write_text`，没有 fsync：崩溃之后靠状态分支上的提交恢复）；只追加的 jsonl 一行一次写入，读的一方跳过末尾没写完的一行。读-改-写仍由每个变更的锁保护 |
 | H3 | 一般 | 部分 git 调用超时会直接抛异常，没有处理 | `develop.py:31` | 统一处理 |
 
@@ -166,3 +166,38 @@
   - 取消时不会停下正在这个变更的工作区里运行的会话。
   - 已经在用的项目升级后：已有的进行中的变更没有工作区，第一条带着它运行的命令会从 `chg/<id>` 建出来；但 `chg/<id>` 如果正检出在主检出里，`git worktree add` 会失败，要人先把主检出切回主干。没有自动迁移。
 
+### 2026-12-01：强制的限制（B1、B2、B4、B5、B6、B7、B8、H1；B3 收尾）
+
+- **Bash 守卫**（`src/aipm/guard.py`，`aipm guard bash`）：会话里每一条 Bash 命令执行前判定，默认拒绝。语法只认简单命令和 `&&`、`||`、`;`、`|`、换行；命令替换、变量展开、子 shell、花括号、后台、输入重定向、写文件的重定向、环境变量赋值、未加引号的 `~` 和 zsh 的 `=命令` 都拒绝。程序只有 `aipm`（给 agent 用的子命令，人的命令在这里就拦掉，`--change` 只能是自己的）、`git`（有限的子命令和参数；版本只读自己分支的历史；写工作区的每个文件过写入守卫；不写文件的角色只能读）、`cd`/`pwd`/`echo`/`true`/`false`，以及 `aipm.yaml` 的 `agents.bash.<角色>`。路径符号链接解开之后必须在自己的工作区或系统临时目录里。拒绝信息都写明能用什么。
+- **读文件守卫**（`aipm guard read`）：Read、Glob、Grep 用同样的路径规则。
+- **hook 的下发**：引擎每次启动会话生成 `.aipm/agents/claude-settings.json`（三个 hook，加 `agents.claude_settings`），经 `AIPM_CLAUDE_SETTINGS` 交给启动命令，命令用 `--settings` 传入、`--setting-sources user` 不加载工作区里的项目设置；工作区里的 `.claude/settings*.json`、`.mcp.json` 写入守卫不看配置一律拒绝。命令里没用它时调度器提示。模板和 `scripts/run_real_change.py` 的启动命令改成 `--settings "$AIPM_CLAUDE_SETTINGS" --setting-sources user --tools Bash,Read,Edit,Write,Glob,Grep --allowedTools Bash Read Edit Write Glob Grep`，不再用 `Bash(git:*)` 前缀放行（参数对照 2.1.330 的 `claude --help`）。
+- **签名**（`src/aipm/signing.py`）：`approvals.approvers` 登记审批人（公钥、能做的事）；人执行只能由人做的事时用 `ssh-keygen -Y sign` 对决定的内容签名（`--key` 或 `AIPM_SIGNING_KEY`），签名人由签名确定；审批记录带签名，所有人的动作记进状态分支的 `audit/human.jsonl`。新闸门 `G3`：审批记录的签名有效、被签的内容和记录一致、通道里固定要人批准的已走过的阶段都有有效的批准；`deploy ready`/`run` 之前同样核对；`aipm verify` 随时核对全部。`_refuse_agents` 只剩提示作用，没有角色的命令要签名。待办箱不代人执行任何命令，也不让会话冒充别的角色或别的变更。
+- **审查记录**（`src/aipm/review.py`，`aipm review ...`）：见 B4。`tech-plan.md` 模板去掉“审查结论”一节，architect、reviewer、planner 的提示词改成用命令；所有提示词加了 Bash 和读文件的规则。
+- **环境变量白名单**、**`passing` 只由引擎写**、**进程组**：见 B6、B7、H1。
+- **测试**：新增 `tests/test_bash_guard.py`（Bash 和读文件守卫，包括各种绕过的尝试和正常工作需要的命令）、`tests/test_signing.py`（没有签名、签名人没登记、无权、改被签的内容、直接往状态文件写审批、跳过人工闸门、伪造的发布确认、agent 会话执行人的命令、未启用模式、待办箱）、`tests/test_review.py`、`tests/test_proc.py`（进程组、环境变量白名单、设置文件）。测试夹具用临时生成的密钥登记 alice 和 bob。原有测试里改方案的地方都要重新审查（`review_clean`），`test result pass` 不再记 `passing`。全部测试 496 个通过。
+- **场景**：示例项目登记一把临时生成的审批人密钥，`agents.bash` 给 dev、test 放开 `python -m pytest`，加了 `pytest.ini`（agent 不能在命令前写 `PYTHONPATH=src`）；假 agent 的 architect、reviewer 改用 `aipm review` 命令。多变更场景的记分和改动之前一致：5 个变更走完 5 个，审批 21 次，介入 4 次，会话 38 个，各故障结论不变；场景结束后 `aipm verify` 没有发现问题。
+- **没有在真实环境验证的**：真实 Claude Code 下的 Bash 和读文件 hook、`--settings`/`--setting-sources`/`--tools`、白名单环境变量下能否启动、超时后进程是否结束。`scripts/verify_real_agent.py` 已改成逐项检查这些（用一个冒充 Claude Code 按设置文件调用 hook 的脚本跑通了 Bash 和读文件那一项的管道），需要人在普通终端里运行。
+- **知道的缺口**：放行的程序执行 agent 写的代码时，hook 管不到（测试命令、releaser 的脚本），这样的代码能带着别的角色名运行引擎命令（例如以 reviewer 的身份 `aipm review done`，`AIPM_ROLE` 仍是环境变量）、在没有操作系统级隔离时直接改状态文件（伪造审查记录），但冒充不了人；变更工作区里的几个角色（planner、designer、architect、reviewer、releaser）共用一个待办箱，待办箱认不出是其中哪一个写的；用户 shell 的别名和函数、用户全局的 git 配置会影响执行；判定和执行之间有时间差；离开进程组和会话的进程追不到；签名只保护审批和人的动作，状态里其余字段仍靠“agent 写不到状态”保护；条件审批被人直接改状态跳过时 `G3` 发现不了。详见 `02-engine.md` 14.5、14.7、15.5。
+- 这次顺带发现、没有处理的：
+  - `develop.sync` 把变更分支合进所有角色的工作区，test、e2e 会拿到实现：第二轮已修（见下一节）。
+  - architect 在 develop 期间（落实变更请求时）在变更的工作区里能用 `git reset --hard`、`rebase` 改写变更分支的历史，包括去掉已经合并进来的角色产出；重新合并能补回来，但没有专门的检查。
+  - 已经 `aipm init` 过的项目的 `aipm.yaml` 没有 `approvals` 一节，升级后按“启用签名、没有审批人”处理：人的操作都做不了，要先登记。`prompts/` 是旧模板的副本，architect、reviewer 还会去改方案里的“审查结论”一节（现在没有作用，A4 会一直不过），要按新模板更新。
+  - CI 模板的发布作业没有密钥（A3 重写时一起做）。
+
+### 2026-12-01：第二轮（检查时实测出的绕过）
+
+检查时在测试夹具上实测出了下面这些绕过（守卫放行，并且真的执行出了效果），逐条修掉，每条都有测试（`tests/test_bash_guard.py` 的 `test_round_two_*`、`test_redirects_*`、`test_abbreviated_*`、`test_engine_executes_queued_*`、`test_syncing_upstream_*`、`test_a_missed_sync_*`，`tests/test_signing.py` 的第二轮部分）。
+
+- **git 的参数改成每个子命令一份白名单**（`guard.py` 的 `GIT`），原来是“拒绝清单 + 全局的带值参数表”，有三类漏洞：git 接受长参数缩写（`--exe=…` 就是 `--exec`，执行了任意程序；`--open-files-in-p`、`--no-verif`、`--chmo` 同理）；被当成“带值”的短参数其实不带值或只能贴着写，后面的提交没被核对（`diff -U chg/…`、`blame -n chg/…`、`shortlog -n --all`）；`grep -ie` 这种合写没被认出已经给了 `-e`。现在只认写全的、清单里的参数，每个参数写明形态（不带值、只能贴着写、必须带值）和值的类型，短参数合写逐个字母核对。去掉了 `rev-list`、`shortlog`、`describe`、`annotate`、`diff-tree` 等不常用的子命令。白名单见 `02-engine.md` 14.2。
+- **位置参数不再“认不出就当路径”**：`X^!`、`X^-`、`X^@` 这些 `rev-parse --verify` 不认、log/show/diff 认的写法原来被当成路径放行，test 读到了实现。现在 `--` 之前的位置参数要么核对为提交（去掉这些后缀按 X 核对），要么是工作区里真实存在的路径，两样都不是就拒绝。
+- **重定向**：`>&1pwned.txt`、`>&-pwned.txt` 在 shell 里是把输出写进文件，原来放行。现在 `>&` 后面的描述符必须紧跟分隔符或结尾。
+- **切分和 shell 不一致的地方**：`\r` 原来被当成空白，现在控制字符一律拒绝；未加引号的 `#` 原来被当成注释丢掉，现在拒绝。`cd` 的目录要存在。
+- **aipm 的参数缩写**：argparse 默认把 `--chang` 当成 `--change`，绕过了守卫的核对，cli 自己也不核对。现在所有解析器不接受缩写；有角色、有 `AIPM_CHANGE` 时 cli 拒绝对别的变更运行命令；参数错误不再让 `main` 抛出 `SystemExit`（调度器代执行待办箱时会被带着退出）。守卫也拒绝 `--change` 的缩写。
+- **`via: engine` 的伪造批准**：`approval_problems` 原来对 `via: engine` 不看决定就跳过，一条不带签名、标成引擎写的批准就能让 `G3` 通过。现在 `via: engine` 只能是“作废”，没有这个标记的“作废”也不算数。`via: cr`：需要人裁决的变更请求，必须能追到人裁决采纳时或人落实时的有效签名（新存进请求的 `resolution.signed`、`applied_signed`）。L1、可兼容的 L2 按协议不需要人，只核对请求以这个版本落实了；这部分状态没有签名，写在 15.6。
+- **审批人名单放在临时目录**：原来写在 `<tmp>/aipm-signers-<uid>/<hash>`，存在就直接用，换成自己的密钥就能让自己签的批准通过。现在每次从主检出的 `aipm.yaml` 现写，经管道（`/dev/fd/N`）交给 `ssh-keygen`，签名也经管道传，不落在任何文件里。
+- **签名成立的前提**写进 `02-engine.md` 15.5：名单在主检出里，能以同一系统用户执行任意代码的进程能改它；没有口令的私钥文件同样拿得到。写了建议的做法，以及没做到时防得住和防不住的。
+- **B5：`develop.sync`**：dev 仍然合并整个变更分支（它要看到测试）；test、e2e 只拿上游文档和契约，做成一个提交，不合并变更分支。合并之前（precheck）引擎再同步一次，补上漏掉的同步，所以之后角色分支合进变更分支时这些文件两边一样，不冲突，`V5` 也对得上。测试：落实变更请求之后 test 的工作区里没有实现文件，实现的提交不在它的历史上，`git show`、`git log -p`、`git diff` 都读不到；之后两个角色接着做，引擎合并不冲突；当时没同步上的，合并前补上。
+- 复查时又补了两处（检查者直接改的，`test_writes_through_git_go_through_the_write_guard`）：`git rm -- --cached <文件>`、`git restore -- --staged <文件>` 里 `--` 之后的 `--cached`、`--staged` 是路径，原来被当成参数，跳过了写入守卫；`git rebase <提交> <分支>` 的第二个位置参数会切换分支，现在最多一个提交（外加 `--onto` 的值）。
+- 全部测试 594 个通过；多变更场景退出码 0，记分和改动之前一致。
+
+还没做、留给后面批次的：已经 `aipm init` 过的项目升级后没有 `approvals` 一节（按启用签名、没有审批人处理，人的操作都做不了，要先登记），`prompts/` 是旧模板的副本（architect、reviewer 还会去改方案里的“审查结论”一节）：要有升级说明或迁移命令。操作系统级的隔离不在这一批，第 14.5 节写明了放行的命令执行 agent 写的代码时哪些限制失效。

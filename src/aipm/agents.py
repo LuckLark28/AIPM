@@ -13,14 +13,17 @@ import fcntl
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, maintain, md, workspace
+from . import develop, gates, guard, maintain, proc, review, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -56,10 +59,8 @@ class Waiting:
 # ---------- 判定：现在该做什么 ----------
 
 def _review_state(change: Change) -> tuple[str, list[str]]:
-    text = change.read("tech-plan.md") or ""
-    section = md.find_section(md.sections(md.split_front_matter(text)[1]), "审查结论") or ""
-    blockers = [r[2] for r in md.table_rows(section) if len(r) >= 4 and r[2] and "阻断" in r[1] and r[3] != "已解决"]
-    return md.fields(section).get("审查状态") or "未开始", blockers
+    """审查状态和未解决的阻断意见，来自引擎记录的审查（aipm review），不读方案里的文字。"""
+    return review.state(change)
 
 
 def _gate_failures(change: Change, stage: str) -> list[str]:
@@ -195,11 +196,13 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if stage == "design":
         return [agent("designer", "根据 intent 编写 spec", "draft", details=todo())], []
     if stage == "architect":
-        review, blockers = _review_state(change)
-        if review == "待审查":
+        state_, blockers = _review_state(change)
+        if state_ == "待审查":
             return [agent("reviewer", "审查技术方案", "review")], []
-        details = [f"未解决的阻断意见：{b}" for b in blockers] + todo()
-        reason = "根据审查意见和闸门结果修改技术方案" if review == "已完成" else "编写技术方案、契约和追溯链"
+        details = [f"未解决的阻断意见：{b}（改完用 aipm review respond 逐条回应）" for b in blockers] + todo()
+        if state_ == "已完成" and not blockers and review.stale(change):
+            details.append("审查之后方案又被修改过：确认改动无误后运行 aipm review request，请 reviewer 复审")
+        reason = "根据审查意见和闸门结果修改技术方案" if state_ == "已完成" else "编写技术方案、契约和追溯链"
         return [agent("architect", reason, "draft", details=details)], []
     if stage == "deploy":
         return [agent("releaser", "编写发布方案和发布、回滚脚本", "plan", details=todo())], []
@@ -338,6 +341,54 @@ def fingerprint(project: Project, job: Job) -> str:
     return digest.hexdigest()
 
 
+# 会话的环境变量只给白名单里的：调度器所在的环境里可能有密钥、云厂商和 CI 的凭据、SSH agent 的套接字
+SESSION_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TERM", "TZ", "__CF_USER_TEXT_ENCODING",
+               "CLAUDE_CONFIG_DIR")
+NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_SIGNING_KEY", "AIPM_WORK_ROOT", "AIPM_CLAUDE_SETTINGS")
+
+
+def session_env(project: Project) -> dict:
+    """引擎自己的 AIPM_*（审批用的密钥除外）、运行所必需的几个，加上项目在 agents.env 里列出的（名字，或以 * 结尾的前缀）。"""
+    listed = [str(x) for x in (settings(project).get("env") or [])]
+
+    def wanted(name: str) -> bool:
+        if name in NOT_FOR_SESSIONS:
+            return False
+        if name in SESSION_ENV or name.startswith(("LC_", "AIPM_")):
+            return True
+        return any(name == x or (x.endswith("*") and name.startswith(x[:-1])) for x in listed)
+
+    return {k: v for k, v in os.environ.items() if wanted(k)}
+
+
+def guard_command(project: Project) -> str:
+    """hook 里运行引擎用的命令。用绝对路径：会话改不了它找到的是哪个 aipm。"""
+    configured = settings(project).get("aipm")
+    if configured:
+        return str(configured)
+    found = shutil.which("aipm")
+    return shlex.quote(found) if found else f"{shlex.quote(sys.executable)} -m aipm"
+
+
+def claude_settings(project: Project) -> Path:
+    """给 Claude Code 会话的设置文件（--settings "$AIPM_CLAUDE_SETTINGS"）：引擎的三个 hook，加上 agents.claude_settings 里项目自己的设置。
+
+    每次启动会话时从主检出的配置重新生成，放在主检出的 .aipm/agents/ 下，会话写不到。工作区里那份 .claude/settings.json
+    会话也写不了（写入守卫），启动命令再用 --setting-sources user 不加载它，hook 就不会被会话自己改掉或绕开。"""
+    aipm = guard_command(project)
+    # Claude Code 只把退出码 2 当作拒绝，别的非零退出码照样放行。守卫自己起不来（找不到 aipm、Python 出错）时也要拒绝
+    hook = lambda kind: [{"type": "command", "command": f"{aipm} guard {kind} || exit 2"}]
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": hook("bash")},
+                            {"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": hook("write")},
+                            {"matcher": "Read|Glob|Grep|LS|NotebookRead", "hooks": hook("read")}]}
+    extra = dict(settings(project).get("claude_settings") or {})
+    for event, entries in (extra.pop("hooks", None) or {}).items():
+        hooks.setdefault(event, []).extend(entries or [])
+    path = project.root / LOCAL_DIR / "claude-settings.json"
+    write_text(path, json.dumps({**extra, "hooks": hooks, "disableAllHooks": False}, ensure_ascii=False, indent=2))
+    return path
+
+
 def launch(project: Project, job: Job) -> dict:
     """启动一个 agent 会话并等它结束。同一件事已经有会话在跑时跳过。"""
     conf = settings(project)
@@ -365,8 +416,9 @@ def launch(project: Project, job: Job) -> dict:
         prompt = prompt_for(project, job, resumed=bool(previous))
         prompt_file = base / "prompts" / f"{slug}.md"
         prompt_file.write_text(prompt, encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k not in ("AIPM_TASK", "AIPM_CHANGE")}
-        env.update(AIPM_ROLE=job.role, AIPM_STATE_ROOT=str(project.root), AIPM_PROMPT_FILE=str(prompt_file), AIPM_PROMPT=prompt)
+        env = session_env(project)
+        env.update(AIPM_ROLE=job.role, AIPM_STATE_ROOT=str(project.root), AIPM_PROMPT_FILE=str(prompt_file), AIPM_PROMPT=prompt,
+                   AIPM_WORK_ROOT=str(job.cwd), AIPM_CLAUDE_SETTINGS=str(claude_settings(project)))
         env["AIPM_SESSION_ARGS"] = session_args
         model, effort = model_for(project, job), str(role_setting(conf, "efforts", job.role, ""))
         env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
@@ -376,11 +428,11 @@ def launch(project: Project, job: Job) -> dict:
         before = fingerprint(project, job)
         started, clock = now(), time.time()
         status = project.change(job.change_id).status if job.change_id else {}
-        try:
-            r = subprocess.run(command, shell=True, cwd=job.cwd, env=env, capture_output=True, text=True, errors="replace", timeout=minutes * 60)
+        try:  # 会话在自己的进程组里：超时时连同它启动的命令一起结束，正常结束后留下的后台进程也结束掉
+            r = proc.run(command, cwd=job.cwd, env=env, timeout=minutes * 60)
             code, output = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
-            code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止。"
+            code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止（连同它启动的进程）。"
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
         output = output if isinstance(output, str) else str(output)
         usage = parse_usage(output)
@@ -543,6 +595,10 @@ def drain(project: Project, run_command) -> list[dict]:
         entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         path.unlink()
         for e in entries:
+            refused = _outbox_refusal(project, path, e)
+            if refused:  # 待办箱在会话自己的目录里：会话写得到它，所以里面写的身份和命令都不能直接当真
+                done.append({"argv": e.get("argv"), "role": e.get("role"), "change": e.get("change"), "ok": False, "output": refused})
+                continue
             saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_STATE_ROOT")}
             try:
                 for key, value in (("AIPM_ROLE", e.get("role")), ("AIPM_CHANGE", e.get("change")), ("AIPM_TASK", e.get("task")),
@@ -554,6 +610,27 @@ def drain(project: Project, run_command) -> list[dict]:
                     os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
             done.append({"argv": e["argv"], "role": e.get("role"), "change": e.get("change"), "ok": code == 0, "output": output.strip()})
     return done
+
+
+def _outbox_refusal(project: Project, path: Path, entry: dict) -> str | None:
+    """待办箱里的一条命令能不能代执行：要有角色（不代人执行任何命令），是 agent 能运行的命令，
+    在角色自己的工作区里的只能是那个角色，--change 只能是这个目录所属的变更。"""
+    role, argv = entry.get("role"), entry.get("argv")
+    if not role or not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+        return "待办箱里的命令没有角色或格式不对，没有执行。人的命令不经过待办箱"
+    positional = [a for a in argv if not a.startswith("-")]
+    if not any(tuple(positional[:len(k)]) == k for k in guard.AGENT_AIPM):
+        return f"aipm {' '.join(positional[:2])} 不是 agent 能运行的命令，没有执行"
+    folder = path.parent.parent  # <工作区>/.aipm/outbox.jsonl
+    owner = folder.name
+    if owner in develop.ROLES and role != owner:
+        return f"{owner} 的工作区里的待办箱不能代 {role} 执行命令"
+    change = folder.parent.name
+    named = [a.split("=", 1)[1] for a in argv if a.startswith("--change=")]
+    named += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--change"]
+    if any(c != change for c in [entry.get("change"), *named] if c):
+        return f"{change} 的工作区里的待办箱只能对 {change} 执行命令"
+    return None
 
 
 def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
@@ -617,8 +694,8 @@ def _session_fields(project: Project, job: Job, result: dict) -> dict:
         change = project.change(job.change_id)
         fields["lane"], fields["stage_after"] = fields["lane"] or change.status["lane"], change.status["stage"]
         if job.role in ("architect", "reviewer"):  # 审查的走向：每次会话之后还剩几条阻断
-            review, blockers = _review_state(change)
-            fields["review"], fields["blockers_open"] = review, len(blockers)
+            fields["review"], blockers = _review_state(change)
+            fields["blockers_open"] = len(blockers)
     return fields
 
 
@@ -689,10 +766,10 @@ def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] |
     change = project.change(change_id)
     if change.status["stage"] != "architect" or change.status["state"] != "in_progress":
         return None
-    review, blockers = _review_state(change)
-    rounds = (load_state(project).get(f"{change_id}:reviewer:review") or {}).get("runs", 0)
+    state_, blockers = _review_state(change)
+    rounds = review.rounds(change)  # 引擎记录的审查轮数（aipm review done 的次数），人解除暂停后从头计
     limit = (project.config.get("thresholds") or {}).get("max_review_rounds", 3)
-    return (rounds, blockers) if review == "已完成" and blockers and limit and rounds >= limit else None
+    return (rounds, blockers) if state_ == "已完成" and blockers and limit and rounds >= limit else None
 
 
 def escalate_review(project: Project, change_id: str, rounds: int, blockers: list[str]) -> str:
@@ -704,7 +781,7 @@ def escalate_review(project: Project, change_id: str, rounds: int, blockers: lis
     log_event(project, "pause", change=change_id, why=why, blockers=blockers)
     listed = "；".join(blockers[:5])
     sig = maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
-                          summary=f"{change_id}：{why}：{listed}。看 tech-plan.md 的“审查结论”，裁决后用 aipm resume 继续（轮数从头计），"
+                          summary=f"{change_id}：{why}：{listed}。用 aipm review show 看意见和回应，裁决用 aipm review resolve（要签名），之后 aipm resume 继续（轮数从头计），"
                                   f"或 aipm regress 退回上游修改 spec")
     return sig["id"]
 

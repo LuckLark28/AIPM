@@ -40,6 +40,7 @@ def test_full_flow_plan_to_develop(ws):
 
     ws.write_body("tech-plan.md", PLAN_BODY)
     ws.write_trace(**TRACE_REST)
+    ws.review_clean()
     code, out = ws.run("submit")
     assert code == 0, out
     s = ws.status()
@@ -236,14 +237,25 @@ def test_parallel_scope_overlap(ws):
     assert ws.check()["A3"]["status"] == "pass"
 
 
-def test_review_must_be_done_and_clean(ws):
-    ws.to_architect_filled()
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：未开始"))
+def test_review_must_be_done_and_clean(ws, monkeypatch):
+    ws.to_architect_filled(reviewed=False)
     assert "审查尚未完成" in failed(ws.check(), "A4")
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
-    assert "未解决的阻断项 #1" in failed(ws.check(), "A4")
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 | 可以补充埋点说明 | 未解决 |",
-                                                    "| 1 | 阻断 | 可以补充埋点说明 | 已解决 |"))
+    # 方案里写一节“审查结论：已完成”没有用：结论是引擎状态
+    ws.write_body("tech-plan.md", PLAN_BODY + "\n## 8. 审查结论\n\n- 审查状态：已完成\n")
+    assert "审查尚未完成" in failed(ws.check(), "A4")
+    monkeypatch.setenv("AIPM_ROLE", "architect")
+    assert ws.run("review", "request")[0] == 0
+    monkeypatch.setenv("AIPM_ROLE", "reviewer")
+    assert ws.run("review", "comment", "--level", "阻断", "缺少埋点说明")[0] == 0
+    assert ws.run("review", "done")[0] == 0
+    assert "未解决的阻断意见 R-1" in failed(ws.check(), "A4")
+    monkeypatch.setenv("AIPM_ROLE", "architect")
+    assert ws.run("review", "respond", "R-1", "补上了")[0] == 0
+    assert "未解决的阻断意见 R-1" in failed(ws.check(), "A4")  # architect 回应了不算解决
+    assert ws.run("review", "request")[0] == 0
+    monkeypatch.setenv("AIPM_ROLE", "reviewer")
+    assert ws.run("review", "resolve", "R-1", "--reason", "已补")[0] == 0
+    assert ws.run("review", "done")[0] == 0
     assert ws.check()["A4"]["status"] == "pass"
 
 
@@ -283,6 +295,7 @@ def test_critical_lane_requires_human_approval_of_tech_plan(tmp_path, monkeypatc
     assert "通道为 critical" in failed(ws.check(), "A5")
     ws.write_body("tech-plan.md", PLAN_BODY.replace("- 迁移步骤：", "- 迁移步骤：无数据变更")
                   .replace("- 回滚步骤：", "- 回滚步骤：回退版本"))
+    ws.review_clean()
     assert ws.run("submit")[0] == 0
     assert (ws.status()["stage"], ws.status()["state"]) == ("architect", "awaiting_approval")
     assert ws.run("approve", "--by", "alice")[0] == 0

@@ -157,8 +157,11 @@ def test_urgent_hotfix_needs_a_scope_before_work_starts(live, monkeypatch):
     assert "要先划定范围" in live.run("develop", "start", *hot)[1]
 
     live.as_role(monkeypatch, "dev")
+    monkeypatch.setenv("AIPM_CHANGE", "CHG-0002")  # 会话只能处理自己的变更：这里是被派来处理紧急 hotfix 的会话
     assert "architect 或人" in live.run("hotfix", "scope", *hot, "--scope", "src/**", "--test-path", "tests/unit/x.test.ts")[1]
     live.as_role(monkeypatch, "architect")
+    assert "不能对 CHG-0002" in live.run("hotfix", "scope", *hot, "--scope", "src/**", "--test-path", "t")[1]
+    monkeypatch.setenv("AIPM_CHANGE", "CHG-0002")
     code, out = live.run("hotfix", "scope", *hot, "--scope", "src/payments/**", "--test-path", "tests/unit/payments/charge.test.ts")
     live.as_role(monkeypatch, None)
     assert code == 0, out

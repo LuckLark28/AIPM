@@ -103,14 +103,5 @@ spec_sha256: ""          # 起草时所依据的 spec.md 的哈希，由引擎�
 |---|---|---|---|
 |  |  |  |  |
 
-## 8. 审查结论
-
-<!-- 由 reviewer agent 填写。审查未完成或存在未解决的阻断项时不能出 architect 阶段。
-     审查状态：未开始 / 待审查 / 已完成。architect 写完后改为“待审查”，reviewer 审完后改为“已完成”。
-     表格的“级别”填 阻断 或 建议，“状态”填 未解决 或 已解决。 -->
-
-- 审查状态：未开始
-
-| # | 级别 | 意见 | 状态 |
-|---|---|---|---|
-| 1 |  |  |  |
+<!-- 审查的意见和结论不写在这里：reviewer 用 aipm review comment / resolve / done 提交，architect 用 aipm review request / respond，
+     由引擎记录（aipm review show 查看）。审查之后方案、契约或追溯链再改，要重新审查才能出 architect 阶段。 -->

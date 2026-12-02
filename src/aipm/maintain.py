@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import proc
 from .repo import AipmError, Change, Project, command_env, dump_yaml, load_yaml, now, schema_errors
 
 SIGNAL_TYPES = ("metrics", "feedback", "ticket", "incident", "postmortem", "reminder")
@@ -223,8 +224,7 @@ def query(project: Project, monitor: dict, change: Change | None = None) -> tupl
         return None, f"aipm.yaml 的 monitoring.sources 里没有配置 {monitor['source']} 的 command"
     command = source["command"].replace("{query}", monitor["query"])
     try:
-        r = subprocess.run(command, shell=True, cwd=project.root, env=command_env(project, change), capture_output=True,
-                           text=True, errors="replace", timeout=source.get("timeout_seconds", 60))
+        r = proc.run(command, cwd=project.root, env=command_env(project, change), timeout=source.get("timeout_seconds", 60))
     except subprocess.TimeoutExpired:
         return None, f"取数超时：{command}"
     if r.returncode != 0:
@@ -382,5 +382,8 @@ def notify_incident(project: Project, signal_ids: list[str]) -> None:
     """出现新的事故信号时运行 monitoring.on_incident（告警等）。确定性脚本，不经过 AI。"""
     command = (project.config.get("monitoring") or {}).get("on_incident")
     if command and signal_ids:
-        subprocess.run(command, shell=True, cwd=project.root, timeout=600,
-                       env=command_env(project, AIPM_INCIDENT_SIGNALS=" ".join(signal_ids)))
+        try:  # 告警命令可能有意留下后台进程（例如通知服务），正常结束时不清理，只在超时时结束
+            proc.run(command, cwd=project.root, timeout=600, reap=False,
+                     env=command_env(project, AIPM_INCIDENT_SIGNALS=" ".join(signal_ids)))
+        except subprocess.TimeoutExpired:
+            pass

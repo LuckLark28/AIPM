@@ -4,6 +4,7 @@ from __future__ import annotations
 import atexit
 import copy
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -127,14 +128,6 @@ PLAN_BODY = """
 | 监控项 | 对应成功标准 | 指标来源 | 目标 | 事故阈值 |
 |---|---|---|---|---|
 | M-1 | SC-1 | analytics | >= 0.35 | < 0.20 |
-
-## 8. 审查结论
-
-- 审查状态：已完成
-
-| # | 级别 | 意见 | 状态 |
-|---|---|---|---|
-| 1 | 建议 | 可以补充埋点说明 | 未解决 |
 """
 
 TRACE_SC = [{"id": "SC-1", "statement": "新用户首周留存提升", "measurable": True,
@@ -150,6 +143,45 @@ TRACE_REST = {
     "monitors": [{"id": "M-1", "measures": "SC-1", "source": "analytics", "query": "d7_retention",
                   "target": ">= 0.35", "slo_breach": "< 0.20"}],
 }
+
+
+# ---------- 审批签名 ----------
+# 人的操作要用登记过的密钥签名。测试用一把临时生成的密钥，登记成 alice 和 bob（同一把密钥，--by 从中选）
+
+_key_dir = Path(tempfile.mkdtemp(prefix="aipm-test-key-"))
+atexit.register(lambda: shutil.rmtree(_key_dir, ignore_errors=True))
+
+
+def signing_key(name: str = "key") -> tuple[Path, str]:
+    """（私钥文件，公钥）。每个测试进程生成一次。"""
+    key = _key_dir / name
+    if not key.is_file():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"aipm-test-{name}", "-f", str(key)], check=True)
+    return key, Path(f"{key}.pub").read_text(encoding="utf-8").strip()
+
+
+def register_approvers(config: Path, names=("alice", "bob"), key_name: str = "key", can=("all",)) -> None:
+    """把测试密钥登记成审批人。aipm.yaml 里还是模板的空列表时才改。"""
+    _, pub = signing_key(key_name)
+    text = config.read_text(encoding="utf-8")
+    entries = "".join(f'\n    - name: {n}\n      key: "{pub}"\n      can: [{", ".join(can)}]' for n in names)
+    if "  approvers: []" in text:
+        config.write_text(text.replace("  approvers: []", "  approvers:" + entries, 1), encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _signing(monkeypatch):
+    key, _ = signing_key()
+    monkeypatch.setenv("AIPM_SIGNING_KEY", str(key))
+    original = cli.cmd_init
+
+    def init(args):
+        code = original(args)
+        if (Path.cwd() / "aipm.yaml").is_file():
+            register_approvers(Path.cwd() / "aipm.yaml")
+        return code
+
+    monkeypatch.setattr(cli, "cmd_init", init)
 
 
 # ---------- 仓库快照 ----------
@@ -254,10 +286,29 @@ class Workspace:
         assert self.run("submit")[0] == 0
         assert self.run("approve", "--by", "alice")[0] == 0
 
-    def to_architect_filled(self):
+    def to_architect_filled(self, reviewed: bool = True):
+        """方案写好了。reviewed：并且 reviewer 审过、没有意见（审查结论是引擎状态，用 aipm review 命令记录）。"""
         self.to_architect()
         self.write_body("tech-plan.md", PLAN_BODY)
         self.write_trace(**TRACE_REST)
+        if reviewed:
+            self.review_clean()
+
+    def as_role_env(self, role: str | None):
+        """临时以某个角色运行命令（不经过 monkeypatch，用在辅助函数里）。返回恢复用的函数。"""
+        before = os.environ.get("AIPM_ROLE")
+        os.environ.pop("AIPM_ROLE", None) if role is None else os.environ.__setitem__("AIPM_ROLE", role)
+        return lambda: os.environ.pop("AIPM_ROLE", None) if before is None else os.environ.__setitem__("AIPM_ROLE", before)
+
+    def review_clean(self):
+        """architect 提交审查，reviewer 审完、没有意见。"""
+        for role, op in (("architect", "request"), ("reviewer", "done")):
+            restore = self.as_role_env(role)
+            try:
+                code, out = self.run("review", op, "--change", self.change)
+            finally:
+                restore()
+            assert code == 0, out
 
     def to_develop(self):
         self.to_architect_filled()

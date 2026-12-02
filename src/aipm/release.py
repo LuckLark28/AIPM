@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from . import develop, permissions, workspace
+from . import develop, permissions, proc, workspace
 from .repo import parse_yaml, AipmError, Change, command_env, git, load_yaml, now, schema_errors
 from .state import LEGACY_GLOBS
 
@@ -114,8 +114,10 @@ def plan_errors(change: Change) -> list[str]:
         errs.append("回滚方案没有写步骤说明")
     rehearsal = (plan["rollback"].get("rehearsal_command") or "").strip()
     if not errs and rehearsal:
-        r = subprocess.run(rehearsal, shell=True, cwd=root, env=command_env(change.project, change),
-                           capture_output=True, text=True, errors="replace", timeout=1800)
+        try:
+            r = proc.run(rehearsal, cwd=root, env=command_env(change.project, change), timeout=1800)
+        except subprocess.TimeoutExpired:
+            return errs + [f"回滚演练超过 1800 秒未结束：{rehearsal}"]
         if r.returncode != 0:
             tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
             errs.append(f"回滚演练失败（退出码 {r.returncode}）：{rehearsal}\n{tail}")
@@ -150,6 +152,12 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
         return False, "还没有发布确认", None
     if release["decision"] != "approved":
         return False, f"最近一次发布确认是 {release['decision']}", None
+    from . import gates  # 避免循环导入
+
+    # 发布之前重新核对全部审批的签名：直接写进状态文件的发布确认或阶段批准不算数
+    problems, _ = gates.approval_problems(change)
+    if problems:
+        return False, "审批记录核对不过（G3），不能发布：" + "；".join(problems[:3]), None
     approved = release["commit"]
     if git(root, "merge-base", "--is-ancestor", approved, target) is None:
         return False, f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里", None
@@ -165,11 +173,13 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     return True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}", release
 
 
-def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = 3600) -> tuple[bool, str]:
-    """在停在被确认的提交上的临时工作区里执行。主检出和变更的工作区的位置在环境变量里。"""
+def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = 3600, reap: bool = False) -> tuple[bool, str]:
+    """在停在被确认的提交上的临时工作区里执行。主检出和变更的工作区的位置在环境变量里。
+
+    发布和回滚命令可能有意启动长期运行的服务，正常结束时不清理它留下的进程（reap=False），只在超时时结束整个进程组。"""
     env = command_env(change.project, change, AIPM_RELEASE_COMMIT=commit)
     try:
-        r = subprocess.run(command, shell=True, cwd=tree, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+        r = proc.run(command, cwd=tree, env=env, timeout=timeout, reap=reap)
     except subprocess.TimeoutExpired:
         return False, f"超过 {timeout} 秒未结束：{command}"
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-10:])
@@ -202,7 +212,7 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
         notes.append(("发布成功：" if ok else "发布失败：") + detail)
         verify = ((plan.get("verify") or {}).get("command") or "").strip()
         if ok and verify:
-            ok, detail = _execute(change, verify, tree, commit)
+            ok, detail = _execute(change, verify, tree, commit, reap=True)
             record(change, "verify", ok, by, detail, commit)
             notes.append(("发布后检查通过：" if ok else "发布后检查失败：") + detail)
     return ok, notes

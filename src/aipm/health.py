@@ -14,6 +14,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
+from . import proc
 from .maintain import parse_time, project_lock
 from .repo import Project, append_line, command_env, now, read_jsonl, remove, write_text
 
@@ -73,8 +74,7 @@ def probe(project: Project, at: str | None = None) -> dict:
         raise ValueError("aipm.yaml 没有配置 monitoring.health.command（在用户入口处检查服务是否可用的命令，退出码 0 表示可用）")
     started = time.monotonic()
     try:
-        r = subprocess.run(command, shell=True, cwd=project.root, env=command_env(project), capture_output=True, text=True,
-                           errors="replace", timeout=conf["timeout_seconds"])
+        r = proc.run(command, cwd=project.root, env=command_env(project), timeout=conf["timeout_seconds"])
         ok, tail = r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-3:]
         detail = "" if ok else f"退出码 {r.returncode}" + (f"：{' | '.join(tail)}" if tail else "")
     except subprocess.TimeoutExpired:

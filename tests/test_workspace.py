@@ -90,9 +90,7 @@ def test_main_checkout_is_untouched_from_creation_to_close(tmp_path, monkeypatch
 
 # ---------- 多个变更并行 ----------
 
-REVIEW = (f'"{sys.executable}" -c "import pathlib; p = pathlib.Path(\'changes/{OTHER}/tech-plan.md\'); '
-          f'p.write_text(p.read_text(encoding=\'utf-8\').replace(\'审查状态：待审查\', \'审查状态：已完成\'), encoding=\'utf-8\')" && '
-          f'git add -A && git -c user.name=agent -c user.email=a@example.com commit -q -m review && {AIPM} submit')
+REVIEW = f"{AIPM} review done && {AIPM} submit"  # reviewer 审完、没有意见，提交出阶段
 
 
 def second_change_in_review(a, monkeypatch) -> DevWorkspace:
@@ -102,8 +100,13 @@ def second_change_in_review(a, monkeypatch) -> DevWorkspace:
     monkeypatch.chdir(b.work)  # 不带 --change：命令按所在的工作区找到变更
     b.to_architect()
     b.write_trace(**TRACE_REST)
-    b.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：待审查"))
+    b.write_body("tech-plan.md", PLAN_BODY)
     b.commit_all("技术方案")
+    restore = b.as_role_env("architect")
+    try:
+        assert b.run("review", "request", "--change", OTHER)[0] == 0
+    finally:
+        restore()
     monkeypatch.chdir(a.root)
     return b
 

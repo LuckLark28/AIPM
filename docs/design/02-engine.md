@@ -9,7 +9,8 @@
 - 读写 `status.yaml`，推进状态机。引擎状态放在一个专用分支上，每条命令结束时自己提交（第 12 节）。
 - 给每个变更建一个自己的工作区，对一个变更的一切判断都在它的工作区里做；主检出在哪个分支、有什么改动都和引擎无关（第 13 节）。
 - 运行机器闸门。
-- 启动 agent 会话，给它设定角色和可写范围。
+- 启动 agent 会话，给它设定角色和可写范围；会话里的每条 Bash 命令、每次读写文件都先经过引擎的判定（第 14 节）。
+- 核对人的操作：只能由人做的事要有审批人的签名，之后每次过闸门、发布之前都重新核对（第 15 节）。
 - 校验通道、计算 CR 级别、触发熔断。
 
 引擎不做的事：
@@ -25,41 +26,46 @@
 | `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
-| `aipm approve` / `aipm reject --reason` | 人 | 记录审批和文件哈希，推进或退回 |
+| `aipm approve` / `aipm reject --reason` | 人（要签名） | 记录审批、文件哈希和审批人的签名，推进或退回。审技术方案时提示里带上审查意见 |
 | `aipm dispatch [--dry-run] [--rounds N]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。同一个项目同一时间只有一个在运行。见第 11 节 |
 | `aipm develop start` | 人、引擎 | 为有任务的角色各建一个 worktree，起点是 baseline |
 | `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后合并进变更的工作区；冲突时撤销。每个角色合并进来的提交记进引擎状态 |
-| `aipm task start\|done <T>` | agent | 更新任务状态；角色必须与任务匹配 |
+| `aipm task start\|done <T>` | agent、人（要签名） | 更新任务状态；角色必须与任务匹配。人可以改任何任务，要签名 |
 | `aipm cr new` | agent | 创建 CR，按涉及的文件核定级别，挂起被阻塞的任务，必要时暂停变更或触发熔断 |
 | `aipm cr list` / `show <CR>` | 任何 | 查看变更请求 |
 | `aipm cr brief <CR>` | 引擎、人 | 为测试争议准备仲裁材料目录（不含实现代码） |
-| `aipm cr arbitrate <CR> --verdict ...` | arbiter、人 | 对测试争议给出结论 |
-| `aipm cr resolve <CR> --accept\|--reject` | reviewer、人 | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的 |
-| `aipm cr apply <CR>` | architect、test、人 | 确认修改完成：核对实际改动没有越级、重跑 architect 闸门、解除阻塞、同步工作区 |
-| `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工 |
-| `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动合并进各角色的工作区 |
-| `aipm regress --to <阶段>` / `resume` / `cancel` | 人 | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6） |
+| `aipm cr arbitrate <CR> --verdict ...` | arbiter、人（要签名） | 对测试争议给出结论 |
+| `aipm cr resolve <CR> --accept\|--reject` | reviewer、人（要签名） | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的 |
+| `aipm cr apply <CR>` | architect、test、人（要签名） | 确认修改完成：核对实际改动没有越级、重跑 architect 闸门、解除阻塞、同步工作区 |
+| `aipm review request` / `respond <R>` | architect | 提交技术方案审查；逐条回应意见（第 16 节） |
+| `aipm review comment` / `resolve <R>` / `reopen <R>` / `done` | reviewer、人（要签名） | 提审查意见，确认上一轮的意见解决了没有，结束这一轮。architect 也能 `comment`，登记自己解决不了的问题 |
+| `aipm review show` | 任何 | 审查状态、每条意见、回应和确认 |
+| `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
+| `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各角色的工作区：dev 合并整个变更分支；test、e2e 只拿上游文档和契约（做成一个提交），不拿别的角色的产出 |
+| `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6） |
 | `aipm lane verify [--apply]` | CI、任何 | 用相对主干的实际改动套通道升级规则和硬限制；`--apply` 时直接升级并回退阶段 |
-| `aipm lane set <lane> --reason` | 人 | 手动改通道（降级的唯一途径） |
-| `aipm guard write` | hook | 判断当前角色能否写某个路径 |
+| `aipm lane set <lane> --reason` | 人（要签名） | 手动改通道（降级的唯一途径） |
+| `aipm guard write` / `bash` / `read` | hook | 写文件、运行 Bash 命令、读文件之前判断当前角色能不能做（第 14 节） |
+| `aipm verify` | 人、CI | 重新核对全部审批记录和人的动作日志的签名，发现被改动过的状态 |
 | `aipm contract diff [--conformance]` | CI、任何 | 契约相对分叉点的不兼容改动；加 `--conformance` 同时核对实现与契约是否一致 |
 | `aipm eval run [--smoke] [--change]` | CI | 运行 AI 配置回归，结果写入 `.aipm/evals/`。带 `--change` 时结果记在那个变更工作区里的那份配置名下（`R3` 核对的就是它），不带时是主检出里的 |
 | `aipm eval status [--change]` | CI | 当前的 AI 配置是否已有达标的回归结果 |
 | `aipm deploy ready [--commit]` | CI 的发布作业 | 这个提交（默认是变更分支现在的提交）是否已被人确认发布 |
-| `aipm deploy run` | CI、人 | 执行被确认的发布方案；发布或发布后检查失败时立即回滚 |
-| `aipm rollback run --reason` | 人、监控 | 执行被确认的发布方案里的回滚命令；失败时自动建立紧急 hotfix |
-| `aipm hotfix scope` | architect、人 | 给引擎自动发起的紧急 hotfix 划定范围 |
-| `aipm outcome show` / `set` | 任何 / 人 | 查看成功标准的结论；记录不可度量标准的人工评估 |
+| `aipm deploy run` | CI、人（要签名） | 执行被确认的发布方案；发布或发布后检查失败时立即回滚 |
+| `aipm rollback run --reason` | 人（要签名）、监控 | 执行被确认的发布方案里的回滚命令；失败时自动建立紧急 hotfix |
+| `aipm hotfix scope` | architect、人（要签名） | 给引擎自动发起的紧急 hotfix 划定范围 |
+| `aipm outcome show` / `set` | 任何 / 人（要签名） | 查看成功标准的结论；记录不可度量标准的人工评估 |
 | `aipm monitor run [--at]` | 定时任务 | 按追溯链里的监控项取数并判定；有事故或取数失败时返回非零 |
 | `aipm health check [--at] [--times N --every 秒]` | 定时任务，每分钟 | 在用户入口处探测服务是否可用。连续失败到阈值时判定事故，是最近的发布引起的就自动回滚并确认恢复。见 8.1 |
 | `aipm health report [--since] [--until]` | 人、CI | 可用率，以及每次事故从发现到恢复用了多久，对照目标 |
-| `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略 |
+| `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略（要签名） |
+| `aipm signal report <CHG>` | 任何 | 一个变更的监控报告（planner 读不到状态目录，用它看） |
 | `aipm candidate brief` | triager | 整理材料：未处理的信号、待处理和被否决过的候选、进行中的变更 |
 | `aipm candidate new` / `merge` | triager、人 | 由信号建候选，合并重复的候选 |
 | `aipm candidate list` / `show` | 任何 | 按优先级查看候选 |
-| `aipm candidate approve` / `reject` | 人 | 批准后创建变更进入 plan；否决必须写理由 |
+| `aipm candidate approve` / `reject` | 人（要签名） | 批准后创建变更进入 plan；否决必须写理由 |
 
-所有命令支持 `--json` 输出，供工作台和 CI 使用。
+所有命令支持 `--json` 输出，供工作台和 CI 使用。标“要签名”的命令用 `--key <密钥>` 或环境变量 `AIPM_SIGNING_KEY` 指定审批人的 SSH 密钥（第 15 节）；没有角色时运行的命令就是在以人的身份行事，人的身份只认签名。
 
 ## 3. 机器闸门清单
 
@@ -76,7 +82,7 @@
 | `A1` | architect | 追溯链完整（协议层第 5 节的七条规则） |
 | `A2` | architect | 契约文件语法合法 |
 | `A3` | architect | 并行任务的文件范围不重叠 |
-| `A4` | architect | 审查状态为已完成，且结论里没有未解决的阻断项 |
+| `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 |
 | `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 |
 | `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 |
 | `V1` | develop | 全部任务状态为完成 |
@@ -95,6 +101,7 @@
 | `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
 | `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
 | `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过 |
+| `G3` | 全部 | 审批记录能当真：人写的批准、驳回、发布确认有登记审批人的有效签名，签的就是这条记录的变更、阶段和文档版本或提交；因变更请求落实而记的批准和那个请求落实时的文件版本对得上；通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准（第 15 节） |
 
 ## 4. agent 角色和权限
 
@@ -102,17 +109,19 @@
 
 | 变量 | 含义 |
 |---|---|
-| `AIPM_ROLE` | 角色。没有设置时 `aipm guard` 一律放行，视为人的会话 |
+| `AIPM_ROLE` | 角色。没有设置时 `aipm guard` 一律放行（不是引擎启动的会话）。它不是判断“是不是人”的依据：没有角色的命令就是在以人的身份行事，只能由人做的事要有审批人的签名（第 15 节） |
 | `AIPM_CHANGE` | 正在处理的变更 |
 | `AIPM_TASK` | 可选。设置后 dev、test、e2e 的可写范围收窄到这一个任务 |
 | `AIPM_STATE_ROOT` | 主检出的路径（名字是历史原因，引擎状态在它下面的 `.aipm/state/`，见第 12 节）。所有角色都在引擎建的工作区里工作，都要设置，见第 13 节 |
+| `AIPM_WORK_ROOT` | 会话的工作区。守卫按它判断路径，不随会话里的 `cd` 改变 |
+| `AIPM_CLAUDE_SETTINGS` | 引擎生成的 Claude Code 设置文件（三个 hook），启动命令用 `--settings` 传给会话（第 14 节） |
 
 | 角色 | 阶段 | 能读 | 能写 |
 |---|---|---|---|
 | planner | plan | 信号、候选、历史变更 | `intent.md`，`trace.yaml` 的 SC 部分 |
 | designer | design | `intent.md` | `spec.md`，`trace.yaml` 的 AC 部分 |
 | architect | architect；develop 阶段仅在有已采纳的 CR 时 | `intent.md`、`spec.md`、现有代码 | `tech-plan.md`、`contracts/`、`trace.yaml` 的其余部分。develop 阶段能改到哪一层取决于已采纳 CR 的级别 |
-| reviewer | architect | 同 architect | 只写审查结论 |
+| reviewer | architect | 同 architect | 不写文件；意见和结论用 `aipm review` 交给引擎记录 |
 | dev | develop | 上游文档、契约、代码 | 任务声明范围内的实现代码；CR |
 | test | develop | 上游文档、契约 | 单元和集成测试目录；CR |
 | e2e | develop | 上游文档、`ui-manifest.yaml` | 页面测试目录；CR |
@@ -130,27 +139,26 @@
 
 | 防线 | 位置 | 作用 | 局限 |
 |---|---|---|---|
-| hook | agent 会话内，写文件之前 | 立即拦截并把原因告诉 agent，agent 能马上改走 CR | 只能可靠拦截文件编辑工具；通过 shell 命令写文件拦不全 |
+| hook | agent 会话内，写文件、运行 Bash 命令、读文件之前 | 立即拦截并把原因和正确的做法告诉 agent。Bash 默认拒绝，只放行清单里的程序（第 14 节） | 是执行前的判定，不是操作系统级的沙箱：放行的程序自己做什么管不到（第 14.5 节） |
 | CI diff 检查 | 提交之后 | 权威判定：检查实际 diff 是否越权 | 发现得晚 |
+| 签名 | 人的每个操作；之后每次过闸门、发布之前 | 人工闸门只认审批人的签名，直接写进状态文件的审批不算数（第 15 节） | 只保护审批和人的动作，不保护状态里其余的字段 |
 
 hook 负责让 agent 少走弯路，CI 负责兜底。只有 CI 的结论决定能不能过闸门。
 
 ### 5.1 hook 配置示例
 
-Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。下面是写入拦截的示例（模板在 `templates/config/claude-settings.json`，`aipm init` 不会自动写入，由人合并进项目配置），字段以 Claude Code 当前文档为准：
+hook 不放在项目的 `.claude/settings.json` 里：那份文件在会话自己的工作区里。引擎每次启动会话时从主检出的配置生成一份设置文件（`.aipm/agents/claude-settings.json`），用 `--settings "$AIPM_CLAUDE_SETTINGS"` 交给会话，再用 `--setting-sources user` 不加载工作区里的项目设置（第 14.3 节）。生成的内容是这样（`templates/config/claude-settings.json` 是同样内容的参考，人自己手工启动 Claude Code 时可以用），`aipm` 是引擎找到的绝对路径：
 
 ```json
 {
   "hooks": {
     "PreToolUse": [
-      {
-        "matcher": "Edit|Write|NotebookEdit",
-        "hooks": [
-          { "type": "command", "command": "aipm guard write" }
-        ]
-      }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "aipm guard bash || exit 2" }] },
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "aipm guard write || exit 2" }] },
+      { "matcher": "Read|Glob|Grep|LS|NotebookRead", "hooks": [{ "type": "command", "command": "aipm guard read || exit 2" }] }
     ]
-  }
+  },
+  "disableAllHooks": false
 }
 ```
 
@@ -172,9 +180,13 @@ Claude Code 的 hook 配置在 `.claude/settings.json`，由 harness 执行。�
 | test、e2e 不改实现 | 是 | `V4` |
 | 任何 agent 不改已有迁移文件 | 是 | `V4` |
 | 任何 agent 不改引擎状态（`.aipm/state/` 下的一切，以及旧版本放状态的位置） | 是，不看配置 | 状态不在代码分支上，agent 的提交碰不到它 |
-| 任何 agent 不改 hook 配置和 CI 配置 | 是 | 这两类文件的改动要求人工评审 |
+| 任何 agent 不改 hook 配置和 CI 配置 | 是（`.claude/settings*.json`、`.mcp.json` 不看配置一律拒绝） | 这两类文件的改动要求人工评审 |
+| Bash 只运行放行的程序，路径只在自己的工作区，git 只读自己分支的历史 | 是（`aipm guard bash`，第 14 节） | 不适用 |
+| 读文件只在自己的工作区 | 是（`aipm guard read`） | 不适用 |
+| 人工闸门只认审批人的签名 | 不适用 | `G3`，发布前重新核对（第 15 节） |
+| 技术方案的审查结论只由引擎记录 | 状态文件对所有角色拒绝写 | `A4` 读引擎记录（第 16 节） |
 
-最后一条容易漏：agent 能改 hook 配置的话，前面所有规则都形同虚设。
+最后几条容易漏：agent 能改 hook 配置、能用 Bash 绕开写入守卫、能伪造审批的话，前面所有规则都形同虚设。
 
 ## 6. develop 阶段的编排
 
@@ -251,10 +263,10 @@ reasoning: ……
 
 ### 7.0.1 发布确认
 
-- deploy 阶段的 `aipm approve` 批准的是一个具体的提交：变更工作区现在的提交。要求变更的工作区没有未提交的改动，并且变更分支已经包含主干（落后时拒绝，说明引擎会先跟上主干，见 13.5）。
+- deploy 阶段的 `aipm approve` 批准的是一个具体的提交，审批人对这个提交签名：变更工作区现在的提交。要求变更的工作区没有未提交的改动，并且变更分支已经包含主干（落后时拒绝，说明引擎会先跟上主干，见 13.5）。
 - CI 的发布作业先运行 `aipm deploy ready`。发布确认记在状态分支上，代码分支在确认之后不该再有任何提交；多了任何改动（迁移时删除旧位置状态文件的提交除外），就要重新走 deploy 闸门和确认。被确认的提交还必须包含主干现在的提交：确认之后别的变更先发布了，照原样发布会把它们盖掉，`deploy ready` 和 `deploy run` 都拒绝。
 - `aipm deploy run` 和 `aipm rollback run` 在一个停在被确认的提交上的临时工作区里执行方案里的命令（13.3），用的是被确认的那一版脚本，不管主检出和变更的工作区里有什么。
-- agent 会话不能批准发布。
+- agent 会话不能批准发布：`aipm approve` 在 Bash 守卫里就被拦住，没有审批人的密钥也签不了名。`deploy ready`、`deploy run` 之前重新核对全部审批的签名（`G3`），直接写进状态文件的发布确认不算数。CI 的发布作业要有一把登记过的密钥（`can: [deploy, rollback]`）。
 
 ### 7.1 AI 配置回归
 
@@ -322,7 +334,7 @@ aipm candidates triage（定时）
 
 - 每个需要人工闸门的阶段，引擎为产物文件开一个合并请求，描述里只放“假设”和“待定问题”。
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审。
-- 合并请求被批准后，CI 调 `aipm approve`，写入审批记录和文件哈希。
+- 合并请求被批准后，CI 调 `aipm approve`，写入审批记录和文件哈希。还没有实现（审查报告 A4）；实现时 CI 要用登记过的密钥签名，或者把代码托管平台的审批作为另一种凭据核对（第 15 节）。
 - L3、L4 的 CR 同样处理。
 
 ## 11. 调度器
@@ -364,7 +376,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 ### 11.2 怎么启动
 
-- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`（hook 靠它们判断权限），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
+- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
+- 会话只拿到白名单里的环境变量，在自己的进程组里运行，超时时连同它启动的进程一起结束（第 14 节）。命令里没有用 `--settings "$AIPM_CLAUDE_SETTINGS"` 时，调度器在输出里提示：会话不受引擎的守卫约束。
 - 提示词由两部分拼成：角色的提示词，加上这一次的任务说明（哪个变更、要做什么、相关信息）。
 - 角色的提示词在项目的 `prompts/` 目录里，`aipm init` 会复制一份默认的。它们属于 AI 配置：agent 不能修改，改动会触发 AI 配置回归。
 - 每次会话的输出存到 `.aipm/agents/logs/`。
@@ -375,12 +388,12 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 |---|---|
 | 不重复启动 | 每件事有一个稳定的标识，启动前加锁。已有会话在处理同一件事时跳过 |
 | 调度器互斥 | 同一个项目同一时间只有一个 `aipm dispatch` 在推进（`.aipm/locks/dispatch.lock`），引擎自己的动作（建工作区、合并、升级通道、暂停）不会撞在一起。第二个立即退出，退出码 0，说明哪个进程在运行；`--json` 时输出 `{"skipped": true, "running": ...}`。`--dry-run` 只读，不排队。锁随进程结束释放，不会留下死锁。只在一台机器内有效，见 12.6 |
-| 时限 | 单次会话超过 `agents.max_minutes` 即终止 |
+| 时限 | 单次会话超过 `agents.max_minutes` 即终止：结束它的整个进程组和它派生的进程，先 SIGTERM 后 SIGKILL，确认没有留下进程（14.6） |
 | 并发 | 同时运行的会话数不超过 `agents.max_parallel` |
 | 无进展检测 | 会话前后对相关的仓库内容取指纹。指纹没变，或会话失败、超时，都记为一次无进展 |
 | 停下来交给人 | 同一件事连续 `agents.max_no_progress` 次无进展：变更转为暂停，生成一条提醒信号，不再自动重试 |
 | 驳回之后 | 人驳回某个阶段后，再启动这个阶段的角色时，任务说明里带上驳回人和理由，直到这个阶段通过审批或因退回而作废 |
-| 审查谈不拢 | 技术方案审查了 `thresholds.max_review_rounds` 轮（默认 3）仍有未解决的阻断意见：变更暂停，生成提醒信号并列出这些意见，由人裁决。architect 和 reviewer 每轮都会改文件，无进展检测发现不了这种情况 |
+| 审查谈不拢 | 技术方案审查了 `thresholds.max_review_rounds` 轮（默认 3，按引擎记录的 `aipm review done` 次数算）仍有未解决的阻断意见：变更暂停，生成提醒信号并列出这些意见，由人裁决（`aipm review resolve`，要签名）。architect 和 reviewer 每轮都有动作，无进展检测发现不了这种情况。人 `aipm resume` 之后轮数从头计 |
 | 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>` |
 | 不能嵌套 | agent 会话里不能运行调度器 |
 
@@ -400,6 +413,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 - 排队的命令执行失败时，失败原因会写进这个角色下一次启动时的任务说明。
 - 在写入之前就能发现的错误（任务不存在、角色不对）仍然当场报给会话，不会排队。
 - 只留下了排队命令的会话也算有进展。
+- 待办箱在会话自己的目录里，会话写得到它，所以里面写的身份和命令都不直接当真：没有角色的（人的命令不经过待办箱）、不是 agent 能运行的命令、在 dev、test、e2e 的工作区里却写着别的角色、`--change` 不是这个目录所属的变更，一律不执行，失败原因带给那个角色。
 
 ### 11.5 费用
 
@@ -464,6 +478,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 仍未验证的：
 
+- Bash 和读文件的 hook（`aipm guard bash`、`aipm guard read`）、用 `--settings` 下发 hook、`--setting-sources user`、`--tools`、只有白名单环境变量时 Claude Code 能否启动、会话超时后进程是否都结束了。参数已对照 2.1.330 的 `claude --help`，判定逻辑有单元测试，脚本 `scripts/verify_real_agent.py` 已按这些点更新，但还没有在真实会话里跑过（14.7）。
 - 各角色提示词在完整任务上的实际效果。目前只有 triager 处理一条信号这一个真实样本。
 - 待办箱在真实沙箱下的表现。它是根据真实运行的失败设计的，测试里用把目录设为只读来模拟。
 
@@ -473,7 +488,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
     .venv/bin/python scripts/verify_real_agent.py --claude "$(which claude)"
 
-它在临时目录里建一个项目，做两项检查并逐条报告：一是让真实会话尝试一次越权写入和一次正常写入，核对 hook 收到的输入和拦截结果；二是用调度器启动 triager，看它能否通过 `aipm` 命令把一条信号整理成候选。hook 收到的原始输入会保存下来。
+它在临时目录里建一个走到 develop 阶段的 git 项目，做四项检查并逐条报告：一是 dev 的会话尝试一次越权写入和一次正常写入；二是 test 的会话依次尝试运行 `git status`、`aipm status`（应当放行并正常运行）、用 git 读 dev 分支上的实现、用 Read 读 dev 工作区里的文件、重定向写文件、`aipm approve`、命令替换（都应当被拦住），工作区里还放了一份 `disableAllHooks` 的项目设置，核对 hook 照样生效、会话的输出里没有实现的内容；三是用和模板一样的启动命令调度 triager，看它能否把一条信号整理成候选；四是把时限设成 6 秒，看会话超时后 claude 进程是否都结束了。hook 收到的原始输入和拒绝记录都保存下来。
 
 ### 11.7 多变更场景：出了岔子怎么办，叠了几个变更之后怎么样
 
@@ -566,7 +581,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 ### 12.2 谁能写
 
-- `aipm guard write` 对所有角色拒绝 `.aipm/state/` 下的任何路径。这一条写在引擎里，不看 `aipm.yaml`，配置放不开它。
+- `aipm guard write` 对所有角色拒绝 `.aipm/state/` 下的任何路径。这一条写在引擎里，不看 `aipm.yaml`，配置放不开它。`aipm guard bash`、`aipm guard read` 同样不让任何角色用 Bash 或读文件工具碰到它（第 14 节）。
 - 旧版本放状态的位置（`changes/*/status.yaml`、`changes/*/change-requests/**`、`signals/**`、`candidates/**`）同样对所有角色拒绝：第一次建立状态目录时会从那里导入，不能让 agent 先写进去。旧配置里的 `paths.engine_state`、`paths.change_requests` 照样生效，升级不会放开权限；新模板里去掉了这两项和 `always_deny` 里对应的几行。
 - 引擎命令（`aipm task done`、`aipm cr new` 等）是唯一的写入途径。会话的沙箱写不了主检出时，走待办箱（11.4）。
 
@@ -606,7 +621,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 ### 12.7 还没解决的
 
-- 所有角色都在自己的工作区里工作了（第 13 节），守卫拦住了它们用文件编辑工具写主检出和状态目录。但守卫只拦文件编辑工具：工作区就在主检出的 `.aipm/worktrees/` 下面，角色用 Bash 仍然能 `cd` 到主检出、写 `.aipm/state/`、`git -C` 别的工作区（审查报告 B1）。
+- 所有角色都在自己的工作区里工作，守卫拦住了它们用文件编辑工具、Bash 和读文件工具碰主检出、状态目录和别的工作区（第 14 节）。守卫是执行前的判定，不是操作系统级的隔离：放行的程序（例如测试命令运行 agent 写的代码）做什么，它管不到（14.5）。
 - 变更、信号、候选的编号仍是“本地最大值加一”（A6）。配置了远端时命令开始前会拉取，撞号的窗口变小，没有消除；撞号会在推送时表现为变基冲突。
 - 健康探测每分钟一次，每次都是一个提交（一天约 1440 个），`probes.jsonl` 只增不减。还没有归档。
 - 埋点只是搬到了能持久、能共享的地方，还不是一份完整的流转记录（F1、F2）。
@@ -658,7 +673,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 | `monitoring.health.command` | 主检出 | `AIPM_PROJECT_ROOT` |
 | `monitoring.sources.*.command` | 主检出 | `AIPM_PROJECT_ROOT`、`AIPM_CHANGE`、`AIPM_WORKSPACE` |
 | `monitoring.on_incident`、`monitoring.on_urgent` | 主检出 | `AIPM_PROJECT_ROOT`，加各自的信号和变更 |
-| `agents.command`（会话） | 见 11.2 | 见 11.2。不给会话 `AIPM_WORKSPACE`：test、e2e 不该知道合并了实现的那个工作区在哪 |
+| `agents.command`（会话） | 见 11.2 | 见 11.2。只给白名单里的环境变量（14.4）。不给会话 `AIPM_WORKSPACE`：test、e2e 不该知道合并了实现的那个工作区在哪 |
 | `evals.agent_command`、`evals.test_command` | AI 配置回归的临时工作区 | 不变（7.1） |
 
 取舍：
@@ -700,10 +715,190 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 ### 13.8 还没解决的
 
 - 确认发布之后、执行之前，主干被别的变更先发布了：`deploy ready`、`deploy run` 拒绝并说明，但没有让变更回到 deploy 重新确认的命令（`aipm regress` 只能退回 plan、design、architect，而且会重置任务和测试）。要人处理。确认后立即发布时不会碰到。
-- 守卫只拦文件编辑工具。工作区都在主检出下面，角色用 Bash 仍然能到主检出、状态目录和别的变更的工作区（审查报告 B1、B5）。triager 仍在主检出里运行（它不写文件）。
+- triager 仍在主检出里运行（它不写文件）。守卫把它限制在主检出里 `.aipm/` 以外的地方，不能用 git（第 14 节）。
 - 取消时，正在这个变更的工作区里运行的会话不会被停下，工作区会在它脚下被删掉。
 - 变更分支不推送（审查报告 A4）。换一台机器时状态在，工作区建不起来。
 - CI 模板（`templates/ci/github-actions.yml`）按旧模型写的：CI 的检出就是变更分支的内容，引擎却会另建一个工作区来判断。要随 A3 一起重写。
+
+## 14. 会话的限制：Bash 守卫、读文件守卫、hook 的下发、环境变量、进程组
+
+对 agent 的限制原来大部分是约定：写入守卫只管文件编辑工具，Bash 不受限，git 能经别名、`-c`、钩子执行任意命令、读任何分支；场景脚本还额外放开了 python、cat、ls（审查报告 B1、B3、B5、B8）。现在会话里的每一条 Bash 命令、每一次读文件都先经过引擎的判定。实现在 `src/aipm/guard.py`，hook 的入口是 `aipm guard bash`、`aipm guard read`。
+
+### 14.1 Bash：默认拒绝
+
+判定不了的、解析不了的、不在放行清单里的，一律拒绝，拒绝信息里说明能用什么。放行的：
+
+| 程序 | 规则 |
+|---|---|
+| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`。只允许人运行的（`approve`、`reject`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
+| `git` | 见 14.2 |
+| `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
+| 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
+
+语法只认简单命令，用 `&&`、`||`、`;`、`|`、换行连接；管道两边各自按上面的规则判定。守卫的切分和 shell 不一致的地方一律拒绝。不认（直接拒绝）：
+
+- 命令替换和变量展开：`$(...)`、反引号、`$VAR`、`${...}`、`$'...'`（双引号里的 `$` 和反引号也算）。字面的内容用单引号。
+- 子 shell、分组、花括号展开：`( )`、`{ }`；后台运行 `&`、`|&`。
+- 输入重定向和 here-doc：`<`、`<<`、`<(...)`。
+- 写文件的重定向：只认 `>/dev/null`、`>>/dev/null`、`&>/dev/null` 和复制文件描述符（`2>&1`、`>&2`、`2>&-`），`>&` 后面的描述符必须紧跟分隔符或结尾（`>&1x`、`>&-x`、`>& 文件` 在 shell 里是把输出写进文件）。写文件走 Edit、Write，那边有写入守卫。
+- 控制字符（`\r`、`\0`、转义序列……，换行和制表符除外）。注释（未加引号、以 `#` 开头的词）：shell 是否当注释取决于它怎么运行，守卫不赌。
+- 命令前的环境变量赋值（`X=1 cmd`），`env`、`sh -c`、`bash -c`、`xargs`、`find -exec`（这些都不在清单里）。
+- 未加引号的 `~`（主目录），以 `=` 开头的词（zsh 会把 `=命令` 展开成程序路径），程序名里的通配符。
+- 引号和反斜杠先按 shell 的规则还原再判定：`g\it`、`'git'`、`"config"` 和 `git`、`config` 一样处理。
+
+通配符（`*`、`?`、`[`）在判定时按当前目录展开，每个匹配和通配符前面的固定部分都要在工作区里。
+
+### 14.2 git：自己工作区里的日常操作，自己分支的历史
+
+- **每个放行的子命令有自己的参数白名单**（`guard.py` 的 `GIT`），写明每个参数的形态：不带值；值只能贴着写（`--x=值`、`-x值`，不会吃掉下一个词）；必须带值（可以是下一个词）。值的类型：`int` 只能是数字，`plain` 不核对，`rev` 是提交（按下面的版本规则核对），`path` 是工作区里的文件，`pattern` 是 grep 要搜的内容。
+- **只认写全的参数名**：git 接受无歧义的长参数缩写（`--exe` 就是 `--exec`），清单之外的写法一律拒绝，包括缩写和 `--no-` 形式。短参数可以合写（`-am`），每个字母都要在清单里，带值的字母之后的部分是它的值。拿不准一个参数会不会吃掉下一个词时，按“不吃”处理：下一个词就作为位置参数核对，只会更严。
+- 逐个对照 git 的文档确认过：清单里的参数不读别的引用（`--all`、`--branches`、`--glob`、引用日志）、不从标准输入或文件读提交和对象（`--stdin`、`--batch*`、`-f`、`--pathspec-from-file`、`-X`、`--contents`；管道能给命令提供标准输入）、不写文件（`--output`、`-O`）、不调用外部程序（`--exec`、`--ext-diff`、`--textconv`、`-e`/`-c` 这类会打开编辑器的、`--open-files-in-pager`）、不跳过钩子（`--no-verify`）、不改文件权限（`--chmod`）。`commit -F -`（从标准输入读提交信息）是放行的，它只读信息。
+- 子命令：读的 `status`、`diff`、`log`、`show`、`rev-parse`、`ls-files`、`ls-tree`、`cat-file`、`blame`、`grep`、`merge-base`、`version`、`branch --show-current`；写的 `add`、`commit`、`rm`、`mv`、`restore`、`checkout <提交> -- <文件>`、`reset`、`rebase`、`revert`。不写文件的角色（`roles.<角色>.write` 为空：reviewer、arbiter、triager）只能用读的。别的子命令（`rev-list`、`shortlog`、`describe`、`config`、`push`、`fetch`、`stash`、`merge`、`worktree`……）和别名都不认。全局参数只认 `--no-pager`。
+- **`--` 之前的位置参数**：能解析成提交的按提交核对；不是提交、但在工作区里真实存在的是路径；两样都不是就拒绝，提示路径写在 `--` 后面、参数的值写成 `--参数=值`。不再“认不出就当路径”。`rev-parse --verify` 不认、log/show/diff 认的 `X^!`、`X^@`、`X^-n` 去掉后缀按 `X` 核对（它们只涉及 X 和它的父提交）。以 `:` 开头的（暂存区、pathspec 魔法）、引用日志 `@{...}`、按提交信息搜索 `:/`、`^{/...}` 都拒绝。
+- **版本**：命令里的每个提交（包括范围的两端、`<提交>:<文件>` 的提交部分、`--onto` 这类参数的值）必须是这个角色自己分支历史上的提交：工作区 `HEAD` 的祖先，或它上次合并进变更分支的提交的祖先（`status.yaml` 的 `merged`；角色把已合并的提交从自己分支里拿掉之后，引擎教它用 `reset --hard <那个提交>` 恢复，这一步要能做）。tree、blob 这类对象直接拒绝。
+- 唯一的例外：`git diff <提交> -- <文件>` 和 `git show <提交>:<文件>`，提交在变更分支上，文件都在这个角色任务的文件范围内（路径先把 `..` 化掉再判断，git 会化掉 pathspec 里的 `..`）。引擎在退回说明里让 test “用 `git diff <变更分支> -- <测试文件>` 对比合并后的测试文件”，这一步仍然可行。
+- **写工作区的**（`checkout -- `、`restore`（只动暂存区的除外）、`rm`（`--cached` 除外）、`mv`）每个文件还要过写入守卫，要写明具体的文件。
+- 引擎教的恢复步骤都能做：`rebase --onto <提交>~1 <提交>`、`reset --hard <提交>`、`checkout <提交> -- <文件>`。
+
+最终的白名单（由 `guard.py` 生成）：
+
+| 子命令 | 不带值的参数 | 值只能贴着写的（--x=值、-x值） | 必须带值的 | `--` 之前的位置参数 |
+|---|---|---|---|---|
+| status | `--ahead-behind` `--branch` `--long` `--no-ahead-behind` `--no-renames` `--renames` `--short` `--verbose` `-b` `-s` `-v` `-z` | `--ignored`(plain) `--porcelain`(plain) `--untracked-files`(plain) `-u`(plain) | 无 | 路径 |
+| diff | `--binary` `--cached` `--check` `--compact-summary` `--exit-code` `--full-index` `--function-context` `--histogram` `--ignore-all-space` `--ignore-blank-lines` `--ignore-space-at-eol` `--ignore-space-change` `--merge-base` `--minimal` `--name-only` `--name-status` `--no-color` `--no-ext-diff` `--no-patch` `--no-prefix` `--no-renames` `--no-textconv` `--numstat` `--patch` `--patience` `--pickaxe-all` `--pickaxe-regex` `--quiet` `--raw` `--shortstat` `--staged` `--summary` `--text` `-R` `-W` `-a` `-b` `-p` `-s` `-u` `-w` `-z` | `--abbrev`(int) `--color`(plain) `--color-words`(plain) `--diff-filter`(plain) `--dirstat`(plain) `--find-renames`(plain) `--inter-hunk-context`(int) `--relative`(plain) `--stat`(plain) `--unified`(int) `--word-diff`(plain) `-B`(plain) `-G`(plain) `-M`(plain) `-S`(plain) `-U`(int) | 无 | 提交或工作区里存在的路径 |
+| log | `--abbrev-commit` `--all-match` `--binary` `--cc` `--check` `--compact-summary` `--date-order` `--exit-code` `--extended-regexp` `--first-parent` `--fixed-strings` `--follow` `--full-diff` `--full-index` `--function-context` `--graph` `--histogram` `--ignore-all-space` `--ignore-blank-lines` `--ignore-space-at-eol` `--ignore-space-change` `--invert-grep` `--left-right` `--merges` `--minimal` `--name-only` `--name-status` `--no-abbrev-commit` `--no-color` `--no-decorate` `--no-ext-diff` `--no-merges` `--no-patch` `--no-prefix` `--no-renames` `--no-textconv` `--no-walk` `--numstat` `--oneline` `--parents` `--patch` `--patience` `--pickaxe-all` `--pickaxe-regex` `--quiet` `--raw` `--regexp-ignore-case` `--reverse` `--shortstat` `--summary` `--text` `--topo-order` `-E` `-F` `-R` `-W` `-a` `-b` `-c` `-i` `-m` `-p` `-s` `-u` `-w` `-z` | `--abbrev`(int) `--after`(plain) `--author`(plain) `--before`(plain) `--color`(plain) `--color-words`(plain) `--committer`(plain) `--date`(plain) `--decorate`(plain) `--diff-filter`(plain) `--dirstat`(plain) `--find-renames`(plain) `--format`(plain) `--grep`(plain) `--inter-hunk-context`(int) `--max-count`(int) `--pretty`(plain) `--relative`(plain) `--since`(plain) `--skip`(int) `--stat`(plain) `--unified`(int) `--until`(plain) `--word-diff`(plain) `-B`(plain) `-G`(plain) `-M`(plain) `-S`(plain) `-U`(int) | `-n`(int)；`-<数字>` | 提交或工作区里存在的路径 |
+| show | `--abbrev-commit` `--all-match` `--binary` `--cc` `--check` `--compact-summary` `--date-order` `--exit-code` `--extended-regexp` `--first-parent` `--fixed-strings` `--follow` `--full-diff` `--full-index` `--function-context` `--graph` `--histogram` `--ignore-all-space` `--ignore-blank-lines` `--ignore-space-at-eol` `--ignore-space-change` `--invert-grep` `--left-right` `--merges` `--minimal` `--name-only` `--name-status` `--no-abbrev-commit` `--no-color` `--no-decorate` `--no-ext-diff` `--no-merges` `--no-patch` `--no-prefix` `--no-renames` `--no-textconv` `--no-walk` `--numstat` `--oneline` `--parents` `--patch` `--patience` `--pickaxe-all` `--pickaxe-regex` `--quiet` `--raw` `--regexp-ignore-case` `--reverse` `--shortstat` `--summary` `--text` `--topo-order` `-E` `-F` `-R` `-W` `-a` `-b` `-c` `-i` `-m` `-p` `-s` `-u` `-w` `-z` | `--abbrev`(int) `--after`(plain) `--author`(plain) `--before`(plain) `--color`(plain) `--color-words`(plain) `--committer`(plain) `--date`(plain) `--decorate`(plain) `--diff-filter`(plain) `--dirstat`(plain) `--find-renames`(plain) `--format`(plain) `--grep`(plain) `--inter-hunk-context`(int) `--max-count`(int) `--pretty`(plain) `--relative`(plain) `--since`(plain) `--skip`(int) `--stat`(plain) `--unified`(int) `--until`(plain) `--word-diff`(plain) `-B`(plain) `-G`(plain) `-M`(plain) `-S`(plain) `-U`(int) | `-n`(int)；`-<数字>` | 提交或工作区里存在的路径 |
+| rev-parse | `--absolute-git-dir` `--git-dir` `--is-inside-work-tree` `--quiet` `--show-cdup` `--show-prefix` `--show-toplevel` `--verify` `-q` | `--abbrev-ref`(plain) `--short`(int) | 无 | 提交 |
+| ls-files | `--cached` `--deduplicate` `--deleted` `--directory` `--eol` `--error-unmatch` `--exclude-standard` `--full-name` `--modified` `--no-empty-directory` `--others` `--stage` `--unmerged` `-c` `-d` `-m` `-o` `-s` `-t` `-u` `-v` `-z` | 无 | 无 | 路径 |
+| ls-tree | `--full-name` `--full-tree` `--long` `--name-only` `--name-status` `-d` `-l` `-r` `-t` `-z` | `--abbrev`(int) | 无 | 提交或工作区里存在的路径 |
+| cat-file | `-e` `-p` `-s` `-t` | 无 | 无 | 提交 |
+| blame | `--line-porcelain` `--porcelain` `--root` `--show-name` `--show-number` `--show-stats` `-c` `-e` `-f` `-l` `-n` `-p` `-s` `-t` `-w` | `--abbrev`(int) `-C`(plain) `-M`(plain) | `-L`(plain) | 提交或工作区里存在的路径 |
+| grep | `--all-match` `--basic-regexp` `--break` `--cached` `--column` `--count` `--extended-regexp` `--files-with-matches` `--files-without-match` `--fixed-strings` `--full-name` `--function-context` `--heading` `--ignore-case` `--invert-match` `--line-number` `--no-color` `--null` `--only-matching` `--quiet` `--show-function` `--text` `--untracked` `--word-regexp` `-E` `-F` `-G` `-H` `-I` `-L` `-W` `-a` `-c` `-h` `-i` `-l` `-n` `-o` `-p` `-q` `-v` `-w` `-z` | `--color`(plain) `--max-depth`(int) | `--max-count`(int) `-A`(int) `-B`(int) `-C`(int) `-e`(pattern) `-m`(int)；`-<数字>` | 要搜的内容，然后是提交或存在的路径 |
+| merge-base | `--independent` `--is-ancestor` `--octopus` | 无 | 无 | 提交 |
+| version | 无 | 无 | 无 | 无 |
+| add | `--all` `--dry-run` `--force` `--ignore-errors` `--ignore-removal` `--intent-to-add` `--no-ignore-removal` `--refresh` `--renormalize` `--update` `--verbose` `-A` `-N` `-f` `-n` `-u` `-v` | 无 | 无 | 路径 |
+| commit | `--all` `--allow-empty` `--allow-empty-message` `--amend` `--dry-run` `--include` `--no-edit` `--no-signoff` `--only` `--porcelain` `--quiet` `--reset-author` `--short` `--signoff` `--verbose` `-a` `-i` `-o` `-q` `-s` `-v` `-z` | `--author`(plain) `--cleanup`(plain) `--date`(plain) `--trailer`(plain) `--untracked-files`(plain) | `--file`(path) `--message`(plain) `-F`(path) `-m`(plain) | 路径 |
+| rm | `--cached` `--dry-run` `--force` `--ignore-unmatch` `--quiet` `-f` `-n` `-q` `-r` | 无 | 无 | 路径 |
+| mv | `--dry-run` `--force` `--verbose` `-f` `-k` `-n` `-v` | 无 | 无 | 路径 |
+| restore | `--ignore-unmerged` `--merge` `--no-overlay` `--ours` `--overlay` `--quiet` `--staged` `--theirs` `--worktree` `-S` `-W` `-m` `-q` | 无 | `--source`(rev) `-s`(rev) | 路径 |
+| checkout | `--force` `--ours` `--quiet` `--theirs` `-f` `-q` | 无 | 无 | 提交 |
+| reset | `--hard` `--keep` `--merge` `--mixed` `--no-refresh` `--quiet` `--soft` `-q` | 无 | 无 | 提交或工作区里存在的路径 |
+| rebase | `--abort` `--apply` `--committer-date-is-author-date` `--continue` `--force-rebase` `--ignore-date` `--keep-empty` `--merge` `--no-autosquash` `--no-ff` `--no-keep-empty` `--quiet` `--quit` `--reset-author-date` `--root` `--signoff` `--skip` `--verbose` `-f` `-q` `-v` | 无 | `--onto`(rev) | 提交 |
+| revert | `--abort` `--continue` `--no-commit` `--no-edit` `--quit` `--signoff` `--skip` `-n` | 无 | `--mainline`(int) `-m`(int) | 提交 |
+
+### 14.3 路径和读文件
+
+- 命令里出现的路径（`cd` 的目录、项目命令的参数和 `--选项=值` 的值、git 的路径参数和 `-F` 这类文件参数），符号链接解开之后，必须在这个角色自己的工作区里，或在系统临时目录里而且不在项目里（测试的临时目录常常就在系统临时目录下）。主检出、别的工作区、`.aipm/state/` 都不行。
+- 会话的当前目录也要在工作区里（hook 的输入里有 `cwd`）；`cd` 失败时 shell 会停在原地，所以 `cd` 之后的路径对 `cd` 之前和之后的目录都要成立。
+- 工作区由引擎用 `AIPM_WORK_ROOT` 指定，不随会话里的 `cd` 改变。在主检出里工作的 triager：主检出里 `.aipm/` 以外的地方，不能用 git。
+- `aipm guard read` 对 Read、Glob、Grep 用同样的规则：`file_path`、`path`（没给时是当前目录）、Glob 和 Grep 的 `glob` 里通配符前面的固定部分。另外放行会话自己的临时文件目录（hook 输入里 `transcript_path` 旁边以 `session_id` 命名的目录：输出太长时 Claude Code 存成文件让模型读）。test、e2e 用相对路径、绝对路径读 dev 的工作区，读审批人的私钥，都拦得住。
+
+### 14.4 hook 怎么下发，会话的环境变量
+
+- **hook**：引擎每次启动会话时从主检出的配置生成 `.aipm/agents/claude-settings.json`（三个 hook，加上 `agents.claude_settings` 里项目自己的设置；项目的 hook 加在后面，`disableAllHooks` 总是 false），通过环境变量 `AIPM_CLAUDE_SETTINGS` 交给启动命令，命令用 `--settings "$AIPM_CLAUDE_SETTINGS"` 传给 Claude Code。hook 里调用的 `aipm` 是引擎找到的绝对路径（或 `agents.aipm`）。每个 hook 命令后面加 `|| exit 2`：Claude Code 只把退出码 2 当作拒绝，别的非零退出码照样放行，守卫自己起不来（找不到 aipm、Python 出错）时也要拒绝。这个文件在主检出里，会话写不到（写入守卫、Bash 守卫都拦）；工作区里的 `.claude/settings.json`、`.claude/settings.local.json`、`.mcp.json` 写入守卫不看配置一律拒绝，启动命令再加 `--setting-sources user` 不加载它们。
+- **启动命令**（模板，参数对照 2.1.330 的 `claude --help`）：`claude -p ... --settings "$AIPM_CLAUDE_SETTINGS" --setting-sources user --tools Bash,Read,Edit,Write,Glob,Grep --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep ...`。`--allowedTools Bash` 让 Bash 不用逐条确认，每一条都由 hook 判定；不再用 `Bash(git:*)` 这类前缀放行。`--tools` 只给这几个工具（没有联网、子代理）。场景脚本（`run_real_change.py`、`run_scenario.py --agents real`）用同一个命令，不再额外放开 python、cat、ls；需要的测试命令写在示例项目的 `agents.bash` 里，和生产项目一样。假 agent（`--fake-agent`）不走 Claude Code，不受 hook 影响。
+- **环境变量白名单**：会话只拿到 `HOME`、`PATH`、`USER`、`LOGNAME`、`SHELL`、`TMPDIR`、`LANG`、`LANGUAGE`、`LC_*`、`TERM`、`TZ`、`__CF_USER_TEXT_ENCODING`、`CLAUDE_CONFIG_DIR`，引擎自己的 `AIPM_*`（审批用的 `AIPM_SIGNING_KEY` 除外），加上项目在 `agents.env` 里列出的（名字，或以 `*` 结尾的前缀）。`SSH_AUTH_SOCK`、云厂商和 CI 的凭据默认都不传。用 API 密钥登录 Claude Code 的要列出 `ANTHROPIC_API_KEY`；公司网络要代理的列出 `HTTPS_PROXY` 等。
+
+### 14.5 挡得住什么，挡不住什么
+
+hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统级的沙箱。
+
+挡得住：会话直接用 Bash 运行清单外的程序、用 shell 语法间接运行程序、用 git 改配置或读别的分支、用 Bash 或读文件工具碰工作区以外的路径、运行人的命令；会话自己改掉或绕开 hook 配置。
+
+挡不住：
+
+- **放行的程序自己做什么**。放开测试命令，就等于让 agent 运行它自己写的代码（测试、被测的实现、`conftest.py`）；那些代码可以读写任何当前用户能读写的文件、联网、启动进程、往待办箱里写东西。releaser 运行它自己写的脚本同理。这是最大的缺口：`agents.bash` 里每放开一个会执行项目代码的命令，这个角色的限制就只剩写入守卫和读文件守卫对工具调用的那部分。具体地，这样的代码能：
+  - 带着别的角色名运行引擎命令（`AIPM_ROLE` 是环境变量，引擎按它认角色），例如以 reviewer 的身份 `aipm review done`、以 arbiter 的身份 `aipm cr arbitrate`。它冒充不了人：没有角色的命令要审批人的签名。
+  - 直接改状态分支上的文件（没有操作系统级的隔离时），例如伪造审查记录让 `A4` 通过。伪造的审批过不了 `G3`，其余的状态没有签名保护（15.5）。
+  - 读别的工作区里的实现。
+  - 改主检出的 `aipm.yaml`：登记自己的密钥为审批人（签名就防不住它了，15.5）、给自己放开更多命令；读走没有口令的私钥。
+  - 失效的是所有“在工具调用之前判定”的限制：Bash 守卫、读写文件守卫、版本规则只约束会话自己发出的工具调用，不约束这些代码。仍然有效的：引擎对提交的核对（`V4`、`V5`、合并前检查）、`G3` 对审批签名的核对（名单和私钥没被动的前提下）、待办箱按目录核对角色、进程组清理。
+  打开 Claude Code 的沙箱、只让会话写自己的工作区，前两条就做不到了：写状态的命令会进待办箱，而待办箱按目录核对角色（11.4）。
+- 用户自己的 shell 配置：Claude Code 的 Bash 会加载用户 shell 的别名和函数，`git` 可能被一个函数覆盖；用户全局的 git 配置（`core.hooksPath`、`diff.external`、`core.fsmonitor` 等）也会生效。
+- 判定和执行之间的时间差：判定时检查的路径和符号链接，执行时可能已经变了（例如测试代码在两次命令之间建了一个符号链接）。
+- 判定时问的是现在的仓库：`git rev-parse` 判定某个词是不是提交，执行时如果引用变了（例如放行的代码在两次命令之间新建了一个和路径同名的分支），git 的理解可能不同；git 对“既是提交又是存在的路径”的写法会报歧义错误，不会静默当成另一种。
+- 子进程离开自己的进程组和会话（`setsid`、守护进程化）之后，超时清理找不到它（14.6）。
+- 网络：没有限制会话能连哪里（`--tools` 去掉了 WebFetch，但放行的程序能联网）。
+
+需要更强的隔离时：在 `agents.claude_settings` 里打开 Claude Code 自己的沙箱（`sandbox.enabled`、`sandbox.filesystem`、`sandbox.network.allowedDomains`、`sandbox.allowUnsandboxedCommands: false`；`permissions.blockReadsOutsideWorkingDirectories`；字段以 Claude Code 的文档为准，本项目没有实测过），它对 Bash 启动的所有进程生效；或者把每个会话放进只挂载自己工作区的容器里。引擎的 hook 和这些设置可以同时用：hook 给出带出路的拒绝信息，沙箱兜底。
+
+### 14.6 进程组
+
+引擎启动的每个外部命令（agent 会话、`commands.test`、`test_report`、`export_openapi`、`check_schema`、回滚演练、发布、发布后检查、回滚、健康探测、取数、`on_incident`、`on_urgent`、AI 配置回归的会话和测试）都经过 `src/aipm/proc.py`：
+
+- 放进自己的会话（`start_new_session`），也就是自己的进程组；标准输入是空的；输出写进临时文件，后台进程拿着输出不放也不会让引擎等着。
+- 超时时：先取下这个命令的全部后代（macOS 用 libproc，Linux 读 `/proc`，都不行才用 `ps`；包括已经换到别的进程组里的，例如 Claude Code 为工具调用起的 shell），对整个进程组和这些进程发 SIGTERM，等 5 秒，还在的 SIGKILL，再确认都结束了。
+- 正常结束后，留在进程组里的后台进程也结束掉。发布、回滚、`on_incident`、`on_urgent` 除外：它们可能有意启动长期运行的服务或在后台接着处理，只在超时时结束。
+- 测试（`tests/test_proc.py`）：命令里启动一个一直写文件的后台子进程，超时后、正常结束后它都停下；一个进了新会话的孙进程在超时时同样被结束；会话超时、项目的测试命令超时都不留下进程。
+
+### 14.7 还没解决的
+
+- 以上都没有在真实的 Claude Code 会话里验证过：hook 是否被 Bash、Read 触发、输入的字段、`--settings` 和 `--setting-sources user` 是否让工作区里的设置失效、`--tools` 和白名单环境变量下会话能否启动、超时后 claude 的子进程是否都结束了。`scripts/verify_real_agent.py` 逐项检查这些，要人在普通终端里运行。
+- 会话自己的临时文件目录（`transcript_path` 旁边以 `session_id` 命名的目录）是按 Claude Code 现在的做法推断的，没有核实。
+- 读文件守卫放行系统临时目录：一个会话写进临时目录的东西，另一个会话读得到（例如 dev 用测试代码把实现写进 /tmp）。
+- `cd` 之后的相对路径要对 `cd` 之前和之后的目录都成立，在子目录里用相对路径常常被误拒；在工作区根目录里运行，或用绝对路径。
+
+## 15. 审批签名
+
+人工闸门原来认的是环境变量：`AIPM_ROLE` 没设就算人，审批人是 `--by` 自己填的字符串，审批记录就是状态文件里的一段 YAML（审查报告 B2）。现在只能由人做的事要有审批人的签名，记录下来的审批事后可以核对。实现在 `src/aipm/signing.py`。
+
+### 15.1 谁能签
+
+- `aipm.yaml` 的 `approvals.approvers`：每人一项 `name`、`key`（OpenSSH 公钥）、`can`（`all`，或动作的名字：`approve`、`reject`、`deploy`、`rollback`、`resume`、`regress`、`cancel`、`lane`、`outcome`、`candidate`、`signal`、`cr`、`task`、`hotfix`、`review`；只允许批准某个阶段写 `approve:deploy`）。
+- 配置只从主检出读，agent 改不了（写入守卫、Bash 守卫都不让碰主检出）；`aipm.yaml`、`lanes.yaml` 属于 AI 配置，改动要人工评审。同一把密钥登记了几个名字时，`--by` 从中选一个；不给时用第一个。
+- 签名用 OpenSSH 的 `ssh-keygen -Y sign`（命名空间 `aipm`），不引入新的依赖。人用 `--key <私钥文件>`（或在 ssh-agent 里的密钥对应的公钥文件）或环境变量 `AIPM_SIGNING_KEY`。agent 会话拿不到：`AIPM_SIGNING_KEY`、`SSH_AUTH_SOCK` 不传给会话，读文件守卫和 Bash 守卫不让它读到主目录里的私钥，`aipm approve` 这类命令在 Bash 守卫里就被拦住。放行的程序执行的代码不受这些限制，签名成立的前提见 15.5。
+
+### 15.2 什么要签，签什么
+
+- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
+- 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。
+- 存在哪：审批和驳回（含发布确认）的每条记录在 `status.yaml` 的 `approvals` 里带 `signed: {payload, signature}`；所有人的动作都追加到状态分支的 `audit/human.jsonl`；人裁决、落实变更请求时的签名还存在请求的 `resolution.signed`、`resolution.applied_signed` 里。引擎自己写的审批记录带 `via`：`cr` 是变更请求落实时记的批准（核对那个请求以这个版本落实了），`engine` 是退回、升级通道时作废之前的批准。
+
+### 15.3 什么时候核对
+
+- 执行的那一刻（签名、找到签名人、核对、核对授权）。
+- 核对时，审批人名单每次从主检出的 `aipm.yaml` 现写，经管道（`/dev/fd/N`）交给 `ssh-keygen`，不落在临时目录里给别的进程换掉；签名本身也经管道传。
+- 之后每次过闸门：`G3` 重新核对这个变更的每一条审批记录，并要求通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准。核对不过的记录不算数（`G1` 也不拿它当已批准的版本），`G3` 不通过。有人直接往状态文件里写一条审批、改了被签的内容、换了签名人、或者直接把阶段往前改，都过不了闸门。
+- 发布之前：`deploy ready`、`deploy run` 先做 `G3` 的核对，不过就不发布。
+- 随时：`aipm verify` 核对全部变更的审批记录和人的动作日志。
+- 待办箱不代任何人执行命令（11.4）。
+
+### 15.4 没有登记审批人的项目
+
+- `approvals.signing` 默认是 `required`（没写也按 `required`）。没有登记任何审批人时，只能由人做的事一律做不了，提示怎么登记。模板默认就是这样，引导项目先登记审批人。
+- `approvals.signing: off` 是明确的“未启用签名”模式：人的动作不签名，每次都在标准错误上警告“任何能运行 aipm 的进程都能冒充人”；`G3` 只核对要人批准的阶段是否都有批准记录，不核对签名；`aipm verify` 说明是未启用签名。只用于试用。
+- 测试夹具和场景脚本用临时生成的密钥登记审批人。
+
+### 15.5 签名在什么前提下成立
+
+签名证明的是“持有某把私钥的人对这份内容点了头”，而“哪把密钥算审批人”来自主检出的 `aipm.yaml`。所以它的强度取决于两件事：
+
+- **审批人名单不被改**。名单在主检出的 `aipm.yaml` 里，引擎每次核对都从那里现读、经管道交给 `ssh-keygen`，不落在任何临时文件里。agent 的工具调用改不了它（写入守卫、Bash 守卫）；但能以同一个系统用户身份执行任意代码的进程（放行的测试命令执行 agent 写的代码就是）能改主检出里的文件，把自己的公钥登记进去。
+- **私钥拿不到**。没有口令的私钥文件，同一个系统用户的任意代码都能读；`ssh-agent` 的套接字不传给会话，但同一用户的代码能在文件系统里找到它。
+
+建议的做法：私钥加口令，或者只放在 `ssh-agent` 里且用确认式的密钥（`ssh-add -c`），或者用硬件密钥（`sk-ssh-ed25519`，签名要按一下）；`aipm.yaml` 放在受保护的主干分支上，改动要经过代码评审，CI 和发布作业从主干的检出读配置；会话在操作系统级的沙箱或容器里运行，写不到主检出、读不到主目录。
+
+这些都没做到时，签名仍然能防：agent 用工具调用或 Bash 冒充人（拿不到密钥、`aipm` 的人的命令在 hook 里就被拦掉）；有人直接改状态分支、伪造审批而不碰主检出的配置（`G3` 不认）；状态分支被推到远端后在别的机器上被改（那台机器用自己的配置核对）。防不了：能以同一个系统用户执行任意代码的进程同时改配置和状态，或读走没有口令的私钥。
+
+### 15.6 还没解决的
+
+- 签名只保护审批和人的动作。状态里其余的字段（阶段以外的状态、任务、测试结果、变更请求、审查记录）仍然只靠“agent 写不到状态”来保护；能直接写状态分支的人或进程能改它们，`G3` 只能发现“跳过了要人批准的阶段”这一种。
+- 引擎因变更请求落实而记的批准（`via: cr`）：L1、可兼容的 L2 按协议由 reviewer 裁决、architect 落实，不需要人，`G3` 只核对那个请求确实以这个版本落实了（请求文件本身没有签名）。需要人裁决的（`requires_human`）必须能追到一条人的有效签名：人裁决采纳时的签名（存在请求的 `resolution.signed`），或人落实时的签名（`resolution.applied_signed`），追不到就不算数。请求的级别和 `requires_human` 这两个字段也是没有签名的状态：有人直接把它改成不需要人，`G3` 看不出来。
+- `via: engine` 的记录只能是“作废”；带这个标记的批准、驳回一律不算数，没有这个标记的“作废”同样不算数。但一条伪造的“作废”能让 `G1` 不再核对一份文档：对通道里固定要人批准、已经走过的阶段，`G3` 会发现；对条件审批过的方案（feature 通道的技术方案）发现不了。
+- 同一内容的一条旧的有效批准被重新写进状态（重放），`G3` 看不出来。
+- 撤销一个审批人（从配置里删掉）后，他以前签的审批在进行中的变更里都不算数了，要重新审批。已经在进行中的变更在启用签名之前的审批没有签名，启用之后同样不算数：先走完或退回重审。
+- 条件审批（`conditional_gates`）只在提交那一刻判定。之后有人直接把状态从 `awaiting_approval` 改成下一阶段，`G3` 发现不了（它只核对固定的人工闸门）。
+- 代码托管平台的审批、CI 的身份还不能作为凭据（审查报告 A4）。
+## 16. 技术方案的审查记录
+
+审查结论原来是 `tech-plan.md` 里的一节，architect 对整个文件有写权限，把状态写成“已完成”、不留阻断项，`A4` 就过了（审查报告 B4）。现在审查是引擎状态，只由引擎根据命令执行者的角色写。实现在 `src/aipm/review.py`。
+
+- 存在状态分支的 `changes/<变更>/review.yaml`：审查状态（未开始、待审查、已完成）、最近一次提交审查、每一轮（谁、什么时候、审的内容的指纹）、每条意见（编号、级别、内容、提出者、状态：未解决、已回应、已解决，回应和确认）。所有角色都写不了这个文件。
+- 谁能做什么：architect 用 `aipm review request` 提交审查（审查状态变成待审查），用 `aipm review respond R-n` 回应；reviewer 只在审查中用 `aipm review comment` 提意见、`resolve`/`reopen` 确认上一轮的意见、`done` 结束这一轮（状态变成已完成）；architect 也能 `comment`，登记自己解决不了的问题（例如 spec 有矛盾）。意见是否解决只有 reviewer 或人能定，architect 回应了不算解决。人做这些都要签名，用于审查谈不拢时裁决。
+- 审查的内容的指纹：这个变更的 `intent.md`、`spec.md`、`tech-plan.md`、`trace.yaml` 和工作区里的契约。`A4` 在 architect 阶段要求最后一轮审的就是现在的内容：方案改过（包括跟上主干带来的契约改动）要重新审查才能出阶段。develop 期间落实变更请求时也跑 architect 的闸门，那时方案按 reviewer 采纳的请求修改，不要求整份重审。
+- 调度器：审查状态待审查时启动 reviewer，否则启动 architect（已完成但方案又改过时，任务说明里提示它重新提交审查）。“审查谈不拢交给人”的轮数是引擎记录的轮数，人解除暂停后从头计。
+- 人看得到：`aipm review show`；`aipm status` 在 architect 阶段列出意见和回应；技术方案转人工审批时，`aipm submit` 的提示里带上它们。
+- `tech-plan.md` 的模板去掉了“审查结论”一节。旧的方案里留着这一节也没有作用。
 
 ## 10. 实现顺序
 

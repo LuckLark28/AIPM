@@ -112,6 +112,11 @@ class Halt(Exception):
     """场景走不下去了：需要一个脚本扮演不了的人。"""
 
 
+def pytest_commands() -> list[str]:
+    """dev 和 test 在 Bash 里能运行的测试命令（aipm.yaml 的 agents.bash）。"""
+    return [f"{sys.executable} -m pytest", "python3 -m pytest", "python -m pytest"]
+
+
 def say(text: str = "") -> None:
     print(text, flush=True)
 
@@ -205,17 +210,17 @@ class Scenario:
         self.bin.mkdir(parents=True, exist_ok=True)
         wrapper = self.bin / "aipm"
         wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{REPO / "src"}" exec "{sys.executable}" -m aipm "$@"\n', encoding="utf-8")
-        hook = self.bin / "guard-hook"
-        hook.write_text(f'#!/bin/sh\nexec "{wrapper}" guard write\n', encoding="utf-8")
-        for f in (wrapper, hook):
-            f.chmod(0o755)
+        wrapper.chmod(0o755)
+        # hook 由引擎在启动会话时用 --settings 指定（三个守卫：Bash、写文件、读文件），项目里不放 .claude/settings.json
         for rel, body in data.project_files(sys.executable).items():
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
-        (self.root / ".claude").mkdir()
-        hooks = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": str(hook)}]}]}}
-        (self.root / ".claude" / "settings.json").write_text(json.dumps(hooks, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 人的操作要签名：脚本扮演的人用一把临时生成的密钥，登记成审批人。agent 会话拿不到它（环境变量不传，路径读不到）
+        key = self.bin / "approver-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "scenario-approver", "-f", str(key)], check=True)
+        self.env["AIPM_SIGNING_KEY"] = str(key)
+        approver = Path(f"{key}.pub").read_text(encoding="utf-8").split()[:2]
 
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "aipm-agent")
@@ -241,6 +246,10 @@ class Scenario:
             # 发布脚本是项目级的，由人维护：releaser 只填发布方案，谁都不能改脚本
             ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
             ('  - "@ai_config"\n', '  - "@ai_config"\n  - "@release_scripts"\n'),
+            ("  approvers: []", f'  approvers:\n    - name: {self.by}\n      key: "{" ".join(approver)}"\n      can: [all]'),
+            # 和生产一样的权限：Bash 只放行 aipm、git 和这里按角色列出的测试命令，没有别的
+            ("    dev: []                      # 例如", f"    dev: {json.dumps(pytest_commands())}  # 例如"),
+            ("    test: []                     # test、e2e", f"    test: {json.dumps(pytest_commands())}  # test、e2e"),
         ):
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
@@ -904,20 +913,17 @@ def fake_agent() -> int:
         commit(f"{cid} spec", rel)
         run("aipm", "submit", check=False)
     elif role == "architect" and stage == "architect":
-        plan = folder / "tech-plan.md"
-        text = plan.read_text(encoding="utf-8")
-        if "审查状态：未开始" in text:
+        review = json.loads(run("aipm", "review", "show", "--json").stdout)["status"]  # 审查结论是引擎状态
+        if review == "未开始":
             write_body("tech-plan.md", data.plan_body(spec["title"], fx["overview"], fx["criteria"], list(fx["tests"])))
             update_trace(tasks=parts["tasks"], tests=parts["tests"], monitors=parts["monitors"])
             commit(f"{cid} tech-plan", rel)
-        elif "审查状态：已完成" in text and "G1 " not in prompt:
+            run("aipm", "review", "request")
+        elif review == "已完成" and "G1 " not in prompt:
             # 审查过了却没出阶段，又没有它能改的问题：请 reviewer 再走一遍。已批准的文档被改（G1）它处理不了，什么都不做
-            plan.write_text(text.replace("审查状态：已完成", "审查状态：待审查"), encoding="utf-8")
-            commit(f"{cid} tech-plan：没有需要修改的内容，请复审", rel)
+            run("aipm", "review", "request")
     elif role == "reviewer":
-        plan = folder / "tech-plan.md"
-        plan.write_text(plan.read_text(encoding="utf-8").replace("审查状态：待审查", "审查状态：已完成"), encoding="utf-8")
-        commit(f"{cid} review", rel)
+        run("aipm", "review", "done")
         run("aipm", "submit", check=False)
     elif role in ("dev", "test"):
         task, label = ("T-01", "实现") if role == "dev" else ("T-02", "单元测试")

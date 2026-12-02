@@ -50,6 +50,22 @@ def waiting(ws) -> str:
     return "\n".join(w["reason"] for w in dispatch(ws, "--dry-run")[0]["waiting"])
 
 
+# architect 每次都回应说改好了并请求复审，reviewer 每次都说没有解决
+ARGUING = {"architect": f"{AIPM} review respond R-1 '改好了'; {AIPM} review request",
+           "reviewer": f"{AIPM} review reopen R-1 --reason '没改好' || {AIPM} review comment --level 阻断 '可以补充埋点说明'; {AIPM} review done"}
+
+
+def review_round(ws, blocker: str | None = None) -> None:
+    """architect 提交审查，reviewer 审一轮（可以提一条阻断意见）。"""
+    restore = ws.as_role_env("architect")
+    assert ws.run("review", "request")[0] == 0
+    restore = (restore(), ws.as_role_env("reviewer"))[1]
+    if blocker:
+        assert ws.run("review", "comment", "--level", "阻断", blocker)[0] == 0
+    assert ws.run("review", "done")[0] == 0
+    restore()
+
+
 def calls(ws) -> list[list[str]]:
     log = ws.root / ".aipm" / "fake" / "calls.log"
     return [line.split("|") for line in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
@@ -75,12 +91,18 @@ def test_plan_through_architect(ws):
     assert planned(ws) == [(CHG, "architect", "编写技术方案、契约和追溯链")]
 
     ws.write_trace(**TRACE_REST)
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：待审查"))
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    restore = ws.as_role_env("architect")
+    assert ws.run("review", "request")[0] == 0
+    restore()
     assert planned(ws) == [(CHG, "reviewer", "审查技术方案")]
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    restore = ws.as_role_env("reviewer")
+    assert ws.run("review", "comment", "--level", "阻断", "可以补充埋点说明")[0] == 0
+    assert ws.run("review", "done")[0] == 0
+    restore()
     job = dispatch(ws, "--dry-run")[0]["jobs"][0]
     assert (job["role"], job["reason"]) == ("architect", "根据审查意见和闸门结果修改技术方案")
-    assert "未解决的阻断意见：可以补充埋点说明" in job["details"]
+    assert any(d.startswith("未解决的阻断意见：R-1 可以补充埋点说明") for d in job["details"])
 
 
 def test_edited_approved_doc_goes_straight_to_a_human(ws):
@@ -691,13 +713,16 @@ def test_architect_revision_continues_its_previous_session(ws):
     assert "你的产出是" in (ws.root / ".aipm" / "fake" / "architect.prompt").read_text(encoding="utf-8")
 
     ws.write_trace(**TRACE_REST)
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    review_round(ws, blocker="可以补充埋点说明")
     dispatch(ws)  # 有阻断意见：architect 再次启动，接着上一次的会话
     assert log()[-1].split() == ["architect", "--resume", first[2]]
     prompt = (ws.root / ".aipm" / "fake" / "architect.prompt").read_text(encoding="utf-8")
     assert "接着你上一次的会话继续" in prompt and "未解决的阻断意见" in prompt and "你的产出是" not in prompt
 
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("审查状态：已完成", "审查状态：待审查"))
+    restore = ws.as_role_env("architect")
+    assert ws.run("review", "request")[0] == 0
+    restore()
     dispatch(ws)  # 审查的人每次都是新会话，不保存
     assert log()[-1] == "reviewer --no-session-persistence"
 
@@ -717,7 +742,7 @@ def test_resumed_session_is_charged_only_for_its_own_run(ws):
 
     first = run(0.2904)
     ws.write_trace(**TRACE_REST)
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |"))
+    ws.write_body("tech-plan.md", PLAN_BODY)
     second, third = run(0.4344), run(0.50)
     costs = [d["rounds"][0]["results"][0]["cost_usd"] for d in (first, second, third)]
     assert costs == pytest.approx([0.2904, 0.1440, 0.0656])
@@ -751,12 +776,12 @@ def test_review_that_never_converges_goes_to_a_human(ws):
     ws.write_trace(acceptance_criteria=TRACE_AC)
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_trace(**TRACE_REST)
-    plan = ws.root / "changes" / CHG / "tech-plan.md"
-    blocked = PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |")
-    ws.write_body("tech-plan.md", blocked.replace("审查状态：已完成", "审查状态：待审查"))
-    # architect 每次都说改好了，reviewer 每次都说没有：双方都在改文件，无进展检测发现不了
-    flip = lambda old, new: f"""python3 - <<'PY'\nfrom pathlib import Path\np = Path(r"{plan}")\np.write_text(p.read_text(encoding="utf-8").replace("审查状态：{old}", "审查状态：{new}") + "\\n<!-- x -->", encoding="utf-8")\nPY"""
-    use_agents(ws, {"architect": flip("已完成", "待审查"), "reviewer": flip("待审查", "已完成")})
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    # architect 每次都说改好了，reviewer 每次都说没有：双方都有动作，无进展检测发现不了
+    use_agents(ws, ARGUING)
+    restore = ws.as_role_env("architect")
+    assert ws.run("review", "request")[0] == 0
+    restore()
 
     dispatch(ws, "--rounds", "12")
     roles = [c[0] for c in calls(ws)]
@@ -870,10 +895,11 @@ def test_stats_show_how_the_review_went(ws):
     ws.write_trace(acceptance_criteria=TRACE_AC)
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
     ws.write_trace(**TRACE_REST)
-    plan = ws.root / "changes" / CHG / "tech-plan.md"
-    ws.write_body("tech-plan.md", PLAN_BODY.replace("| 1 | 建议 |", "| 1 | 阻断 |").replace("审查状态：已完成", "审查状态：待审查"))
-    flip = lambda old, new: f"""python3 - <<'PY'\nfrom pathlib import Path\np = Path(r"{plan}")\np.write_text(p.read_text(encoding="utf-8").replace("审查状态：{old}", "审查状态：{new}") + "\\n<!-- x -->", encoding="utf-8")\nPY"""
-    use_agents(ws, {"architect": flip("已完成", "待审查"), "reviewer": flip("待审查", "已完成")})
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    use_agents(ws, ARGUING)
+    restore = ws.as_role_env("architect")
+    assert ws.run("review", "request")[0] == 0
+    restore()
     dispatch(ws, "--rounds", "12")
     data = json.loads(ws.run("stats", "--json")[1])
     change = data["by_change"][0]
