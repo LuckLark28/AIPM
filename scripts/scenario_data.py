@@ -258,21 +258,44 @@ echo "主干 ${deployed} -> ${previous}"
 }
 
 
-# 在“用户入口”检查线上是否可用。对这个示例项目，线上就是主干：导出主干，真的调用一次库。
-# 引擎在主检出里运行它；它只看主干这个引用，不看主检出里的文件
+# 在“用户入口”检查线上是否可用。对这个示例项目，线上就是主干：导出主干，像用户那样真的调用一次库
+# （包括一个很长的文章标题）。引擎在主检出里运行它；它只看主干这个引用，不看主检出里的文件
 HEALTH_SCRIPT = '''#!/bin/sh
 set -eu
-marker="${AIPM_PROJECT_ROOT:-.}/.aipm/scenario-outage"
-if [ -f "$marker" ] && [ "$(git rev-parse refs/heads/main)" = "$(cat "$marker")" ]; then
-  # 故障注入点：只供场景脚本模拟“测试都过了、上线后才暴露的故障”。只有线上还是那个提交时才不可用，回滚之后就好了
-  echo "线上不可用（场景脚本注入：提交 $(cut -c1-8 "$marker") 上线后出故障）" >&2
-  exit 1
-fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/textkit-health.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 git archive refs/heads/main src | tar -x -C "$tmp"
-PYTHONPATH="$tmp/src" "${PYTHON:-python3}" -c "import textkit; assert textkit.word_count('a b') == 2"
+PYTHONPATH="$tmp/src" "${PYTHON:-python3}" -c "
+import textkit
+assert textkit.word_count('a b') == 2
+if hasattr(textkit, 'slugify'):
+    textkit.slugify('word ' * 100)
+"
 '''
+
+# 事故演练注入的故障：测试只用了短标题，发布后检查（跑全部测试）也看不出来，上线之后用户的长标题让服务报错。
+# 场景脚本在人确认发布之前把它提交进变更的工作区，模拟一个所有检查都没拦住的问题。修复就是去掉它
+LATENT_BUG = '''
+
+# 场景注入：上线之后才暴露的故障（单元测试只用了短标题，发布后检查也看不出来）
+_slugify_checked = slugify
+
+
+def slugify(text, *args, **kwargs):  # noqa: F811
+    if len(text) > 200:
+        raise RuntimeError("场景注入：标题太长时报错")
+    return _slugify_checked(text, *args, **kwargs)
+'''
+
+# 假 agent 写的复现测试：在出问题的提交上失败（长标题报错），修复之后通过
+REPRO_TEST = '''from textkit import slugify
+
+
+def test_ts01_long_title_does_not_fail():
+    """事故：用户用很长的标题时线上报错。"""
+    assert slugify("word " * 100) == "-".join(["word"] * 100)
+'''
+REPRO_PATH = "tests/unit/test_long_title.py"
 
 
 def claude_md(python: str) -> str:

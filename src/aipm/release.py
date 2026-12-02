@@ -159,6 +159,14 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     if problems:
         return False, "审批记录核对不过（G3），不能发布：" + "；".join(problems[:3]), None
     approved = release["commit"]
+    if release.get("via") == "policy":
+        # 引擎按策略代替人确认的：发布之前在要发布的提交上把全部条件重新判定一遍
+        from . import policy
+        if approved != target:
+            return False, f"按策略确认的是 {approved[:8]}，要发布的是 {target[:8]}：策略的决定只对它判定过的那个提交有效", None
+        unmet = policy.recheck(change, release)
+        if unmet:
+            return False, "按策略自动发布的条件现在不满足，要由人确认：" + "；".join(unmet)[:1500], None
     if git(root, "merge-base", "--is-ancestor", approved, target) is None:
         return False, f"被确认的提交 {approved[:8]} 不在 {target[:8]} 的历史里", None
     base = change.project.base
@@ -170,7 +178,49 @@ def ready(change: Change, target: str) -> tuple[bool, str, dict | None]:
     extra = [f for f in diff.splitlines() if f and not permissions.matches(f, LEGACY_GLOBS)]
     if extra:
         return False, f"{approved[:8]} 被确认之后又有改动：{'、'.join(extra[:5])}。需要重新走 deploy 闸门和确认", None
-    return True, f"{release['by']} 于 {release['at']} 确认发布 {approved[:8]}", release
+    who = "引擎按 auto_release 策略" if release.get("via") == "policy" else release["by"]
+    return True, f"{who} 于 {release['at']} 确认发布 {approved[:8]}", release
+
+
+def confirmation(status: dict) -> dict | None:
+    """最近一次发布确认，是批准时返回它（人签名的，或引擎按策略的）。"""
+    latest = approved_release(status)
+    return latest if latest and latest["decision"] == "approved" else None
+
+
+def unusable(change: Change) -> str | None:
+    """已经确认、还没发布的那次确认是不是再也用不了了：等下去也不会好（主干前进了、确认之后又有提交、核对不过、
+    按策略的条件不再满足），返回原因。没有确认、找不到要发布的提交这类不归它管的情况返回 None。"""
+    if confirmation(change.status) is None:
+        return None
+    found = target(change)
+    if found is None:
+        return None
+    ok, why, _ = ready(change, found)
+    return None if ok else why
+
+
+def void(change: Change, why: str) -> bool:
+    """引擎把用不了的发布确认作废（via: engine 的“作废”记录，和退回阶段时一样），变更回到 deploy 的进行中，
+    之后照常跟上主干、重新过闸门、重新确认。返回是否作废了什么。"""
+    with change.locked_status() as status:
+        latest: dict[str, dict] = {}
+        for a in status["approvals"]:
+            if a["stage"] == "deploy":
+                latest[a["artifact"]] = a
+        voided = False
+        for artifact, a in latest.items():
+            if a["decision"] != "approved":
+                continue
+            record = {"stage": "deploy", "artifact": artifact, "sha256": a["sha256"], "decision": "superseded", "by": "engine",
+                      "at": now(), "comment": f"发布确认作废：{why}"[:1000], "via": "engine"}
+            if a.get("commit"):
+                record["commit"] = a["commit"]
+            status["approvals"].append(record)
+            voided = True
+        if status["stage"] == "deploy" and status["state"] == "awaiting_release":
+            status["state"], status["blocked_reason"], status["approval_reasons"] = "in_progress", None, []
+    return voided
 
 
 def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = 3600, reap: bool = False) -> tuple[bool, str]:
@@ -219,7 +269,7 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
 
 
 def rollback(change: Change, by: str, reason: str) -> tuple[bool, str]:
-    """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。"""
+    """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。成功时变更不再算已发布（reopen）。"""
     plan, commit = approved_plan(change)
     try:
         with workspace.release_tree(change, commit) as tree:
@@ -228,7 +278,40 @@ def rollback(change: Change, by: str, reason: str) -> tuple[bool, str]:
         ok, detail = False, str(e)
     record(change, "rollback", ok, by, detail, commit, reason)
     if ok:
-        with change.locked_status() as status:
-            if status["stage"] == "maintain" and status["state"] in ("in_progress", "awaiting_evaluation"):
-                status["state"], status["blocked_reason"] = "blocked", f"已回滚：{reason}"
+        reopen(change, reason, commit)
     return ok, detail
+
+
+ROLLED_BACK_NEXT = ("线上已退回发布之前的版本，这个变更不再算已发布。下一步由人决定：查明原因后 aipm resume"
+                    "（人确认的发布确认仍然有效时回到等待发布，可以再次 aipm deploy run；按策略的确认只用于一次发布，"
+                    "恢复时作废，回到 deploy 重新确认），或 aipm regress / aipm cancel")
+
+
+def reopen(change: Change, reason: str, commit: str) -> None:
+    """回滚成功：不论变更之前在 deploy、maintain 还是已经完成，都回到 deploy 阶段并暂停，如实表示“没有在线上”。
+    取消了的变更保持取消。变更完成后分支已经清理掉的，在被回滚的提交上重建变更分支，文档和工作区找得回来。"""
+    with change.locked_status() as status:
+        if status["state"] == "cancelled":
+            return
+        if "deploy" in change.lane["stages"]:
+            status["stage"] = "deploy"
+        status["state"], status["blocked_reason"] = "blocked", f"已回滚：{reason}。{ROLLED_BACK_NEXT}"
+        branch = status["branch"]
+    root = change.project.root
+    if change.project.uses_git and git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:
+        subprocess.run(["git", "-C", str(root), "branch", branch, commit], capture_output=True, timeout=60)
+
+
+def last_rollback(status: dict) -> dict | None:
+    return next((r for r in reversed(status.get("releases") or []) if r["action"] == "rollback"), None)
+
+
+def last_deploy(status: dict) -> dict | None:
+    """最后一次成功的发布（之后的发布后检查也通过了），不管之后有没有被回滚。"""
+    found = None
+    for r in status.get("releases") or []:
+        if r["action"] == "deploy":
+            found = r if r["ok"] else None
+        elif r["action"] == "verify" and not r["ok"]:
+            found = None
+    return found

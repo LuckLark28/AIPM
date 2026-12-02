@@ -212,7 +212,7 @@ def test_deploy_and_urgent_hotfix_jobs(live):
     fail(live, "rollback")
     assert live.run("rollback", "run", "--reason", "故障", "--by", "alice")[0] == 1
     job = next(j for j in dispatch(live, "--dry-run")[0]["jobs"] if j["change_id"] == "CHG-0002")
-    assert job["role"] == "architect" and "aipm hotfix scope" in job["reason"] and job["details"] == ["来源：SIG-0001"]
+    assert job["role"] == "architect" and "aipm hotfix scope" in job["reason"] and job["details"][0] == "来源：SIG-0001"
 
 
 def test_releaser_gets_the_failing_release_gates(started, monkeypatch):

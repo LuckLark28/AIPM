@@ -104,6 +104,10 @@ def approval_problems(change: Change, status: dict | None = None) -> tuple[list[
             why = None if a["decision"] == "superseded" else f"引擎只会写“作废”，不会写“{a['decision']}”"
         elif via == "cr":
             why = _cr_approval_problem(change, a)
+        elif via == "policy":
+            # 引擎按主检出的 auto_release 策略代替人确认发布：不是人的批准，按记录的依据重新核对（02-engine.md 17.3）
+            from . import policy
+            why = policy.record_problem(change, a, records)
         elif a["decision"] == "superseded":
             why = "作废的记录只能由引擎写（via: engine）"
         else:
@@ -563,6 +567,14 @@ def v8_delivered_tests(c: Context) -> Result:
     return Result("V8", "以前的变更交付的测试都还在", status, messages)
 
 
+def v9_reproduction(c: Context) -> Result:
+    """引擎为事故自动建立的修复：复现测试在出问题的提交上失败、修复后通过。其余变更不适用。"""
+    from . import incident  # 避免循环导入
+
+    status, messages = incident.reproduction(c.change)
+    return Result("V9", "事故修复的复现测试在出问题的提交上失败、修复后通过", status, messages)
+
+
 # ---------- deploy ----------
 
 def r1_regression(c: Context) -> Result:
@@ -625,7 +637,7 @@ STAGE_CHECKS = {
     "architect": [a1_trace_complete, a2_contracts_valid, a3_scopes_disjoint, a4_review_clean, a5_migration_plan,
                   a6_dependencies_declared],
     "develop": [v1_tasks_done, v3_no_open_crs, v4_commits_in_scope, v5_upstream_untouched,
-                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests],
+                v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests, v9_reproduction],
     "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
 

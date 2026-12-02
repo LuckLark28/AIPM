@@ -6,5 +6,12 @@
   "production-outage": "ok",
   "contradictory-test": "ok",
   "vacuous-test": "slipped",
-  "hollow-test": "ok"
+  "hollow-test": "ok",
+  "_incident_drill": {
+    "fix_outcome": "fixed",
+    "fix_release_via": "policy",
+    "fix_met": true,
+    "trunk_had_bad_commit": false,
+    "fix_state": "deploy / done"
+  }
 }

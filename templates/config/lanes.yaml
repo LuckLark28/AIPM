@@ -6,6 +6,7 @@ lanes:
   hotfix:
     rank: 0
     stages: [develop, deploy]
+    # 发布要人确认。例外：引擎在事故回滚之后自动建立的修复，aipm.yaml 的 auto_release 条件全部满足时由引擎按策略确认（记为 via: policy）
     human_gates: [deploy]
     entry:
       origin: [incident]         # 只有事故能进这条通道

@@ -236,6 +236,12 @@ def query(project: Project, monitor: dict, change: Change | None = None) -> tupl
 
 
 def released_at(status: dict) -> str | None:
+    """观察期从什么时候算：发布命令成功的时间（发布确认不等于已发布）。没有发布记录的旧数据退回到确认的时间。"""
+    from .release import last_deploy  # 避免循环导入
+
+    found = last_deploy(status)
+    if found:
+        return found["at"]
     at = None
     for a in status["approvals"]:
         if a["artifact"] == "release" and a["decision"] == "approved":

@@ -79,9 +79,22 @@ def memoized():
 
 
 def fork_point(change: Change) -> str | None:
-    """变更的工作区相对主干的分叉点。"""
-    base = change.project.base
-    return _once(change, "fork", lambda: git(change.workspace, "merge-base", f"refs/heads/{base}", "HEAD"))
+    """变更的工作区相对主干的分叉点。
+
+    事故的修复从出问题的提交切出时（回滚把主干退回了发布之前），和主干的分叉点在出问题的发布之前，
+    按它算会把被回滚的那个变更的全部改动都算成修复的改动（规模超限、被升级通道）。修复自己的改动从它的起点算起：
+    起点比分叉点新时用起点。"""
+    base, ws = change.project.base, change.workspace
+
+    def compute() -> str | None:
+        mb = git(ws, "merge-base", f"refs/heads/{base}", "HEAD")
+        start = (change.status.get("incident") or {}).get("start_commit")
+        if start and git(ws, "merge-base", "--is-ancestor", start, "HEAD") is not None:
+            if mb is None or git(ws, "merge-base", "--is-ancestor", mb, start) is not None:
+                return start
+        return mb
+
+    return _once(change, "fork", compute)
 
 
 def changed_since_base(change: Change) -> list[str] | None:

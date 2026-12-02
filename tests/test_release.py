@@ -81,11 +81,13 @@ def test_releaser_writes_the_plan_and_scripts_only_in_deploy(deploying, monkeypa
     assert guard("releaser", "src/onboarding/impl.txt")[0] == 2
     assert guard("dev", "scripts/release/rollback.sh")[0] == 2
     release(deploying)
+    assert deploying.run("deploy", "run", "--by", "alice")[0] == 0  # 确认之后还在 deploy；发布命令成功才离开
     assert "只在 deploy 阶段工作" in guard("releaser", "scripts/release/rollback.sh")[1]
 
 
 def test_approved_plan_is_what_gets_executed(deploying, monkeypatch):
-    assert "不能发布：还没有发布确认" in deploying.run("deploy", "run", "--by", "alice")[1]
+    assert "不在等待发布的状态" in deploying.run("deploy", "run", "--by", "alice")[1]
+    assert "还没有发布确认" in deploying.run("deploy", "ready")[1]
     release(deploying)
     assert [a["artifact"] for a in deploying.status()["approvals"]][-2:] == ["deploy-plan.yaml", "release"]
 
@@ -112,8 +114,15 @@ def test_failed_health_check_rolls_back_immediately(deploying):
     s = deploying.status()
     assert [(r["action"], r["ok"]) for r in s["releases"]] == [("deploy", True), ("verify", False), ("rollback", True)]
     assert s["releases"][-1]["reason"] == "发布失败"
-    assert (s["state"], s["blocked_reason"]) == ("blocked", "已回滚：发布失败")
+    assert (s["stage"], s["state"]) == ("deploy", "blocked") and s["blocked_reason"].startswith("已回滚：发布失败。")
+    assert "不再算已发布" in s["blocked_reason"] and "aipm resume" in s["blocked_reason"]  # 写明下一步、谁来处理
     assert not list(deploying.state.glob("signals/SIG-*.yaml"))  # 回滚成功，不需要紧急处理
+    # 人看过之后恢复：发布确认仍然有效，回到等待发布，可以再发布一次
+    fail(deploying, "health", False)
+    code, out = deploying.run("resume", "--reason", "检查脚本的问题已排除", "--by", "alice")
+    assert code == 0 and "回到等待发布" in out and deploying.status()["state"] == "awaiting_release"
+    assert deploying.run("deploy", "run", "--by", "alice")[0] == 0
+    assert (deploying.status()["stage"], deploying.status()["state"]) == ("maintain", "in_progress")
 
 
 def test_manual_rollback_pauses_the_change(live, monkeypatch):
@@ -123,7 +132,7 @@ def test_manual_rollback_pauses_the_change(live, monkeypatch):
     code, out = live.run("rollback", "run", "--reason", "客服反馈大量报错", "--by", "alice")
     assert code == 0 and "已回滚" in out
     s = live.status()
-    assert (s["state"], s["blocked_reason"]) == ("blocked", "已回滚：客服反馈大量报错")
+    assert (s["stage"], s["state"]) == ("deploy", "blocked") and s["blocked_reason"].startswith("已回滚：客服反馈大量报错。")
     # 已回滚的变更不再被当成线上版本监控
     assert live.run("monitor", "run")[1].strip() == "没有处于 maintain 阶段的变更。"
 
@@ -191,8 +200,24 @@ def test_monitor_rolls_back_on_incident_and_escalates_if_that_fails(live):
     assert code == 1 and f"{CHG} 已回滚" in out
     assert log(live)[-1] == "rolled-back"
     s = live.status()
-    assert (s["state"], s["blocked_reason"]) == ("blocked", "已回滚：事故 SIG-0001")
     assert s["releases"][-1]["by"] == "monitor"
+    # 监控项判定的事故同样由引擎发起修复：变更停在 deploy，暂停原因里写明修复变更
+    assert (s["stage"], s["state"]) == ("deploy", "blocked") and "引擎已建立修复变更 CHG-0002" in s["blocked_reason"]
+    assert "已建立修复变更 CHG-0002" in out
+    fix = yaml.safe_load((live.state / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
+    assert (fix["lane"], fix["stage"], fix["incident"]["signal"], fix["incident"]["responsible"]["change"]) == ("hotfix", "develop", "SIG-0001", CHG)
+    assert sig(live, "SIG-0001")["change"] == CHG  # 信号仍指向引起它的变更
+
+
+def test_monitor_incident_without_auto_fix_is_handed_to_a_human(live):
+    set_config(live, "  incident_fix:\n    enabled: true", "  incident_fix:\n    enabled: false")
+    metric(live, 0.15)
+    live.run("monitor", "run", "--at", "2026-03-05T00:00:00Z")
+    s = live.status()
+    assert s["state"] == "blocked" and s["blocked_reason"].startswith("已回滚（事故 SIG-0001），自动修复交给人：没有开启自动修复")
+    assert not (live.state / "changes" / "CHG-0002").exists()
+    r = json.loads(live.run("health", "report", "--json")[1])
+    assert r["fixes"]["handed_to_human"] == ["SIG-0001"] and r["met"]["fix"] is False
 
 
 def test_monitor_escalates_when_automatic_rollback_fails(live):

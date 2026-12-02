@@ -141,10 +141,13 @@ def live(deploying):
         set_config(deploying, 'command: ""                # 例如 "scripts/metric.sh {query}"', 'command: "cat metrics/{query}"')
         deploying.commit_all("指标来源")
         assert deploying.run("submit")[0] == 0 and deploying.run("approve", "--by", "alice")[0] == 0
+        assert (deploying.status()["stage"], deploying.status()["state"]) == ("deploy", "awaiting_release")  # 确认不等于已发布
+        assert deploying.run("deploy", "run", "--by", "alice")[0] == 0
         assert deploying.status()["stage"] == "maintain"
-        status_file = deploying.state_dir / "status.yaml"  # 把发布时间固定下来，方便算观察期
+        status_file = deploying.state_dir / "status.yaml"  # 把发布时间固定下来，方便算观察期（从发布命令成功的时间算）
         status = yaml.safe_load(status_file.read_text(encoding="utf-8"))
-        status["approvals"][-1]["at"] = RELEASED
+        for r in status["releases"]:
+            r["at"] = RELEASED
         status_file.write_text(yaml.safe_dump(status, allow_unicode=True, sort_keys=False), encoding="utf-8")
         (deploying.root / "metrics").mkdir()
 
@@ -247,8 +250,11 @@ def release_hotfix(ws, monkeypatch) -> None:
 def test_hotfix_release_opens_a_postmortem_with_a_deadline(hotfix, monkeypatch):
     release_hotfix(hotfix, monkeypatch)
     code, out = hotfix.run("approve", "--by", "alice")
+    assert code == 0 and "复盘" not in out  # 确认发布不等于已发布：复盘在上线之后起草
+    assert (hotfix.status()["stage"], hotfix.status()["state"]) == ("deploy", "awaiting_release")
+    code, out = hotfix.run("deploy", "run", "--by", "alice")
     assert code == 0 and "已起草复盘 CAND-0001" in out
-    assert hotfix.status()["state"] == "done"  # hotfix 没有 maintain 阶段
+    assert hotfix.status()["state"] == "done"  # hotfix 没有 maintain 阶段：发布命令成功后才完成
     c = cand(hotfix, "CAND-0001")
     assert c["title"] == "复盘：订单列表重复返回一条" and c["due_at"] and c["sources"][0]["type"] == "postmortem"
     assert c["related"]["changes"] == [CHG] and "SIG-9" in c["problem"]
@@ -261,7 +267,7 @@ def test_hotfix_release_opens_a_postmortem_with_a_deadline(hotfix, monkeypatch):
 
 def test_overdue_postmortem_freezes_new_hotfixes_until_handled(hotfix, monkeypatch):
     release_hotfix(hotfix, monkeypatch)
-    assert hotfix.run("approve", "--by", "alice")[0] == 0
+    assert hotfix.run("approve", "--by", "alice")[0] == 0 and hotfix.run("deploy", "run", "--by", "alice")[0] == 0
     path = hotfix.state / "candidates" / "CAND-0001.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(cand(hotfix, "CAND-0001")["due_at"], "2020-01-01T00:00:00Z"), encoding="utf-8")
 

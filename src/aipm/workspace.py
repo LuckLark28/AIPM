@@ -32,15 +32,19 @@ def _contains(project: Project, ancestor: str, descendant: str) -> bool:
 
 # ---------- 建立和找回 ----------
 
-def create(project: Project, change_id: str) -> Path:
-    """从主干切出变更分支，检出成这个变更的工作区。主检出不动。"""
+def create(project: Project, change_id: str, start: str | None = None) -> Path:
+    """从主干切出变更分支，检出成这个变更的工作区。主检出不动。
+
+    start：从这个提交切出，而不是主干。只有事故的修复用它：回滚命令把主干退回了发布之前时，修复从出问题的提交开始（第 17 节）。"""
     base, branch = project.base, f"chg/{change_id}"
     if _ref(project, f"refs/heads/{base}") is None:
         raise AipmError(f"主干分支 {base} 不存在（或还没有任何提交），建不了变更的工作区。"
                         "先提交一次（git add -A && git commit），或在 aipm.yaml 的 base_branch 里写实际的主干")
+    if start and _ref(project, start) is None:
+        raise AipmError(f"找不到提交 {start}，建不了 {change_id} 的工作区")
     path = project.worktrees_root / change_id / "change"
     path.parent.mkdir(parents=True, exist_ok=True)
-    r = _git(project.root, "worktree", "add", "-q", "-b", branch, str(path), f"refs/heads/{base}")
+    r = _git(project.root, "worktree", "add", "-q", "-b", branch, str(path), start or f"refs/heads/{base}")
     if r.returncode != 0:
         raise AipmError(f"建立 {change_id} 的工作区失败：{r.stderr.strip()}\n"
                         f"  如果分支 {branch} 已经存在，说明这个编号被用过：用 git branch --list 'chg/*' 查看")

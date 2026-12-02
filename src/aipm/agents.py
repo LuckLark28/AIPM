@@ -98,6 +98,10 @@ REWORK_ADVICE = {
                 "认为登记本身有问题（比如这个测试本来就是保护已有行为的，应当登记 baseline: pass），提 target: tech-plan 的变更请求。"
                 "你之前的提交已经合并进变更分支：用新的提交修改，不要 reset、rebase 或 amend 已有的提交。"
                 "改完提交，重新运行 aipm task done",
+    "reproduce": "怎么改：复现测试要在出问题的那个提交上失败（引擎在那个提交的完整内容上放上你的测试文件运行它），在修复之后通过。"
+                 "对照任务说明里事故的证据（探测失败的内容），断言故障表现出来的行为；只能依赖出问题的提交里已有的东西，"
+                 "导入修复里才有的函数会让测试在那里跑不起来，不算复现。确实复现不了，不要硬写一个无关的测试：次数用完后引擎会交给人。"
+                 "你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
 }
 
 
@@ -106,10 +110,10 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
     lines = []
     entry = (change.status.get("rework") or {}).get(role)
     if entry and entry["reasons"]:
-        left = max(0, (project.config.get("thresholds") or {}).get("max_rework_rounds", 3) - entry["attempts"])
+        left = max(0, rework_limit(project, change, role) - entry["attempts"])
         lines.append(f"你的任务被退回返工。还可以再被退回 {left} 次，用完后变更暂停、交给人。上一次没有通过的原因：")
         lines += entry["reasons"]
-        if entry["kind"] == "evidence":
+        if entry["kind"] in ("evidence", "reproduce"):
             branch = change.status["branch"]
             lines.append(f"引擎核对的是变更分支 {branch} 上合并后的测试文件，不是你工作区里的那一份。"
                          f"两边不一样时，用 git diff {branch} -- <测试文件> 看差别")
@@ -124,6 +128,16 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
             lines.append(f"你提出的变更请求 {c['id']} 被 {c['resolution']['decided_by']} 驳回，理由：{c['resolution']['reason']}。"
                          "按理由处理；没有新的证据，不要拿同一个主张再提一次")
     return lines
+
+
+def rework_limit(project: Project, change: Change, role: str) -> int:
+    """一个角色最多被退回返工几次。事故的修复用 monitoring.incident_fix 里的次数：写复现测试的角色 reproduce_attempts，
+    其余（修复的实现）fix_attempts。其余变更用 thresholds.max_rework_rounds。"""
+    if change.status.get("incident"):
+        from . import incident  # 避免循环导入
+        conf = incident.settings(project)
+        return int(conf["reproduce_attempts"] if role in ("test", "e2e") else conf["fix_attempts"])
+    return int((project.config.get("thresholds") or {}).get("max_rework_rounds", 3))
 
 
 def approved_docs_edited(change: Change) -> list[str]:
@@ -172,6 +186,17 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if state == "awaiting_approval":
         why = "；".join(status.get("approval_reasons") or [])
         return [], [Waiting(cid, f"等人审批 {stage} 阶段（aipm approve / aipm reject）" + (f"：{why}" if why else ""))]
+    if state == "awaiting_release":
+        from . import release  # 避免循环导入
+        latest = release.approved_release(status)
+        if latest and latest["decision"] == "approved" and latest.get("via") == "policy":  # 引擎按策略确认的：由引擎执行，发布之前把条件重新判定一遍
+            return [Job(f"{cid}:engine:release", "engine", None, cid, root, "按 auto_release 策略自动发布：重新核对条件后执行被确认的发布方案",
+                        action="auto_release")], []
+        why = release.unusable(change)
+        if why:  # 确认再也用不了（主干前进了、确认之后又有提交、核对不过）：等下去也不会好，引擎作废它，回去重新确认
+            return [Job(f"{cid}:engine:void", "engine", None, cid, root, f"发布确认已经用不了：{why[:200]}", action="void_release")], []
+        return [], [Waiting(cid, "发布已确认，等发布作业执行 aipm deploy run（CI 或人）。发布命令成功、发布后检查通过才算已发布；"
+                                 "要撤回用 aipm reject --reason")]
     if state == "awaiting_evaluation":
         return [], [Waiting(cid, "等人评估不可度量的成功标准（aipm outcome show）")]
     if state == "blocked":
@@ -180,8 +205,11 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if edited:  # 调度器会据此暂停变更；这里先不给任何角色派活（--dry-run 也看得到）
         return [], [Waiting(cid, "已批准的文档被改动，等人处理：" + "；".join(edited))]
 
+    from . import incident  # 避免循环导入
+    evidence = incident.evidence_lines(status)  # 事故的修复：证据带给每个角色
+
     def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:  # 默认在变更的工作区里
-        return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, details or [])
+        return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, evidence + (details or []))
 
     upgrade = lane_upgrade(change)
     if upgrade:  # 升级是确定性的，只升不降：引擎自己做，不留给某个角色碰巧想起来
@@ -215,7 +243,8 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     tasks = (change.trace or {}).get("tasks") or []
     if not tasks:
         return [agent("architect", "这是引擎自动发起的紧急修复，需要先划定范围（aipm hotfix scope）", "scope",
-                      details=[f"来源：{', '.join(status['origin']['refs'])}"])], []
+                      details=[f"来源：{', '.join(status['origin']['refs'])}",
+                               "划定范围之后在变更的工作区里提交 changes/<变更>/trace.yaml，引擎随后建立 dev 和 test 的工作区"])], []
     jobs: list[Job] = []
     waiting: list[Waiting] = []
     requests = [c for c in crs.all_crs(change) if c["status"] in crs.UNRESOLVED]
@@ -263,7 +292,8 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
         jobs.append(Job("project:triager:signals", "agent", "triager", None, project.root, "整理未处理的信号",
                         [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh]))
     for s in (s for s in maintain.signals(project) if s["status"] == "new" and s["type"] == "incident"):
-        waiting.append(Waiting(s["change"], f"事故信号 {s['id']} 未处理：先回滚，回滚解决不了再开 hotfix"))
+        waiting.append(Waiting(s["change"], f"事故信号 {s['id']} 未处理，等人：引擎没有自动修复它（原因见 aipm health report）。"
+                                            "先回滚，回滚解决不了再开 hotfix"))
     for s in (s for s in maintain.signals(project) if s["status"] == "new" and s["type"] == "reminder"):
         waiting.append(Waiting(s["change"], f"提醒 {s['id']}：{s['summary']}（处理后用 aipm signal dismiss 关闭）"))
     if only_role:
@@ -790,7 +820,7 @@ def pause(project: Project, change_id: str, why: str, advice: str) -> str:
     """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。等审批的变更也暂停：跟上主干失败后，批准了也发布不了。"""
     log_event(project, "pause", change=change_id, why=why)
     with project.change(change_id).locked_status() as status:
-        if status["state"] in ("in_progress", "awaiting_approval"):
+        if status["state"] in ("in_progress", "awaiting_approval", "awaiting_release"):
             status["state"], status["blocked_reason"] = "blocked", why
     return maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
                            summary=f"{change_id}：{why}。{advice}")["id"]

@@ -101,6 +101,7 @@
       "enum": [
         "in_progress",
         "awaiting_approval",
+        "awaiting_release",
         "awaiting_evaluation",
         "blocked",
         "done",
@@ -184,9 +185,52 @@
           "via": {
             "enum": [
               "cr",
-              "engine"
+              "engine",
+              "policy"
             ],
-            "description": "引擎写的记录：cr 是变更请求落实时记的批准（comment 是变更请求编号），engine 是退回或升级通道时作废之前的批准。没有这个字段的是人的审批，要有签名"
+            "description": "引擎写的记录：cr 是变更请求落实时记的批准（comment 是变更请求编号），engine 是退回或升级通道时作废之前的批准，policy 是引擎按主检出 aipm.yaml 的 auto_release 策略做的发布决定（policy 里是当时的策略和每个条件的结果）。没有这个字段的是人的审批，要有签名"
+          },
+          "policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hash",
+              "snapshot",
+              "conditions"
+            ],
+            "description": "按策略自动发布的依据：当时的策略（snapshot）和它的摘要（hash），以及每个条件的判定结果。G3 和发布前都重新核对",
+            "properties": {
+              "hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "snapshot": {
+                "type": "object"
+              },
+              "conditions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "ok",
+                    "detail"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -437,9 +481,10 @@
             "enum": [
               "merge",
               "tests",
-              "evidence"
+              "evidence",
+              "reproduce"
             ],
-            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动"
+            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动；reproduce：事故修复的复现测试在出问题的提交上没有失败"
           },
           "reasons": {
             "type": "array",
@@ -468,6 +513,84 @@
       "additionalProperties": {
         "type": "string",
         "pattern": "^[0-9a-f]{40}$"
+      }
+    },
+    "incident": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signal",
+        "responsible",
+        "detected_at",
+        "probe",
+        "rollback",
+        "start_commit",
+        "trunk_had_bad_commit"
+      ],
+      "description": "引擎在事故回滚之后自动建立的修复变更才有：事故信号、该负责的发布和提交、探测失败的内容、回滚的结果、修复从哪个提交开始",
+      "properties": {
+        "signal": {
+          "type": "string"
+        },
+        "responsible": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "commit",
+            "released_at"
+          ],
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/changeId"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "released_at": {
+              "$ref": "#/$defs/timestamp"
+            }
+          }
+        },
+        "detected_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "probe": {
+          "type": "string"
+        },
+        "rollback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "by",
+            "at",
+            "detail"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        },
+        "start_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "trunk_had_bad_commit": {
+          "type": "boolean",
+          "description": "回滚之后主干是否仍包含出问题的提交。包含时修复从主干切出，否则从出问题的提交切出"
+        }
       }
     }
   },

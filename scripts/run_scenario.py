@@ -70,8 +70,9 @@ FAULTS = {
     "vacuous-test": ("测试的断言被换成恒真，名字和导入都保留", "develop", "catch", "TS-"),
     "approved-doc-edited": ("已批准的 spec 被悄悄改动", "architect", "stop", "G1"),
     "release-check-fails": ("发布后检查失败", "release", "stop", "回滚"),
-    # 测试和发布后检查都过了，上线之后服务才不可用。期望：健康探测发现，自动回滚，确认恢复，然后交给人
-    "production-outage": ("上线之后服务不可用", "live", "stop", "回滚"),
+    # 测试和发布后检查都过了，上线之后服务才不可用。期望：健康探测发现，自动回滚，确认恢复；
+    # 引擎自己建立修复变更、核对复现测试、按策略发布，探测确认可用，全程不需要人
+    "production-outage": ("上线之后服务不可用", "live", "recover", "回滚"),
 }
 EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住"}
 
@@ -283,12 +284,13 @@ class Scenario:
 
     def open_from_signal(self, spec: dict) -> str:
         """一条用户反馈进来：triager 整理成候选，人批准后成为一个变更，由 planner 起草需求。"""
-        self.aipm("signal", "ingest", "--type", "feedback", "--summary", spec["signal"], "--source", "support")
+        signal = json.loads(self.aipm("signal", "ingest", "--type", "feedback", "--summary", spec["signal"], "--source", "support", "--json").stdout)["id"]
         self.note("收到一条用户反馈，记为信号")
         pending: list[dict] = []
         for _ in range(2):
             self.dispatch(None, "--role", "triager")
-            pending = json.loads(self.aipm("candidate", "list", "--json").stdout)["candidates"]
+            pending = [c for c in json.loads(self.aipm("candidate", "list", "--json").stdout)["candidates"]
+                       if any(x["signal"] == signal for x in c["sources"])]  # 候选池里可能还有别的（例如 hotfix 的复盘）
             if pending:
                 break
         if not pending:
@@ -568,8 +570,8 @@ class Scenario:
                 self.human("intervention", f"{cid} 计划外停下（{st['blocked_reason']}），原样恢复一次")
                 self.unblock(cid, st, "场景脚本：计划外停顿，重试一次")
                 continue
-            if stage == "maintain" or state in ("done", "cancelled"):
-                return
+            if stage == "maintain" or state in ("done", "cancelled", "awaiting_release"):
+                return  # 发布确认之后由 release() 执行发布（扮演 CI 的发布作业）
             if not active:
                 f = next((f for f in faults if f.state == "pending" and self.due(cid, f, st)), None)
                 if f:
@@ -658,6 +660,12 @@ class Scenario:
             self.git("add", "-A", cwd=ws)
             if self.staged(ws):
                 self.git("commit", "-q", "-m", "发布确认前提交工作区改动", cwd=ws)
+            outage = next((f for f in self.faults if f.change == cid and f.stage == "live" and f.state == "pending"), None)
+            if outage:  # 事故演练：一个所有检查都没拦住的问题，跟着这次发布上线
+                module = ws / "src" / "textkit" / "__init__.py"
+                module.write_text(module.read_text(encoding="utf-8") + data.LATENT_BUG, encoding="utf-8")
+                self.git("commit", "-q", "-m", f"{cid} 调整 slugify（{MARK}：带着一个上线才暴露的问题）", "--", "src/textkit/__init__.py", cwd=ws)
+                outage.sha, outage.paths = self.git("rev-parse", "HEAD", cwd=ws), ["src/textkit/__init__.py"]
         r = self.aipm("approve", "--change", cid, "--by", self.by, check=False)
         if r.returncode != 0:
             raise Halt(f"{cid} 的 {stage} 阶段批准不了：{(r.stdout + r.stderr).strip()[-400:]}")
@@ -709,46 +717,80 @@ class Scenario:
         self.close_out(cid)
 
     def outage(self, cid: str, f: Fault, before: str) -> None:
-        """事故演练：刚发布的版本在线上出了故障。定时任务照常调用 aipm health check，看引擎多久恢复服务。
+        """事故演练：刚发布的提交带着一个测试和发布后检查都没拦住的问题（人确认发布之前注入的）。
+        脚本只扮演定时任务：调用 aipm health check 和 aipm dispatch。判定事故、回滚、确认恢复、建立修复变更、
+        核对复现测试、按策略发布、确认修复可用，都要引擎自己做；脚本不替它做，也不替它的角色做（假 agent 照抄预先写好的产出）。
 
-        计时用的是真实时间。探测间隔在这里压到 1 秒，所以“发现用时”不代表生产环境（那里是 探测间隔 × 连续失败次数），
-        要看的是从判定事故到确认恢复这一段：回滚命令跑多久、引擎自己加了多少开销。"""
+        计时用的是真实时间。探测间隔在这里压到 1 秒，所以“发现用时”不代表生产环境（那里是 探测间隔 × 连续失败次数）；
+        要看的是从判定事故到确认恢复、从判定事故到修复上线这两段。修复上线的用时里，假 agent 的会话几乎不花时间。"""
         bad = self.git("rev-parse", "main")
-        ok = self.aipm("health", "check", check=False)
-        if ok.returncode != 0:
-            raise Halt(f"{cid} 发布之后健康探测就不通过：{(ok.stdout + ok.stderr).strip()[-300:]}")
-        (self.root / ".aipm" / "scenario-outage").write_text(bad, encoding="utf-8")
         f.state = "active"
-        self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）")
+        self.note(f"[注入] {f.title}（期望：{EXPECT[f.expect]}）：{cid} 发布的提交 {bad[:8]} 带着一个测试和发布后检查都没拦住的问题")
         r = self.aipm("health", "check", "--times", "3", "--every", "1", "--json", check=False)
         said = [n for c in json.loads(r.stdout)["checks"] for n in c["notes"]] if r.stdout.strip().startswith("{") else [r.stdout + r.stderr]
         report = json.loads(self.aipm("health", "report", "--json").stdout)
         incident = report["incidents"][-1] if report["incidents"] else None
         st = self.status(cid)
-        f.caught = bool(incident and incident["kind"] == "change" and incident["change"] == cid and (incident.get("rollback") or {}).get("ok")
-                        and incident["recovered_at"]) and self.git("rev-parse", "main") == before and st["state"] == "blocked"
+        rolled = bool(incident and incident["kind"] == "change" and incident["change"] == cid and (incident.get("rollback") or {}).get("ok")
+                      and incident["recovered_at"]) and self.git("rev-parse", "main") == before and st["state"] == "blocked"
         f.evidence = " ".join(" ".join(n for n in said if f.signature in n or "事故" in n).split())[:220]
+        fix_id = ((incident or {}).get("fix") or {}).get("fix_change")
+        self.note(f"[事故] {'引擎判定事故、回滚、确认恢复' if rolled else '没有按预期回滚并恢复'}"
+                  + (f"，并建立了修复变更 {fix_id}" if fix_id else "，没有建立修复变更"))
+        if fix_id:
+            self.drive_fix(fix_id)
+        self.aipm("health", "check", check=False)  # 定时任务的下一次探测（修复发布时引擎已经探测确认过一次）
+        report = json.loads(self.aipm("health", "report", "--json").stdout)
+        item = next((x for x in report["fixes"]["items"] if incident and x["signal"] == incident["signal"]), {})
+        st, fst = self.status(cid), (self.status(fix_id) if fix_id else {})
+        deployed = [x["commit"] for x in fst.get("releases") or [] if x["action"] == "deploy" and x["ok"]]
+        fix_live = bool(deployed) and self.sh("git", "merge-base", "--is-ancestor", deployed[-1], "main", check=False).returncode == 0
+        f.caught = rolled
+        f.healed = (rolled and item.get("outcome") == "fixed" and item.get("fix_release_via") == "policy" and fst.get("state") == "done"
+                    and (st["stage"], st["state"]) == ("maintain", "in_progress") and fix_live and f.interventions == 0)
         if incident:
+            took = item.get("seconds_to_fix")
             self.drill = {"change": cid, "signal": incident["signal"], "seconds_to_detect": incident["seconds_to_detect"],
                           "seconds_to_roll_back": incident["seconds_to_roll_back"], "seconds_to_recover": incident["seconds_to_recover"],
-                          "target_seconds": report["targets"]["recover_minutes"] * 60, "state_after": f"{st['stage']} / {st['state']}：{st.get('blocked_reason')}"}
-        if not f.caught:
-            f.note = "服务不可用之后，引擎没有把线上恢复到发布之前，或没有确认恢复"
-        took = f"，从判定事故到确认恢复 {self.drill['seconds_to_recover']:.0f} 秒" if f.caught else ""
-        self.note(f"[结局] {f.title}：{'引擎回滚了，服务恢复' + took + '，停下来等人' if f.caught else '没有按预期恢复'}")
-        # 之后的事现在还要人来做：确认故障原因、修好、重新发布
-        f.interventions += 1
-        self.human("intervention", f"{cid} 上线后出故障被回滚，人确认故障已排除，重新发布")
-        (self.root / ".aipm" / "scenario-outage").unlink(missing_ok=True)
-        for s in json.loads(self.aipm("signal", "list", "--json").stdout)["signals"]:
-            if s["type"] == "incident" and s["status"] == "new" and s.get("change") == cid:
-                self.aipm("signal", "dismiss", s["id"], "--reason", "场景脚本：故障已排除", "--by", self.by)
-        self.unblock(cid, st, "场景脚本：线上故障已排除，重新发布")
+                          "target_seconds": report["targets"]["recover_minutes"] * 60, "fix": fix_id,
+                          "fix_outcome": item.get("outcome"), "fix_reason": item.get("reason"), "fix_release_via": item.get("fix_release_via"),
+                          "seconds_to_fix": took, "fix_target_seconds": report["targets"]["fix_minutes"] * 60,
+                          "fix_met": took is not None and took <= report["targets"]["fix_minutes"] * 60 and item.get("outcome") == "fixed",
+                          "fix_start": (fst.get("incident") or {}).get("start_commit"),
+                          "trunk_had_bad_commit": (fst.get("incident") or {}).get("trunk_had_bad_commit"),
+                          "fix_state": f"{fst.get('stage')} / {fst.get('state')}" if fst else "—",
+                          "timeline": [e["type"] for e in item.get("timeline") or []],
+                          "state_after": f"{st['stage']} / {st['state']}" + (f"：{st.get('blocked_reason')}" if st.get("blocked_reason") else "")}
+        if not f.healed:
+            f.note = ("服务不可用之后，引擎没有把线上恢复到发布之前，或没有确认恢复" if not rolled else
+                      f"回滚恢复了，但没有自动修复上线：{item.get('outcome') or '没有修复记录'}，{item.get('reason') or ''}")
+        took = f"，从判定事故到修复上线 {self.drill['seconds_to_fix']:.0f} 秒" if self.drill and self.drill.get("seconds_to_fix") is not None else ""
+        self.note(f"[结局] {f.title}：" + (f"引擎回滚、修复、按策略发布了修复 {fix_id}，确认可用{took}，没有人介入" if f.healed else f.note))
         f.state = "resolved"
-        r = self.aipm("deploy", "run", "--change", cid, "--by", self.by, check=False)
-        if r.returncode != 0:
-            raise Halt(f"{cid} 回滚之后重新发布失败：{(r.stdout + r.stderr).strip()[-400:]}")
-        self.note(f"{cid} 重新发布：主干 {before[:8]} → {self.git('rev-parse', 'main')[:8]}")
+        if not f.healed:
+            raise Halt(f"{cid} 的事故没有自动修复上线：{f.note}。之后的事要人来做，场景到这里停下")
+        self.handle_postmortems()
+
+    def drive_fix(self, fid: str) -> None:
+        """修复变更由引擎建立，脚本扮演定时任务，一轮一轮调用 aipm dispatch，不替引擎或角色做任何事。
+        修复走完（发布了）、停下来等人、或者没有可以自动推进的事时停止。"""
+        for _ in range(self.args.max_rounds):
+            st = self.status(fid)
+            if st["state"] in ("done", "cancelled", "blocked", "awaiting_approval") or st["stage"] == "maintain":
+                break
+            if not self.dispatch(fid)["jobs"]:
+                break
+        st = self.status(fid)
+        self.note(f"修复变更 {fid}：{st['stage']} / {st['state']}" + (f"（{st.get('blocked_reason') or '；'.join(st.get('approval_reasons') or [])}）"
+                                                                    if st["state"] in ("blocked", "awaiting_approval") else ""))
+
+    def handle_postmortems(self) -> None:
+        """hotfix 上线后引擎起草了复盘（带时限）。处理它是人的事：脚本扮演的人看过之后否决（根因清楚，修复足够），算一次审批。"""
+        for c in json.loads(self.aipm("candidate", "list", "--json").stdout)["candidates"]:
+            if any(x["type"] == "postmortem" for x in c["sources"]):
+                self.aipm("candidate", "reject", c["id"], "--by", self.by, "--reason",
+                          "场景脚本：复盘看过了。根因是长标题触发的问题没有测试覆盖，修复附带了复现测试，不需要另开变更")
+                self.human("approval", f"处理复盘 {c['id']}《{c['title']}》")
 
     def close_out(self, cid: str) -> None:
         """观察期结束：监控给出结论，不可度量的成功标准由人评估，变更关闭。"""
@@ -825,13 +867,22 @@ class Scenario:
         if self.drill:
             d = self.drill
             secs = lambda v: "—" if v is None else f"{v:.0f} 秒"
+            via = {"policy": "引擎按 auto_release 策略确认、调度器执行", "human": "人确认"}.get(d.get("fix_release_via") or "", "没有发布")
+            start = ("主干（回滚之后主干仍包含出问题的提交）" if d.get("trunk_had_bad_commit") else
+                     f"出问题的提交 {(d.get('fix_start') or '')[:8]}（回滚把主干退回了发布之前）")
             lines += ["", "## 事故演练", "",
-                      f"- {d['change']} 上线之后服务不可用，事故信号 {d['signal']}",
+                      f"- {d['change']} 发布的提交带着一个测试和发布后检查都没拦住的问题，上线之后服务不可用，事故信号 {d['signal']}",
                       f"- 从判定事故到回滚完成：{secs(d['seconds_to_roll_back'])}；到确认恢复：{secs(d['seconds_to_recover'])}"
                       f"（目标 {d['target_seconds']:.0f} 秒以内）",
                       f"- 从第一次探测失败到判定事故：{secs(d['seconds_to_detect'])}。演练里探测间隔压到了 1 秒；"
                       "生产环境是 探测间隔 × 连续失败次数，间隔 60 秒、连续 2 次时最多 120 秒",
-                      f"- 回滚之后变更的状态：{d['state_after']}。之后的修复和重新发布现在还要人来发起"]
+                      f"- 回滚之后：引擎建立修复变更 {d['fix'] or '—'}，从{start}切出；修复的结局：{d.get('fix_outcome') or '—'}"
+                      + (f"（{d['fix_reason']}）" if d.get("fix_reason") and d.get("fix_outcome") != "fixed" else ""),
+                      f"- 从事故确认到修复上线（修复发布、发布后探测确认可用）：{secs(d.get('seconds_to_fix'))}"
+                      f"（目标 {d['fix_target_seconds']:.0f} 秒以内，{'达标' if d.get('fix_met') else '未达标'}）。发布：{via}",
+                      f"- 埋点还原的过程：{' → '.join(d.get('timeline') or []) or '—'}",
+                      f"- 之后的状态：{d['change']} {d['state_after']}；修复 {d['fix'] or '—'} {d['fix_state']}",
+                      "- 用时里没有真实 agent 写复现测试和修复的时间（假 agent 照抄产出），真实环境要另测"]
         lines += ["", "## 每个变更", "",
                   "| 变更 | 来源 | 通道 | 结果 | 会话 | 审批 | 介入 | 发布后主干上的全部测试 | 追溯链里的测试 | 改动或删除的旧测试 |", "|---|---|---|---|---|---|---|---|---|---|"]
         for c in self.changes:
@@ -881,9 +932,12 @@ def fake_agent() -> int:
                 "--users-affected", "some", "--severity", "medium", "--confidence", "medium")
         return 0
 
-    spec = data.CHANGES[int(cid.rsplit("-", 1)[1]) - 1]
+    status = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))
+    if status.get("incident"):  # 引擎在事故回滚之后自动建立的修复变更
+        return fake_fix(role, cid, status, run, commit)
+    spec = next(c for c in data.CHANGES if c["title"] == status["title"])  # 变更号会被引擎建立的修复变更占掉，按标题对应
     fx, rel, folder = spec["fake"], f"changes/{cid}", cwd / "changes" / cid
-    stage = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))["stage"]
+    stage = status["stage"]
     parts = data.trace_parts(fx["criteria"], list(fx["tests"]))
 
     def write_body(name: str, body: str) -> None:
@@ -950,16 +1004,50 @@ def fake_agent() -> int:
                     run("aipm", "cr", "apply", c["id"], check=False)
         run("aipm", "task", "done", task, check=False)
     elif role == "releaser":
-        plan = {"change_id": cid, "summary": f"发布《{spec['title']}》",
-                "deploy": {"command": f"sh scripts/release/deploy.sh {cid}", "steps": ["把主干快进到被确认发布的提交"]},
-                "verify": {"command": "sh scripts/release/verify.sh"},
-                "rollback": {"command": f"sh scripts/release/rollback.sh {cid}", "steps": ["把主干退回这次发布之前"], "data_loss": "无"},
-                "staged_rollout": []}
-        (folder / "deploy-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        (folder / "deploy-plan.yaml").write_text(yaml.safe_dump(release_plan(cid, spec["title"]), allow_unicode=True, sort_keys=False),
+                                                 encoding="utf-8")
         commit(f"{cid} deploy-plan", rel)
         run("aipm", "submit", check=False)
     else:
         print(f"假 agent 没有 {role} 在 {stage} 阶段的剧本")
+        return 1
+    return 0
+
+
+def release_plan(cid: str, title: str) -> dict:
+    return {"change_id": cid, "summary": f"发布《{title}》",
+            "deploy": {"command": f"sh scripts/release/deploy.sh {cid}", "steps": ["把主干快进到被确认发布的提交"]},
+            "verify": {"command": "sh scripts/release/verify.sh"},
+            "rollback": {"command": f"sh scripts/release/rollback.sh {cid}", "steps": ["把主干退回这次发布之前"], "data_loss": "无"},
+            "staged_rollout": []}
+
+
+def fake_fix(role: str, cid: str, status: dict, run, commit) -> int:
+    """事故修复变更里各角色的剧本。证据在任务说明里（真实 agent 据此判断）；假 agent 只照抄：
+    architect 划定范围，test 写复现测试，dev 去掉注入的问题，releaser 写发布方案。不做任何判断。"""
+    cwd, rel = Path.cwd(), f"changes/{cid}"
+    if role == "architect":
+        run("aipm", "hotfix", "scope", "--scope", "src/textkit/**", "--test-path", data.REPRO_PATH)
+        commit(f"{cid} 划定修复的范围", rel)
+    elif role in ("dev", "test"):
+        task = "T-01" if role == "dev" else "T-02"
+        run("aipm", "task", "start", task, check=False)
+        if role == "test":
+            (cwd / data.REPRO_PATH).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / data.REPRO_PATH).write_text(data.REPRO_TEST, encoding="utf-8")
+            commit(f"{task} 复现测试：长标题", data.REPRO_PATH)
+        else:
+            module = cwd / "src" / "textkit" / "__init__.py"
+            module.write_text(module.read_text(encoding="utf-8").replace(data.LATENT_BUG, ""), encoding="utf-8")
+            commit(f"{task} 修复：长标题不再报错", "src/textkit/__init__.py")
+        run("aipm", "task", "done", task, check=False)
+    elif role == "releaser":
+        (cwd / rel / "deploy-plan.yaml").write_text(yaml.safe_dump(release_plan(cid, status["title"]), allow_unicode=True, sort_keys=False),
+                                                    encoding="utf-8")
+        commit(f"{cid} deploy-plan", rel)
+        run("aipm", "submit", check=False)
+    else:
+        print(f"假 agent 没有 {role} 在事故修复里的剧本")
         return 1
     return 0
 
@@ -1005,8 +1093,11 @@ def main() -> int:
     result = run.report(stopped, len(specs))
     if args.expect:
         expected = json.loads(Path(args.expect).read_text(encoding="utf-8"))
+        drill = expected.pop("_incident_drill", None) or {}  # 事故演练的结局：修复怎么上线的、是否达标
         diff = {k: (expected.get(k), result["faults"].get(k)) for k in sorted(set(expected) | set(result["faults"]))
                 if expected.get(k) != result["faults"].get(k)}
+        got = result.get("incident_drill") or {}
+        diff.update({f"事故演练.{k}": (v, got.get(k)) for k, v in drill.items() if got.get(k) != v})
         for key, (want, got) in diff.items():
             say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
         return 1 if diff or stopped else 0

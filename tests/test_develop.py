@@ -275,7 +275,7 @@ def test_full_develop_flow_to_deploy(started, monkeypatch):
     assert not (started.root / "src/onboarding/impl.txt").exists()  # 主检出不动
 
     checks = started.check()
-    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip"}
+    assert {k: v["status"] for k, v in checks.items() if k.startswith("V")} == {**{f"V{i}": "pass" for i in range(1, 7)}, "V7": "skip", "V8": "skip", "V9": "pass"}
     code, out = started.run("submit")
     assert code == 0, out
     assert (started.status()["stage"], started.status()["state"]) == ("deploy", "in_progress")

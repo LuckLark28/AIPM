@@ -19,7 +19,7 @@ from .maintain import parse_time, project_lock
 from .repo import Project, append_line, command_env, now, read_jsonl, remove, write_text
 
 DEFAULTS = {"timeout_seconds": 10, "failures_to_alarm": 2, "attribute_within_hours": 24}
-DEFAULT_TARGETS = {"availability_percent": 99.5, "recover_minutes": 5}
+DEFAULT_TARGETS = {"availability_percent": 99.5, "recover_minutes": 5, "fix_minutes": 60}
 
 
 def settings(project: Project) -> dict:
@@ -183,9 +183,43 @@ def report(project: Project, since: str | None = None, until: str | None = None)
         })
     limit = goal["recover_minutes"] * 60
     judged = [i for i in out["incidents"] if i["kind"] == "change"]
+    out["fixes"] = fix_summary(project, since, until, goal["fix_minutes"] * 60)
+    by_signal = {f["signal"]: f for f in out["fixes"]["items"]}
+    for i in out["incidents"]:
+        i["fix"] = by_signal.get(i["signal"])
     out["met"] = {
         "availability": None if out["availability_excluding_infrastructure_percent"] is None
         else out["availability_excluding_infrastructure_percent"] >= goal["availability_percent"],
         "recovery": None if not judged else all(i["seconds_to_recover"] is not None and i["seconds_to_recover"] <= limit for i in judged),
+        "fix": out["fixes"]["met"],
     }
     return out
+
+
+def fix_summary(project: Project, since: str | None, until: str | None, limit: float) -> dict:
+    """从事故确认（判定事故）到修复上线（修复发布、发布之后探测确认可用）的用时，对照目标。
+
+    只看发布引起的事故（健康探测和监控项判定的都算）。分四类：自动修复并达标的、超时的（修好了但超过目标，
+    或还在修、已经超过目标）、交给人的、还在修且没超时的。交给人的不算达标；基础设施故障单独列出，不算引擎的。"""
+    from . import incident  # 避免循环导入
+
+    current = parse_time(until) if until else parse_time(now())
+    items, groups = [], {"fixed_in_time": [], "late": [], "handed_to_human": [], "in_progress": [], "infrastructure": []}
+    for r in incident.records(project):
+        if (since and r["detected_at"] < since) or (until and r["detected_at"] > until):
+            continue
+        took = seconds_between(r["detected_at"], r.get("fix_confirmed_at"))
+        elapsed = (current - parse_time(r["detected_at"])).total_seconds()
+        if r["kind"] == "infrastructure":
+            group = "infrastructure"
+        elif r["outcome"] == "fixed":
+            group = "fixed_in_time" if took is not None and took <= limit else "late"
+        elif r["outcome"] == "handed_to_human":
+            group = "handed_to_human"
+        else:
+            group = "late" if elapsed > limit else "in_progress"
+        groups[group].append(r["signal"])
+        items.append({**r, "seconds_to_fix": took, "group": group, "timeline": incident.timeline(project, r["signal"])})
+    judged = [i for i in items if i["group"] in ("fixed_in_time", "late", "handed_to_human")]
+    return {"target_minutes": limit / 60, "items": items, **groups,
+            "met": None if not judged else all(i["group"] == "fixed_in_time" for i in judged)}

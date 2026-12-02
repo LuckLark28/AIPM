@@ -219,7 +219,7 @@ def test_release_needs_gates_then_a_human_and_is_bound_to_a_commit(deploying, mo
     code, out = deploying.run("approve", "--by", "alice")
     assert code == 0 and "发布已确认" in out
     s = deploying.status()
-    assert (s["stage"], s["state"]) == ("maintain", "in_progress")
+    assert (s["stage"], s["state"]) == ("deploy", "awaiting_release")  # 确认发布不等于已发布
     assert s["approvals"][-1]["artifact"] == "release" and s["approvals"][-1]["commit"] == approved
 
     assert deploying.run("deploy", "ready")[0] == 0

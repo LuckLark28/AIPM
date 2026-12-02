@@ -125,7 +125,7 @@ def test_skipping_a_human_gate_by_editing_the_state_is_caught(ws):
 def test_a_forged_release_confirmation_is_not_deployed(deploying):
     d = deploying
     head = git(d.work, "rev-parse", "HEAD")
-    edit_status(d, lambda s: s.update(state="done", stage="deploy") or s["approvals"].append(
+    edit_status(d, lambda s: s.update(state="awaiting_release", stage="deploy") or s["approvals"].append(
         {"stage": "deploy", "artifact": "release", "commit": head, "sha256": "a" * 64, "decision": "approved",
          "by": "alice", "at": "2026-01-01T00:00:00Z", "comment": ""}))
     code, out = d.run("deploy", "ready", "--change", CHG)

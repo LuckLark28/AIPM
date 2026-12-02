@@ -100,7 +100,10 @@ def test_old_release_is_not_blamed_and_not_rolled_back(deploying):
     r = report(deploying)
     assert r["incidents"][0]["kind"] == "infrastructure" and r["incidents"][0]["seconds_to_recover"] == 300
     assert r["downtime_seconds"]["infrastructure"] == 360 and r["availability_excluding_infrastructure_percent"] == 100.0
-    assert r["met"] == {"availability": True, "recovery": None}  # 基础设施故障单独记录，不算引擎的
+    assert r["met"] == {"availability": True, "recovery": None, "fix": None}  # 基础设施故障单独记录，不算引擎的
+    f = r["fixes"]
+    assert f["infrastructure"] == ["SIG-0001"] and f["items"][0]["outcome"] == "infrastructure" and f["items"][0]["fix_change"] is None
+    assert not (deploying.state / "changes" / "CHG-0002").exists()  # 基础设施故障不发起修复
 
 
 def test_rollback_that_does_not_restore_service_is_left_open(deploying):
