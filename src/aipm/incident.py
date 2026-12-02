@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import proc
 from .maintain import parse_time, project_lock
-from .repo import Change, Project, command_env, git, now, write_text
+from .repo import Change, Project, command_env, git, now
 
 DEFAULTS = {"enabled": False, "reproduce_attempts": 2, "fix_attempts": 3, "max_auto_fixes_per_change": 1}
 FINAL = ("fixed", "handed_to_human", "infrastructure")
@@ -43,7 +43,14 @@ def load(project: Project, signal: str) -> dict | None:
 
 
 def save(project: Project, record: dict) -> dict:
-    write_text(_dir(project) / f"{record['signal']}.json", json.dumps(record, ensure_ascii=False, indent=2))
+    """事故的后续记录唯一的写入途径。流转记录在这里产生：判定时记下内容，之后记每次变化（回滚、恢复、建立修复、上线、确认、交给人）。"""
+    from . import history  # 避免循环导入
+
+    path = _dir(project) / f"{record['signal']}.json"
+    before = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    refs = history._refs(changes=[record.get("change"), record.get("fix_change")], commits=record.get("commit"))
+    history.save(project, path, json.dumps(record, ensure_ascii=False, indent=2),
+                 history.object_events("followup", record["signal"], before, record, refs=refs))
     return record
 
 
@@ -55,6 +62,11 @@ def records(project: Project) -> list[dict]:
 def for_fix(project: Project, change_id: str) -> dict | None:
     """这个变更是哪次事故的修复。"""
     return next((r for r in records(project) if r.get("fix_change") == change_id), None)
+
+
+def history_engine(reason: str):
+    from . import history  # 避免循环导入
+    return history.engine(reason)
 
 
 def log(project: Project, type: str, **fields) -> None:
@@ -101,7 +113,7 @@ def hand_over(project: Project, signal: str, cause: str, reason: str, change_id:
         update(project, signal, notified={"at": now(), "ok": ok})
     original = record.get("change")
     if original and original in project.change_ids():
-        with project.change(original).locked_status() as status:
+        with history_engine(f"事故 {signal} 的自动修复交给人"), project.change(original).locked_status() as status:
             if status["state"] == "blocked":
                 status["blocked_reason"] = (f"已回滚（事故 {signal}），自动修复交给人：{reason}"[:900] +
                                             "。下一步由人决定：查明原因后 aipm resume（人确认过的发布确认仍然有效时回到等待发布，"
@@ -268,7 +280,8 @@ def close_original(project: Project, record: dict) -> list[str]:
     if not original or original not in project.change_ids():
         return []
     change = project.change(original)
-    with change.locked_status() as status:
+    why = f"事故 {record['signal']} 的修复 {record.get('fix_change')} 上线并确认可用，{original} 的改动随之重新上线，引擎收尾"
+    with history_engine(why), change.locked_status() as status:
         if status["stage"] != "deploy" or status["state"] != "blocked":
             return []
         stage, done = _after_deploy(change)
@@ -285,7 +298,7 @@ def after_rollback(project: Project, change: Change) -> list[str]:
     original = record.get("change")
     notes = []
     if original and original in project.change_ids():
-        with project.change(original).locked_status() as status:
+        with history_engine(f"修复 {change.id} 被回滚，{original} 的改动随之下线"), project.change(original).locked_status() as status:
             if status["state"] not in ("cancelled", "blocked"):
                 status["stage"], status["state"] = "deploy", "blocked"
                 status["blocked_reason"] = f"随修复 {change.id} 一起被回滚：线上已退回 {original} 发布之前的版本。下一步由人决定"

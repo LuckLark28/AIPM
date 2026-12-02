@@ -27,7 +27,7 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, health, incident, maintain, policy, release, workspace
+from . import agents, contracts, evals, health, history, incident, maintain, policy, release, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, gates, guard, lanes, md, permissions, review, signing
@@ -122,7 +122,7 @@ def _advance(change: Change, status: dict) -> list[str]:
 
 def _mark_released(change: Change) -> list[str]:
     """发布命令成功、发布后检查通过：离开 deploy。有 maintain 阶段的进入观察，没有的完成。所有通道一样。"""
-    with change.locked_status() as status:
+    with history.because("发布命令成功、发布后检查通过"), change.locked_status() as status:
         if status["stage"] != "deploy" or status["state"] != "awaiting_release":
             return []
         stages = change.lane["stages"]
@@ -358,7 +358,8 @@ def _submit(change: Change) -> tuple[int, dict, str]:
     if stage == "maintain":
         raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run 在观察期结束时给出结论并关闭，不用提交。")
     _require_m1_stage(stage)
-    results = gates.run(change, stage)
+    with history.gate_purpose("submit"):  # 出阶段的闸门结果记进流转记录
+        results = gates.run(change, stage)
     # 待定问题归人回答：只剩它没过时照常提交，转给人；其他闸门没过才退回给角色
     if any(r.status == "fail" and r.id != "D3" for r in results):
         return (1, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
@@ -392,7 +393,8 @@ def _submit(change: Change) -> tuple[int, dict, str]:
             notes.append("回答待定问题：在文档里把 [ ] 改成 [x] 并写上答案，提交后再 aipm approve")
     else:
         notes = [f"{stage} 阶段闸门通过，本阶段无需人工审批", *_advance(change, status)]
-    change.save_status(status)
+    with history.because(f"{stage} 阶段闸门通过，提交"):
+        change.save_status(status)
     if attended:
         sig = status["incident"]["signal"]
         ok = incident.notify_urgent(change.project, change.id, sig, f"事故 {sig} 的修复 {change.id} 等人确认发布：{attended}")
@@ -482,10 +484,14 @@ def cmd_approve(args) -> int:
                         + "\n在文档里把 [ ] 改成 [x] 并写上答案，再运行 aipm approve。答不了、需要重写时用 aipm reject。")
     results = gates.run(change, stage)  # 提交之后文档可能又被改过
     if not gates.passed(results):
+        with history.gate_purpose("approve"):  # 据此拒绝批准：记进流转记录（没有签名，记为没有签名的命令）
+            history.gates(change, stage, results)
         emit(args, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
              f"{change.id} 的 {stage} 阶段闸门现在不通过，无法批准。请驳回后修正。\n{render_results(results)}")
         return 1
     _record(change, status, stage, "approved", args.comment or "", args)
+    with history.gate_purpose("approve"):  # 签名之后再记：批准所依据的这次闸门运行记在审批人名下
+        history.gates(change, stage, results)
     notes = _advance(change, status)
     status["approval_reasons"] = []
     change.save_status(status)
@@ -636,14 +642,49 @@ def cmd_review(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    """重新核对全部审批记录和人的动作日志的签名。供人和 CI 定期运行，发现被改动过的状态。"""
+    """重新核对全部审批记录和人的动作日志的签名，以及流转记录（只追加、从记录重放的流转和状态一致）。
+    供人和 CI 定期运行，发现被改动过的状态。"""
     project = Project(find_project_root())
     problems = [f"{cid}：{p}" for cid in project.change_ids() for p in gates.approval_problems(project.change(cid))[0]]
     problems += [f"人的动作日志 {p}" for p in signing.audit(project)]
+    found, how = history.problems(project)
+    problems += [f"流转记录 {p}" for p in found]
     mode = "已启用签名" if signing.enabled(project) else "未启用签名（approvals.signing: off），只核对了审批是否齐全"
-    emit(args, {"signing": signing.enabled(project), "problems": problems},
-         "\n".join([f"审批核对：{mode}", *problems] if problems else [f"审批核对：{mode}，没有发现问题"]))
+    notes = [f"流转记录：{how}，并从记录重放了每个变更的流转、和 status.yaml 对照"]
+    emit(args, {"signing": signing.enabled(project), "problems": problems, "history_problems": found, "history_checked": how},
+         "\n".join([f"审批核对：{mode}", *notes, *problems] if problems else [f"审批核对：{mode}，没有发现问题", *notes]))
     return 1 if problems else 0
+
+
+def cmd_history(args) -> int:
+    """流转记录原样列出：一个变更，连同顺着引用串起来的来源信号、候选、变更请求、事故和修复变更；不给 --change 时是全部。
+    只是把数据列出来供人和测试核对，不汇总。"""
+    project = Project(find_project_root())
+    rows = history.read(project)
+    if args.change:
+        if args.change not in project.change_ids() and not any(e.get("change") == args.change for e in rows):
+            raise AipmError(f"变更 {args.change} 不存在。")
+        data = history.chain(rows, args.change)
+    else:
+        unrecorded = {}
+        for cid in project.change_ids():
+            mine = [e for e in rows if e.get("change") == cid]
+            if not any(e.get("type") == "created" and e.get("v") for e in mine):
+                unrecorded[cid] = mine[0]["at"] if mine else None
+        data = {"change": None, "changes": project.change_ids(), "objects": [], "unrecorded_before": unrecorded, "events": rows}
+    lines = []
+    if args.change:
+        others = [c for c in data["changes"] if c != args.change]
+        lines.append(f"{args.change} 的流转记录" + (f"，串起来的变更：{'、'.join(others)}" if others else "")
+                     + (f"；信号、候选、变更请求：{'、'.join(data['objects'])}" if data["objects"] else ""))
+    for cid, first in data["unrecorded_before"].items():
+        lines.append(f"（{cid} 在 {first} 之前的流转没有记录：这个变更在引入流转记录之前就有了，之前的不补）" if first else
+                     f"（{cid} 没有任何流转记录：这个变更在引入流转记录之前就有了，之后也没有变化）")
+    for e in data["events"]:
+        obj = e.get("subject") or e.get("change") or "项目"
+        lines.append(f"{e.get('at')}  {obj:<16} {history.who_text(e):<14} {history.describe(e)}")
+    emit(args, data, "\n".join(lines) if data["events"] or lines else "还没有任何流转记录。")
+    return 0
 
 
 def cmd_develop_start(args) -> int:
@@ -887,12 +928,13 @@ def cmd_deploy_ready(args) -> int:
 
 def _escalate(project: Project, change: Change, reason: str, detail: str) -> dict:
     """回滚失败：线上仍然是坏的，又退不回去。记一条事故信号，立即建一个紧急 hotfix 交给 AI 处理。"""
-    sig = maintain.ingest(project, type="incident", source="engine", change=change.id, severity="high",
-                          summary=f"{change.id} 回滚失败，线上仍处于故障状态。回滚原因：{reason}。{detail.splitlines()[0]}")
-    created = _create_change(argparse.Namespace(
-        title=f"紧急：{change.status['title']} 回滚失败", origin="incident", ref=[sig["id"]], lane="hotfix",
-        reason=f"{change.id} 回滚失败，引擎自动发起", by="engine",
-        rollback="attempted", scope=None, test_path=None, auto=True))
+    with history.engine(f"{change.id} 回滚失败，引擎自动发起紧急处理"):
+        sig = maintain.ingest(project, type="incident", source="engine", change=change.id, severity="high",
+                              summary=f"{change.id} 回滚失败，线上仍处于故障状态。回滚原因：{reason}。{detail.splitlines()[0]}")
+        created = _create_change(argparse.Namespace(
+            title=f"紧急：{change.status['title']} 回滚失败", origin="incident", ref=[sig["id"]], lane="hotfix",
+            reason=f"{change.id} 回滚失败，引擎自动发起", by="engine",
+            rollback="attempted", scope=None, test_path=None, auto=True))
     hook_ok = incident.notify_urgent(project, created["change_id"], sig["id"], f"{change.id} 回滚失败，线上仍处于故障状态")
     return {"signal": sig["id"], "hotfix": created["change_id"], "hook_ok": hook_ok}
 
@@ -960,7 +1002,8 @@ def cmd_deploy_run(args) -> int:
             "发布确认之后（aipm approve，或按策略确认）才能发布"
         raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}，不在等待发布的状态。{hint}")
     target = release.target(change) if project.uses_git else None
-    ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里，或找不到要发布的提交", None)
+    with history.gate_purpose("release_recheck"):  # 按策略确认的：发布之前在这个提交上重新运行的闸门记进流转记录
+        ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里，或找不到要发布的提交", None)
     if not ok:
         if target and release.confirmation(status):  # 确认本身用不了了：不只是报错，把状态改对
             raise AipmError(f"{change.id} 不能发布：{why}\n" + _void_confirmation(project, change, why))
@@ -974,7 +1017,8 @@ def cmd_deploy_run(args) -> int:
 def _auto_release(project: Project, change: Change) -> dict:
     """调度器执行引擎按策略确认的发布。发布之前在要发布的提交上把条件重新判定一遍；不满足就转给人确认，用 on_urgent 通知。"""
     target = release.target(change)
-    ok, why, _ = release.ready(change, target) if target else (False, "找不到要发布的提交", None)
+    with history.gate_purpose("release_recheck"):
+        ok, why, _ = release.ready(change, target) if target else (False, "找不到要发布的提交", None)
     if not ok:
         return {"ok": False, "handed_off": True, "note": _void_confirmation(project, change, f"按策略自动发布之前的核对不通过：{why}")}
     ok, notes, _ = _release(project, change, "engine")
@@ -984,7 +1028,8 @@ def _auto_release(project: Project, change: Change) -> dict:
 def _void_confirmation(project: Project, change: Change, why: str) -> str:
     """发布确认再也用不了（等下去也不会好）：作废它，回到 deploy 的进行中，之后照常跟上主干、重新过闸门、重新确认。
     事故的修复：之后的确认只能由人做（policy 的 first_attempt），通知人。返回说明。"""
-    release.void(change, why)
+    with history.engine(f"发布确认作废：{why}"):  # 引擎的决定，不论是在谁的命令里发现的
+        release.void(change, why)
     sig = (change.status.get("incident") or {}).get("signal")
     agents.log_event(project, "release_voided", change=change.id, incident=sig, why=why[:300])
     note = f"{change.id} 的发布确认作废，回到 deploy 的进行中，跟上主干、重新过闸门之后重新确认：{why}"
@@ -1546,6 +1591,11 @@ def cmd_monitor_run(args) -> int:
 def _engine_action(project: Project, job: agents.Job) -> dict:
     """调度器自己执行的确定性动作。不需要 agent。"""
     change = project.change(job.change_id)
+    with history.because(f"调度器：{job.reason}"):
+        return _engine_action_in(project, job, change)
+
+
+def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict:
     try:
         if job.action == "start":
             infos = develop.start(change)
@@ -1555,7 +1605,8 @@ def _engine_action(project: Project, job: agents.Job) -> dict:
         if job.action == "auto_release":
             return {"key": job.key, **_auto_release(project, change)}
         if job.action == "void_release":
-            why = release.unusable(change)
+            with history.gate_purpose("release_recheck"):
+                why = release.unusable(change)
             return {"key": job.key, "ok": True, "note": _void_confirmation(project, change, why) if why else "发布确认仍然有效，不用作废"}
         if job.action == "upgrade_lane":
             found = agents.lane_upgrade(change)
@@ -1582,7 +1633,8 @@ def _catch_up(change: Change) -> dict:
     其余没通过的项照常留给这个阶段的角色（启动它时写进任务说明），审批时也会重新核对。"""
     note = workspace.catch_up(change)
     stage = change.status["stage"]
-    results = gates.run(change, stage)
+    with history.gate_purpose("catch_up"):
+        results = gates.run(change, stage)
     failed = {r.id: r.messages for r in results if r.status == "fail"}
     combined = {k: v for k, v in failed.items() if k in ("R1", "R2")}
     if combined:
@@ -1990,12 +2042,14 @@ def cmd_resume(args) -> int:
         # 发布失败或被回滚后暂停的：发布确认仍然有效（同一个提交、签名和条件都核对得过），回到等待发布；否则回到 deploy 重新准备、重新确认
         latest = release.confirmation(status)
         target = release.target(change)
-        ok, why, _ = release.ready(change, target) if latest and target else (False, "", None)
+        with history.gate_purpose("release_recheck"):
+            ok, why, _ = release.ready(change, target) if latest and target else (False, "", None)
         if ok:
-            with change.locked_status() as locked:
+            with history.because("发布确认仍然有效，回到等待发布"), change.locked_status() as locked:
                 locked["state"] = "awaiting_release"
         elif why:
-            release.void(change, f"恢复时核对不过：{why}")
+            with history.engine(f"恢复时发布确认核对不过，作废：{why}"):
+                release.void(change, f"恢复时核对不过：{why}")
             agents.log_event(change.project, "release_voided", change=change.id, why=why[:300],
                              incident=(status.get("incident") or {}).get("signal"))
         if ok and latest.get("via") == "policy":
@@ -2297,6 +2351,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
     s.set_defaults(func=cmd_stats)
 
+    s = sub.add_parser("history", parents=[common], help="原样列出流转记录：一个变更（连同来源信号、候选、事故和修复变更），或全部")
+    s.add_argument("--change", metavar="CHG", help="只列这个变更和顺着引用串起来的对象；不给时列出全部记录")
+    s.set_defaults(func=cmd_history)
+
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")
     s.add_argument("--apply", action="store_true", help="命中升级规则时直接升级")
@@ -2341,35 +2399,45 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as e:  # 参数不对：调度器代执行待办箱里的命令时，不能让它把调度器也退出了
         return e.code if isinstance(e.code, int) else 2
-    session, code = None, 2
-    try:
-        _own_change_only(args)
-        # guard 是写文件之前的 hook，只读，要快；init 自己建状态目录
-        if args.func not in (cmd_init, cmd_guard_write, cmd_guard_bash, cmd_guard_read):
-            session = store.begin(argv)
-        code = args.func(args)
-    except AipmError as e:
-        print(f"错误：{e}", file=sys.stderr)
-    except OSError as e:
-        if e.errno not in (errno.EPERM, errno.EACCES, errno.EROFS) or not os.environ.get("AIPM_STATE_ROOT"):
+    session, code, error = None, 2, None
+    with history.command(argv) as context:  # 流转记录里的“谁”和“哪条命令”
+        try:
+            _own_change_only(args)
+            # guard 是写文件之前的 hook，只读，要快；init 自己建状态目录
+            if args.func not in (cmd_init, cmd_guard_write, cmd_guard_bash, cmd_guard_read):
+                session = store.begin(argv)
+            code = args.func(args)
+        except AipmError as e:
+            error = str(e)
+            print(f"错误：{e}", file=sys.stderr)
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.EACCES, errno.EROFS) or not os.environ.get("AIPM_STATE_ROOT"):
+                raise
+            # 会话的沙箱只允许它写自己的目录（角色的工作区，或仲裁的材料目录），写不了主检出里的状态。
+            # 把命令记进那个目录的待办箱，调度器在会话结束后替它执行。
+            own = agents.session_dir(Path(os.environ["AIPM_STATE_ROOT"]))
+            if own is None:
+                print(f"错误：无法写入引擎状态（{e}）。", file=sys.stderr)
+            else:
+                agents.enqueue(own, argv)
+                print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
+                code = 0
+        except Exception as e:
+            error = f"{type(e).__name__}：{e}"
             raise
-        # 会话的沙箱只允许它写自己的目录（角色的工作区，或仲裁的材料目录），写不了主检出里的状态。
-        # 把命令记进那个目录的待办箱，调度器在会话结束后替它执行。
-        own = agents.session_dir(Path(os.environ["AIPM_STATE_ROOT"]))
-        if own is None:
-            print(f"错误：无法写入引擎状态（{e}）。", file=sys.stderr)
-        else:
-            agents.enqueue(own, argv)
-            print(f"已记录：aipm {' '.join(argv)}\n这个会话不能直接修改引擎状态，引擎会在会话结束后执行它。不需要重试，继续你的工作。")
-            code = 0
-    finally:
-        # 不论成败都提交：已经写下的状态是事实，不能留在工作区里
-        if session is not None:
-            try:
-                store.finish(session, code)
+        finally:
+            try:  # 命令失败了而它已经写下了一些记录：记一条，读的人知道那些记录属于一条没做完的命令
+                history.failed(context, code, error)
             except AipmError as e:
                 print(f"错误：{e}", file=sys.stderr)
                 code = code or 2
+            # 不论成败都提交：已经写下的状态是事实，不能留在工作区里
+            if session is not None:
+                try:
+                    store.finish(session, code)
+                except AipmError as e:
+                    print(f"错误：{e}", file=sys.stderr)
+                    code = code or 2
     return code
 
 

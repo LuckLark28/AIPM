@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import copy
+import fcntl
 import json
 import os
 import shutil
@@ -148,15 +150,32 @@ TRACE_REST = {
 # ---------- 审批签名 ----------
 # 人的操作要用登记过的密钥签名。测试用一把临时生成的密钥，登记成 alice 和 bob（同一把密钥，--by 从中选）
 
-_key_dir = Path(tempfile.mkdtemp(prefix="aipm-test-key-"))
-atexit.register(lambda: shutil.rmtree(_key_dir, ignore_errors=True))
+# 一次测试运行里的全部进程（并行时的各个 worker）共用一个目录：密钥和仓库快照只建一次。
+# 最先导入这个文件的进程（并行时是主进程，在启动 worker 之前）建目录并负责清理，worker 从环境变量拿到它。
+if "TESTS_SHARED_DIR" not in os.environ:
+    os.environ["TESTS_SHARED_DIR"] = tempfile.mkdtemp(prefix="aipm-test-shared-")
+    atexit.register(shutil.rmtree, os.environ["TESTS_SHARED_DIR"], ignore_errors=True)
+_shared = Path(os.environ["TESTS_SHARED_DIR"])
+
+
+@contextlib.contextmanager
+def _locked(name: str):
+    """同一时间只有一个进程在建 name。别的进程等它建完，然后直接用。"""
+    with open(_shared / f"{name}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def signing_key(name: str = "key") -> tuple[Path, str]:
-    """（私钥文件，公钥）。每个测试进程生成一次。"""
-    key = _key_dir / name
-    if not key.is_file():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"aipm-test-{name}", "-f", str(key)], check=True)
+    """（私钥文件，公钥）。一次测试运行生成一次：快照里登记的是它的公钥，所以各进程要用同一把。"""
+    key = _shared / f"key-{name}"
+    if not Path(f"{key}.pub").is_file():
+        with _locked(f"key-{name}"):
+            if not Path(f"{key}.pub").is_file():
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"aipm-test-{name}", "-f", str(key)], check=True)
     return key, Path(f"{key}.pub").read_text(encoding="utf-8").strip()
 
 
@@ -186,28 +205,20 @@ def _signing(monkeypatch):
 
 # ---------- 仓库快照 ----------
 # 很多测试需要“已经走到某个阶段”的仓库，从头建一次要上百次 git 调用。
-# 每种状态只真正建一次，存成快照；之后的测试直接复制快照。
-
-_snapshots: dict[str, Path] = {}
-
-
-def _cleanup_snapshots() -> None:
-    for path in _snapshots.values():
-        shutil.rmtree(path, ignore_errors=True)
-
-
-atexit.register(_cleanup_snapshots)
-
+# 每种状态在一次测试运行里只真正建一次，存成快照；之后的测试（包括别的并行进程里的）直接复制快照。
 
 def cached_state(name: str, root: Path, build) -> None:
-    """让 root 处于名为 name 的状态。build() 负责从 root 的当前状态走到那个状态，只在第一次被调用。"""
-    snapshot = _snapshots.get(name)
-    if snapshot is None:
-        build()
-        snapshot = Path(tempfile.mkdtemp(prefix=f"aipm-snap-{name}-"))
-        shutil.copytree(root, snapshot, symlinks=True, dirs_exist_ok=True)
-        _snapshots[name] = snapshot
-        return
+    """让 root 处于名为 name 的状态。build() 负责从 root 的当前状态走到那个状态，整次测试运行里只被调用一次
+    （并行时别的进程等它建完，直接复制快照）。"""
+    snapshot = _shared / f"snap-{name}"
+    if not snapshot.is_dir():
+        with _locked(f"snap-{name}"):
+            if not snapshot.is_dir():
+                build()
+                partial = _shared / f"snap-{name}.partial"
+                shutil.copytree(root, partial, symlinks=True)
+                partial.rename(snapshot)  # 改名是原子的：别的进程看到的要么没有，要么是完整的
+                return
     for child in root.iterdir():
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     shutil.copytree(snapshot, root, symlinks=True, dirs_exist_ok=True)
@@ -335,3 +346,47 @@ def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     assert cli.main(["init"]) == 0
     assert cli.main(["new", "--title", "新手引导", "--by", "alice"]) == 0  # 不在 git 仓库里：文档就在项目目录
     return Workspace(tmp_path, capsys)
+
+
+# ---------- 流转记录：每个测试之后核对 ----------
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "tampers_state: 测试直接改了状态文件（模拟绕过引擎的改动），测试之后不核对流转记录")
+    config.addinivalue_line("markers", "legacy_record: 测试模拟引入流转记录之前的项目：核对时允许变更没有建立的记录")
+
+
+def record_problems(root: Path, strict: bool = True) -> list[str]:
+    """一个项目的流转记录：每个变更从记录重放出来的通道、阶段、状态等于 status.yaml 里的；新格式的每一行符合 schema。"""
+    from jsonschema import Draft202012Validator
+
+    from aipm import history
+    from aipm.repo import Project, resource_root
+    schema = json.loads((resource_root() / "schemas" / "event.schema.json").read_text(encoding="utf-8"))
+    validator = Draft202012Validator(schema)
+    project = Project(root)
+    problems = history.replay_problems(project, strict=strict)
+    for n, e in enumerate(history.read(project), 1):
+        if e.get("v"):
+            problems += [f"第 {n} 行（{e.get('type')}）不符合格式：{err.message}" for err in validator.iter_errors(e)]
+    return problems
+
+
+@pytest.fixture(autouse=True)
+def _record_matches_state(request):
+    """保存状态的地方产生流转记录（history.py）。每个测试结束时，对这个测试写过记录的每个项目的每个变更核对一次：
+    从记录重放的流转等于 status.yaml。全部测试走过的代码路径都在核对之内，哪条路径漏记或多记，这里就会失败。"""
+    from aipm import history
+    history.touched.clear()
+    tmp = Path(request.getfixturevalue("tmp_path")) if "tmp_path" in request.fixturenames else None
+    yield
+    if request.node.get_closest_marker("tampers_state"):
+        return
+    strict = not request.node.get_closest_marker("legacy_record")
+    roots = {Path(r).resolve() for r in history.touched}
+    if tmp is not None and tmp.is_dir():  # 也包括只从快照复制、之后没在这个进程里写过记录的项目
+        roots |= {p.resolve() for p in [tmp, *(c for c in tmp.iterdir() if c.is_dir())] if (p / "aipm.yaml").is_file()}
+    problems = []
+    for root in sorted(roots):
+        if (root / "aipm.yaml").is_file() and (root / ".aipm" / "state").is_dir():
+            problems += [f"{root}：{p}" for p in record_problems(root, strict)]
+    assert not problems, "流转记录和状态对不上：\n" + "\n".join(problems[:20])

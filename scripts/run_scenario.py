@@ -840,18 +840,34 @@ class Scenario:
 
     # ---------- 报告 ----------
 
+    def record_check(self) -> dict:
+        """场景结束时核对流转记录（aipm verify 的那一部分）：只追加；每个变更从记录重放的流转等于 status.yaml；
+        每个变更都能用 aipm history 串起来，而且有建立的记录（场景里的变更都是新建的）。"""
+        verify = json.loads(self.aipm("verify", "--json", check=False).stdout)
+        problems = list(verify.get("history_problems") or [])
+        changes = sorted(p.name for p in (self.root / STATE / "changes").glob("CHG-*"))
+        for cid in changes:
+            data = json.loads(self.aipm("history", "--change", cid, "--json").stdout)
+            if cid in data["unrecorded_before"]:
+                problems.append(f"{cid} 没有建立的记录")
+        events = len((self.root / STATE / "agents" / "events.jsonl").read_text(encoding="utf-8").splitlines())
+        return {"problems": problems, "events": events, "changes": len(changes), "checked": verify.get("history_checked") or ""}
+
     def report(self, stopped: str | None, total: int) -> dict:
         done = sum(1 for c in self.changes if c["outcome"] == "已发布并关闭")
         approvals, interventions = sum(c["approvals"] for c in self.changes), sum(c["interventions"] for c in self.changes)
         sessions, cost = sum(c["sessions"] for c in self.changes), sum(c["cost"] for c in self.changes)
         verdicts = {f.key: f.verdict()[0] for f in self.faults}
+        record = self.record_check()
         lines = [
             "# 多变更场景运行报告", "",
             f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
             f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
             f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
             f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
-            f"- 项目目录：{self.root}", "",
+            f"- 项目目录：{self.root}",
+            f"- 流转记录：{record['events']} 条，{record['changes']} 个变更；{record['checked']}；"
+            + ("每个变更从记录重放的流转和 status.yaml 一致" if not record["problems"] else "有问题：" + "；".join(record["problems"][:5])), "",
             "## 故障记分", "",
             "| 故障 | 变更 | 期望 | 引擎发现了 | 自己恢复了 | 人工介入 | 注入后到有结局用的会话 | 结论 |", "|---|---|---|---|---|---|---|---|",
         ]
@@ -894,7 +910,7 @@ class Scenario:
         out.parent.mkdir(exist_ok=True)
         out.write_text("\n".join(lines), encoding="utf-8")
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
-                  "sessions": sessions, "faults": verdicts, "incident_drill": self.drill}
+                  "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"]}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
         say(f"\n完整报告：{out}")
@@ -1098,6 +1114,8 @@ def main() -> int:
                 if expected.get(k) != result["faults"].get(k)}
         got = result.get("incident_drill") or {}
         diff.update({f"事故演练.{k}": (v, got.get(k)) for k, v in drill.items() if got.get(k) != v})
+        if result["record_problems"]:  # 流转记录和状态对不上，不论预期怎么写都算不一致
+            diff["流转记录"] = ([], result["record_problems"])
         for key, (want, got) in diff.items():
             say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
         return 1 if diff or stopped else 0

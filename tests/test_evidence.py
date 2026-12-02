@@ -194,6 +194,7 @@ def v8(ws) -> tuple[str, str]:
     return status, "\n".join(messages)
 
 
+@pytest.mark.legacy_record  # CHG-0000 是直接写进状态目录的旧变更，没有流转记录
 def test_hollowed_earlier_test_is_sent_back_to_the_role_that_owns_the_file(checked, monkeypatch):
     earlier_change(checked)
     commit_file(checked.wt("test"), OLD_FILE, "T-02 顺手整理旧测试", "test_placeholder -\n")  # 旧测试被掏空
@@ -212,6 +213,7 @@ def test_hollowed_earlier_test_is_sent_back_to_the_role_that_owns_the_file(check
     assert "已逐个核对" in v8(checked)[1]
 
 
+@pytest.mark.legacy_record  # CHG-0000 是直接写进状态目录的旧变更，没有流转记录
 def test_earlier_tests_may_change_or_be_replaced_but_not_vanish(checked, monkeypatch):
     earlier_change(checked)
     finish(checked, monkeypatch, REAL)
@@ -232,6 +234,7 @@ def test_earlier_tests_may_change_or_be_replaced_but_not_vanish(checked, monkeyp
     assert v8(checked)[0] == "pass" and checked.check()["G0"]["status"] == "pass"
 
 
+@pytest.mark.legacy_record  # CHG-0000 是直接写进状态目录的旧变更，没有流转记录
 def test_cancelled_changes_and_unverified_tests_are_not_protected(checked, monkeypatch):
     earlier_change(checked, state="cancelled")
     finish(checked, monkeypatch, REAL)

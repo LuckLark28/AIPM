@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aipm.local/schemas/event.schema.json",
+  "title": "流转记录的一行（状态分支的 agents/events.jsonl，第 2 版）",
+  "description": "每条记录至少有时间、类型、谁、哪条命令、版本。旧版本写的行没有 v，不按这个格式核对。规则见 docs/design/02-engine.md 第 18 节。",
+  "type": "object",
+  "required": ["at", "type", "actor", "op", "v"],
+  "properties": {
+    "at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "type": {"type": "string", "minLength": 1},
+    "v": {"const": 2},
+    "op": {"type": "string", "description": "同一条命令写下的记录相同；不在命令里（例如测试直接调用）时是 -"},
+    "cmd": {"type": "string", "description": "命令的名字，例如 aipm cr resolve，不含参数"},
+    "change": {"type": "string", "pattern": "^CHG-\\d{4,}$"},
+    "subject": {"type": "string", "description": "信号、候选、事故的后续记录（按信号）的编号；变更请求是 <变更>/<请求>"},
+    "why": {"type": "string", "maxLength": 400},
+    "actor": {
+      "oneOf": [
+        {"type": "object", "required": ["kind", "name"], "additionalProperties": false,
+         "properties": {"kind": {"const": "role"}, "name": {"type": "string", "minLength": 1}}},
+        {"type": "object", "required": ["kind", "name"], "additionalProperties": false,
+         "properties": {"kind": {"const": "human"}, "name": {"type": "string", "minLength": 1},
+                        "verified": {"const": false, "description": "未启用签名时：名字是自己报的"}}},
+        {"type": "object", "required": ["kind"], "additionalProperties": false,
+         "properties": {"kind": {"enum": ["engine", "unsigned"]}}}
+      ]
+    },
+    "refs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signals": {"type": "array", "items": {"type": "string", "pattern": "^SIG-\\d+$"}},
+        "candidates": {"type": "array", "items": {"type": "string", "pattern": "^CAND-\\d+$"}},
+        "changes": {"type": "array", "items": {"type": "string", "pattern": "^CHG-\\d+$"}},
+        "crs": {"type": "array", "items": {"type": "string", "pattern": "^CHG-\\d+/CR-\\d+$"}},
+        "commits": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"}}
+      }
+    },
+    "from": {"$ref": "#/$defs/place"},
+    "to": {"$ref": "#/$defs/place"}
+  },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "created"}}}, "then": {"required": ["change", "to"]}},
+    {"if": {"properties": {"type": {"const": "transition"}}}, "then": {"required": ["change", "from", "to"]}},
+    {"if": {"properties": {"type": {"const": "approval"}}}, "then": {"required": ["change", "stage", "decision", "artifacts"]}},
+    {"if": {"properties": {"type": {"const": "update"}}}, "then": {"required": ["change", "fields"]}},
+    {"if": {"properties": {"type": {"const": "human"}}}, "then": {"required": ["action"], "properties": {"actor": {"properties": {"kind": {"const": "human"}}}}}},
+    {"if": {"properties": {"type": {"const": "gates"}}},
+     "then": {"required": ["change", "stage", "purpose", "passed", "results"],
+              "properties": {"results": {"type": "array", "items": {"type": "object", "required": ["id", "status"],
+                                                                    "properties": {"note": {"type": "string", "maxLength": 400}}}}}}},
+    {"if": {"properties": {"type": {"enum": ["cr", "signal", "candidate", "followup"]}}}, "then": {"required": ["subject", "fields"]}},
+    {"if": {"properties": {"type": {"const": "command_failed"}}}, "then": {"required": ["code"]}}
+  ],
+  "$defs": {
+    "place": {
+      "type": "object",
+      "required": ["lane", "stage", "state"],
+      "properties": {"lane": {"type": "string"}, "stage": {"type": "string"}, "state": {"type": "string"}}
+    }
+  }
+}

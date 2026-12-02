@@ -46,7 +46,8 @@
 | `aipm lane verify [--apply]` | CI、任何 | 用相对主干的实际改动套通道升级规则和硬限制；`--apply` 时直接升级并回退阶段 |
 | `aipm lane set <lane> --reason` | 人（要签名） | 手动改通道（降级的唯一途径） |
 | `aipm guard write` / `bash` / `read` | hook | 写文件、运行 Bash 命令、读文件之前判断当前角色能不能做（第 14 节） |
-| `aipm verify` | 人、CI | 重新核对全部审批记录和人的动作日志的签名，发现被改动过的状态 |
+| `aipm verify` | 人、CI | 重新核对全部审批记录和人的动作日志的签名；核对流转记录只追加（对照状态分支的 git 历史），并从记录重放每个变更的流转、和 `status.yaml` 对照（第 18 节）。发现被改动过的状态 |
+| `aipm history [--change CHG] [--json]` | 人、CI、测试 | 原样列出流转记录：一个变更，连同顺着引用串起来的来源信号、候选、变更请求、事故和修复变更；不给 `--change` 时列出全部。只列数据，不汇总（第 18 节）。agent 不能运行 |
 | `aipm contract diff [--conformance]` | CI、任何 | 契约相对分叉点的不兼容改动；加 `--conformance` 同时核对实现与契约是否一致 |
 | `aipm eval run [--smoke] [--change]` | CI | 运行 AI 配置回归，结果写入 `.aipm/evals/`。带 `--change` 时结果记在那个变更工作区里的那份配置名下（`R3` 核对的就是它），不带时是主检出里的 |
 | `aipm eval status [--change]` | CI | 当前的 AI 配置是否已有达标的回归结果 |
@@ -440,7 +441,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 | 措施 | 做法 |
 |---|---|
 | 按通道选模型 | `agents.lane_models`：critical 通道全程用 Fable，其余通道用 Opus；planner 和 triager 在定通道之前工作，固定用 Fable（`agents.models`）。一个变更全程一种模型，会话之间才能共用缓存。通道被升级后，之后的会话自动换模型。思考深度仍按角色配（`agents.efforts`） |
-| 埋点 | 每次会话、每个引擎动作、每次暂停或暂缓都往 `.aipm/state/agents/events.jsonl`（状态分支）追加一行：角色、通道、阶段、配置的和实际的模型、思考深度、轮数、用时、token、费用、额度、是否有进展、是否接续、会话后剩余的阻断数。`aipm stats` 把它汇总成三张表：按模型和角色、按变更、需要注意的事（失败、超时、无进展、暂停、审查超过一轮）。换模型或调参数之前先看它 |
+| 埋点 | 每次会话、每个引擎动作、每次暂停或暂缓都往 `.aipm/state/agents/events.jsonl`（状态分支，和状态的流转是同一份记录，第 18 节）追加一行：角色、通道、阶段、配置的和实际的模型、思考深度、轮数、用时、token、费用、额度、是否有进展、是否接续、会话后剩余的阻断数。`aipm stats` 把它汇总成三张表：按模型和角色、按变更、需要注意的事（失败、超时、无进展、暂停、审查超过一轮）。换模型或调参数之前先看它 |
 | 记录每次会话的费用 | 启动命令带 `--output-format json` 时，引擎记下费用、轮数和 token 用量。接续的会话报告的费用是整个会话的累计值（Claude Code 2.1.277 起），引擎减去上次的累计值，只记本次的部分；token 用量和轮数本来就是本次的 |
 | 记录订阅额度的占用 | 启动命令用 `--output-format stream-json --verbose` 时，会话会报告 5 小时和 7 天两个窗口的占用比例。引擎记下最新值，以及每次会话、每个变更让它涨了多少。额度是整个账号共用的，并行的会话和其他客户端的用量都会算进来，单次会话的数只是近似。美元是按 API 单价换算的参考值，订阅账号不按它扣款 |
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
@@ -574,7 +575,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
       signals/reports/CHG-0001.yaml    # 监控报告
       candidates/CAND-0001.yaml
       agents/state.json                # 调度状态（无进展次数、接续的会话、费用、额度）
-      agents/events.jsonl              # 埋点
+      agents/events.jsonl              # 流转记录（含会话和引擎动作的埋点），只追加，第 18 节
       health/probes.jsonl  health/incidents.jsonl  health/open-incident.json
     locks/  agents/{locks,prompts,logs}/  arbitration/  evals/   # 本机的临时文件，不共享（worktrees/ 也是）
 ```
@@ -630,7 +631,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 - 所有角色都在自己的工作区里工作，守卫拦住了它们用文件编辑工具、Bash 和读文件工具碰主检出、状态目录和别的工作区（第 14 节）。守卫是执行前的判定，不是操作系统级的隔离：放行的程序（例如测试命令运行 agent 写的代码）做什么，它管不到（14.5）。
 - 变更、信号、候选的编号仍是“本地最大值加一”（A6）。配置了远端时命令开始前会拉取，撞号的窗口变小，没有消除；撞号会在推送时表现为变基冲突。
 - 健康探测每分钟一次，每次都是一个提交（一天约 1440 个），`probes.jsonl` 只增不减。还没有归档。
-- 埋点只是搬到了能持久、能共享的地方，还不是一份完整的流转记录（F1、F2）。
+- 流转记录（F1–F3）见第 18 节。
 
 ## 13. 每个变更一个工作区
 
@@ -989,7 +990,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 `aipm health report` 对照 `monitoring.health.targets.fix_minutes`（默认 60，和 `availability_percent`、`recover_minutes` 放在一起），把发布引起的事故分成：自动修复并达标的、超时的（修好了但超过目标，或还在修、已经超过目标）、交给人的、还在修且没超时的；基础设施故障单独列出。`met.fix` 只有在有了结论的事故全部“自动修复并达标”时才是达标，交给人的算不达标。经人确认发布的修复也算修好了（有人值守的那条路），报告里写明发布方式。
 
-**埋点**（`agents/events.jsonl`，每条带 `incident`）：`incident`（判定）→ `rollback` → `fix_created` → `reproduction`（`V9` 的结果）→ `fix_developed`（离开 develop）→ `release_decision`（按策略或要人确认，带每个条件的结果）→ `release` → `fix_released` → `fix_confirmed`；走不通时 `handed_to_human`（带原因），原变更收尾时 `original_closed`。`aipm health report --json` 的每条后续记录带着按这些埋点还原的 `timeline`。
+**埋点**（`agents/events.jsonl`，每条带 `incident`）：`incident`（判定）→ `rollback` → `fix_created` → `reproduction`（`V9` 的结果）→ `fix_developed`（离开 develop）→ `release_decision`（按策略或要人确认，带每个条件的结果）→ `release` → `fix_released` → `fix_confirmed`；走不通时 `handed_to_human`（带原因），原变更收尾时 `original_closed`。`aipm health report --json` 的每条后续记录带着按这些埋点还原的 `timeline`。这些埋点和变更的阶段流转、后续记录的每次变化（`followup`）、修复变更的建立（`created`，引用事故信号和原变更）在同一份流转记录里，`aipm history --change <原变更或修复变更>` 把整条路径列出来（第 18 节）。
 
 ### 17.6 “已发布”以发布命令成功为准（D1）
 
@@ -1022,6 +1023,82 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
   - 人：`aipm reject --reason`（要签名）也能用在 `awaiting_release`，撤回一次已经确认、还没执行的发布，人确认的和引擎按策略确认的都一样，记成一条驳回，回到 deploy 的进行中，理由带给 releaser。对事故的修复，这算人介入，之后由人确认。
   - 其余按状态分支的地方：`agents.pause` 也会暂停 `awaiting_release` 的变更；跟上主干只对进行中和等审批的变更做，等待发布的先作废、回到进行中再跟；`aipm cancel` 可以取消等待发布的变更（还没发布，没有东西要撤下）；变更请求只在 develop 阶段能提，等待发布时拒绝；`aipm status` 显示谁在什么时候确认了哪个提交、怎么撤回。
 - **角色会话里能运行 `health check`、`monitor run`**（Bash 守卫拦得住，CLI 自己不拦），而且这时判定的事故会被记成“没有开启自动回滚”。修法：这两个是定时任务的命令，有角色时直接拒绝，原来按 `AIPM_ROLE` 分支的判断去掉了。没有哪个角色需要它们。
+
+## 18. 流转记录
+
+一个需求从来源信号、候选、变更、每个阶段、审批、变更请求、发布，到上线后的事故、回滚和修复变更，每一次状态变化都写进同一份只追加的记录（审查报告 F1、F2、F3）。视图以后做，这里只管数据要全、要对。实现在 `src/aipm/history.py`，格式在 `schemas/event.schema.json`。
+
+### 18.1 放在哪、什么格式
+
+- 就是原来的埋点文件：状态分支的 `agents/events.jsonl`。会话、引擎动作、事故的埋点照旧写在这里，状态的变化也写在这里，不另起一处。它随状态一起提交、推送（12.3、12.4），多台机器各自追加的行用 git 的 `union` 合并。
+- 每行一个 JSON。第 2 版的每一行至少有：`at`（时间）、`type`、`actor`（谁）、`op`（同一条命令写下的行相同）、`v: 2`；有 `cmd`（命令的名字，例如 `aipm cr resolve`，不含参数）。涉及变更的有 `change`；信号、候选、变更请求、事故的后续记录的变化用 `subject` 写明是哪一个（变更请求是 `CHG-0001/CR-001`，事故按信号）；原因写在 `why`；涉及别的对象时写在 `refs`：`signals`、`candidates`、`changes`、`crs`、`commits`。
+- 类型：
+
+| `type` | 什么时候 | 内容 |
+|---|---|---|
+| `created` | 变更建立 | 去向（通道、阶段、状态）、标题、来源，引用来源信号；事故的修复还引用事故信号、原变更和出问题的提交 |
+| `transition` | 变更的通道、阶段或状态变了 | `from`、`to`（各是通道、阶段、状态）、原因；离开等审批时带上当时要人看的原因（`settled`，含要人回答的待定问题） |
+| `approval` | 审批记录新增（批准、驳回、作废、按策略确认） | 阶段、决定、文档、提交、`via`、`by`；签名只存摘要 `audit`（签名的 SHA-256 前 16 位，对照 `audit/human.jsonl`） |
+| `update` | `status.yaml` 其余字段变了（任务、测试、返工、合并进来的提交、发布和回滚记录、事故证据……） | `fields`：逐字段的 `from`/`to`，末尾追加的列表只写追加的项 |
+| `human` | 人做了一件只能由人做的事（签名核对过之后） | `action`（approve、reject、resume、regress、cancel、lane、outcome、candidate、signal、cr、task、hotfix、review、deploy、rollback）、阶段、决定、理由、`audit` |
+| `gates` | 引擎据以行动的一次闸门运行 | 阶段、`purpose`、是否通过、每个闸门的编号、结果、说明（截断）、当时变更工作区的提交 |
+| `cr`、`signal`、`candidate`、`review`、`followup` | 变更请求、信号、候选、审查记录、事故的后续记录新建或变化 | 新建时是内容（截断），之后是 `fields` 的变化；信号引用它说的变更和归入的候选，候选引用来源信号和被批准成的变更，后续记录引用原变更、修复变更和出问题的提交 |
+| `command_failed` | 一条命令写下了记录之后失败了 | 退出码、错误（截断）；读的人据此知道同一个 `op` 的那些记录属于一条没做完的命令。已经写下的状态照样是事实 |
+| 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v` |
+
+- 截断：说明、理由、闸门的输出每段最多 300 字（闸门说明 200 字），列表最多 20 项，写明截断前的长度。不存命令的参数（里面有理由、密钥的路径）、签名和被签的内容。
+
+### 18.2 在哪里产生：保存状态的地方（不靠记性）
+
+状态只有这几个写入途径，记录就在这里产生，不在调用点各加一行：
+
+| 状态 | 唯一的写入途径 | 产生的记录 |
+|---|---|---|
+| `changes/<变更>/status.yaml` | `Change.save_status`（`locked_status` 也经过它） | 和保存前的内容比较：新的审批 → `approval`；通道、阶段或状态变了 → `transition`；其余字段 → `update`；没有变化不记 |
+| 变更请求 | `cr.save` | `cr` |
+| 信号、候选 | `maintain._save` | `signal`、`candidate` |
+| 审查记录 | `review.save` | `review` |
+| 事故的后续记录 | `incident.save` | `followup` |
+
+写的顺序：同一把锁里（变更的锁，同一个线程可以重入），先把新的状态写进临时文件，再追加记录，最后改名。追加失败时状态文件不变、命令失败（“写不了流转记录……状态改动没有写下”），不会悄悄继续；改名是原子的。记录和状态在同一个目录里，随这条命令的同一次状态提交进 git。以后新增的代码路径只要用这些函数保存状态就不会漏记；测试里每个测试结束时都核对一次（18.5）。
+
+原因（`why`）按这个顺序定：进入暂停或取消 → 暂停的原因；进入等审批 → 要审批的原因；有新的审批 → 谁批准、驳回、作废（退回、改通道时顺带作废的审批用人写的理由）；通道变了 → 通道变化的理由；否则是命令给的原因：人的命令用他签名时写的理由，调度器的引擎动作用这件事的说明（“调度器：全部任务完成……”），发布成功是“发布命令成功、发布后检查通过”，等等。
+
+### 18.3 谁
+
+| `actor` | 什么时候 |
+|---|---|
+| `{"kind": "role", "name": "dev"}` | 角色会话里的命令（包括调度器代它执行的待办箱里的命令）。角色来自引擎启动会话时设的 `AIPM_ROLE`，Bash 守卫不让会话改环境变量；`--by` 之类的参数在有角色时不起作用 |
+| `{"kind": "human", "name": "alice"}` | 人签名核对过之后，这条命令里的记录都记在签名对应的审批人名下（同一把密钥登记了几个名字时，`--by` 从中选）。未启用签名时加 `"verified": false` |
+| `{"kind": "engine"}` | `aipm dispatch`、`aipm health check`、`aipm monitor run` 里的一切；以及引擎在别人的命令里自己做的决定：作废发布确认、回滚失败后建立紧急修复、修复上线后把原变更收尾、修复被回滚时重新打开原变更、因为“连续没有进展”“审查谈不拢”等暂停变更、按策略或因变更请求落实记下的审批 |
+| `{"kind": "unsigned"}` | 没有角色、没有签名的命令（人或 CI 运行的 `aipm new`、`aipm submit`、`aipm develop merge`、`aipm signal ingest` 等）：认不出是谁，`--by` 写什么都不当真 |
+
+同一条命令里签名之前写下的记录（例如 `deploy run` 发布前的重新判定）记为 `unsigned`，签名之后的记在人名下，按 `op` 对得上。`aipm approve` 先签名再记它所依据的那次闸门运行。
+
+### 18.4 闸门的每次运行（F3）
+
+引擎据以行动的闸门运行记一条 `gates`：出阶段的 `aipm submit`（包括调度器合并之后的提交，`purpose: submit`）、`aipm approve` 前的重新核对（`approve`）、落实变更请求时 architect 闸门的核对（`cr_apply`）、发布之前按策略的重新判定（`release_recheck`，`deploy run`、调度器执行发布、`resume`、作废检查）、跟上主干之后（`catch_up`）。只是看一眼的不记：`aipm check`、调度器决定该启动谁（包括 `--dry-run`，它不写任何状态）、CI 的 `aipm deploy ready`。调用方用 `history.gate_purpose` 标明用途，`gates.run` 在有用途时记录。
+
+### 18.5 不变量和怎么保证
+
+1. **不靠记性**：见 18.2。`tests/conftest.py` 的自动夹具在每个测试结束时，对这个测试写过记录的项目（和测试的临时目录里的项目）逐个变更从记录重放通道、阶段、状态，要求等于 `status.yaml`、每个变更都有 `created`、每一行符合 schema。直接改状态文件模拟攻击的测试标了 `tampers_state`，模拟旧项目的标了 `legacy_record`。场景脚本结束时用 `aipm verify` 和 `aipm history` 核对一次，写进报告，不一致时 `--expect` 失败。
+2. **只追加**：追加时对文件加排他锁、一次写入；上一行没写完（进程在写到一半时被杀）时另起一行，不接在它后面。`aipm verify` 用一次 `git log -p` 读状态分支上这个文件的全部历史，要求每次提交只在末尾加行（补上换行的那一行例外），工作区里的文件以最近一次提交的内容开头，除最后一行外每行都是完整的 JSON。代价和追加的总量成正比。不在 git 里的状态目录只能核对每行完整。
+3. **不是第二个事实来源**：引擎做决定只读状态文件，从不读记录（有测试：清空记录不影响推进）。记录和状态同锁、同一次写入、同一次提交；写不了记录时命令失败、状态不变。
+4. **并发不丢、不串**：见 2；同一个变更的保存在它的锁里，记录的顺序就是保存的顺序，重放接得上（有测试：多个进程同时追加、同时改同一个变更）。
+5. **能说清是谁**：见 18.3。
+6. **不破坏已有的使用者**：原有埋点的字段不变，`aipm stats`、`incident.timeline`、`aipm health report`、场景报告照常。旧版本写的行（没有 `v`）原样保留、照常读。之前没有的流转不补造：`aipm history` 对没有 `created` 的变更写明“某时之前的流转没有记录”，重放从它第一条有记录的流转开始；什么都没记过的旧变更不核对。
+7. **agent 写不了它**：它在 `.aipm/state/` 下，写入守卫、Bash 守卫、读文件守卫对所有角色拒绝这个目录（12.2，没有改动）；`aipm history` 不在 agent 能运行的命令里（有测试）。
+8. **路径能串起来**：`aipm history --change` 从一个变更出发：一条记录同时提到两个变更（建立修复、修复收尾原变更）就把另一个加进来；一个变更的建立记录引用了已经串进来的事故信号（回滚失败后的紧急变更）也加进来；这些变更的记录提到的信号、候选、变更请求，和这些对象自己的记录提到的（候选的来源信号）一并列出，但不再由信号扩展到它说的别的变更。有测试只靠记录还原两条路径：信号 → 候选 → 变更 → 各阶段 → 发布；发布 → 事故 → 回滚 → 修复变更 → 修复发布 → 原变更收尾。
+
+### 18.6 还没解决的
+
+- 进程在“追加记录”和“改名”之间被杀（一次系统调用的间隙）：记录有、状态没变。下一次这个变更的流转从文件里的状态开始，`aipm verify` 报“中间有没记下的变化”，不自动修复。
+- 能直接写状态分支的人或进程能同时改状态和记录、并改写状态分支的历史（不只是追加一次提交），本地的核对发现不了；配置了远端时远端那一份还在。记录本身没有签名（只有人的动作有）。
+- 最近一次提交之后、还没提交的行被改，git 里没有可以对照的版本。
+- `aipm approve`、`reject`、`submit` 在锁外读 `status.yaml`、在锁里保存（以前就是这样）：同时有别的进程改了同一个变更时会盖掉它的改动，记录会如实记成一次“改回去”的 `update`，记在后保存的那条命令名下。
+- 由角色的命令触发的暂停（测试修复次数用完、变更请求的熔断）记在那个角色名下，原因写明。
+- 按 `at` 是秒级的时间；顺序以文件里的顺序为准。两台机器的记录合并后，对方的行在前、本地的在后，不按时间重排。
+- 记录只增不减，没有归档；`aipm history --change` 每次读整个文件。
 
 ## 10. 实现顺序
 

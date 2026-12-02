@@ -12,8 +12,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import permissions
-from .repo import AipmError, Change, dump_yaml, git, load_yaml, now, schema_errors, sha256
+from . import history, permissions
+from .repo import AipmError, Change, dump_yaml, git, load_yaml, now, schema_errors, sha256, yaml_text
 
 TARGET_LEVEL = {"test": "dispute", "tech-plan": "L1", "contract": "L2", "spec": "L3", "intent": "L4"}
 RANK = {"dispute": 0, "L1": 1, "L2": 2, "L3": 3, "L4": 4}
@@ -38,10 +38,16 @@ def load(change: Change, cr_id: str) -> dict:
 
 
 def save(change: Change, cr: dict) -> None:
+    """变更请求唯一的写入途径。流转记录在这里产生：提出时记下内容，之后记每次变化（裁决、仲裁、落实）。"""
+    from . import history  # 避免循环导入
+
     errs = schema_errors(cr, "change-request")
     if errs:
         raise AipmError(f"引擎内部错误：将要写入的 {cr['id']} 不合法：\n  " + "\n  ".join(errs))
-    dump_yaml(cr, cr_dir(change) / f"{cr['id']}.yaml")
+    path = cr_dir(change) / f"{cr['id']}.yaml"
+    before = load_yaml(path) if path.is_file() else None
+    history.save(change.project, path, yaml_text(cr),
+                 history.object_events("cr", f"{change.id}/{cr['id']}", before, cr, change=change.id))
 
 
 def all_crs(change: Change) -> list[dict]:
@@ -430,7 +436,8 @@ def apply(change: Change, cr_id: str, *, by: str, signed: dict | None = None) ->
                     save(change, cr)
                     raise AipmError(f"契约的改动不向后兼容（{detail}）。"
                                     f"已标记为需要人确认：请由人运行 aipm cr apply {cr_id}。")
-            failures = [r for r in gates.run_stage(change, "architect") if r.status == "fail"]
+            with history.gate_purpose("cr_apply"):  # 落实变更请求时的核对记进流转记录
+                failures = [r for r in gates.run_stage(change, "architect") if r.status == "fail"]
             if failures:
                 raise AipmError("修改后的上游文档没有通过 architect 阶段的闸门：\n  " +
                                 "\n  ".join(f"{r.id} {m}" for r in failures for m in r.messages))

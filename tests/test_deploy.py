@@ -273,6 +273,7 @@ def test_conformance_checks_testids_and_schema_command(deploying):
     assert deploying.check()["R2"]["status"] == "pass"
 
 
+@pytest.mark.tampers_state  # 直接改状态文件里的通道
 def test_critical_release_needs_rollback_and_staged_rollout(deploying):
     assert deploying.check()["R4"]["messages"] == ["当前通道不要求"]
     status_file = deploying.state_dir / "status.yaml"

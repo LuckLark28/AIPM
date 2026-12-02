@@ -13,7 +13,7 @@ import copy
 import hashlib
 
 from . import permissions
-from .repo import AipmError, Change, dump_yaml, load_yaml, now
+from .repo import AipmError, Change, load_yaml, now, yaml_text
 
 LEVELS = ("阻断", "建议")
 DOCS = ("intent.md", "spec.md", "tech-plan.md", "trace.yaml")
@@ -31,7 +31,13 @@ def load(change: Change) -> dict:
 
 
 def save(change: Change, data: dict) -> None:
-    dump_yaml(data, path(change))
+    """审查记录唯一的写入途径。流转记录在这里产生：每次提交审查、意见、回应、确认、结束一轮都记一条变化。"""
+    from . import history  # 避免循环导入
+
+    p = path(change)
+    before = load_yaml(p) if p.is_file() else None
+    history.save(change.project, p, yaml_text(data),
+                 history.object_events("review", None, before if isinstance(before, dict) else None, data, change=change.id))
 
 
 def fingerprint(change: Change) -> str:

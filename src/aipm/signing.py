@@ -151,12 +151,15 @@ def human(project: Project, args, action: str, payload: dict, stage: str | None 
     """以人的身份执行 action 之前调用。返回（审批人的名字，签名记录）；未启用签名时签名记录是 None。
 
     payload 是这次决定的内容（变更、阶段、文档哈希或提交、决定、理由）。时间由这里加上。"""
+    from . import history  # 避免循环导入
+
     by = getattr(args, "by", None)
     if not enabled(project):
         warn_unsigned(action)
         who = by or _git_user() or os.environ.get("USER")
         if not who:
             raise AipmError("无法确定是谁，请用 --by 指定。")
+        history.human_acted(project, who, action, payload, None)
         return who, None
     if not approvers(project):
         raise AipmError("aipm.yaml 的 approvals.approvers 里还没有登记任何审批人，只能由人执行的操作都做不了。"
@@ -178,6 +181,8 @@ def human(project: Project, args, action: str, payload: dict, stage: str | None 
     signed = {"payload": data, "signature": signature}
     append_line(project.state_root / "audit" / "human.jsonl",
                 json.dumps({"by": who, **signed}, ensure_ascii=False))
+    # 流转记录里只记谁、做了什么、签名的摘要（对照 audit/human.jsonl 用），不重复存被签的内容和签名
+    history.human_acted(project, who, action, payload, signed)
     return who, signed
 
 

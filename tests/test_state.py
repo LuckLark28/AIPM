@@ -90,7 +90,8 @@ def test_each_command_commits_once_and_says_what_happened(project, capsys):
                 "--problem", "p", "--proposal", "q", "--by", "alice")[0] == 0
     assert len(commits(project)) == count + 1
     files = git(project / ".aipm" / "state", "show", "--name-only", "--format=", "HEAD").splitlines()
-    assert sorted(files) == ["candidates/CAND-0001.yaml", "signals/SIG-0001.yaml", "signals/SIG-0002.yaml"]
+    # 流转记录和状态在同一次提交里
+    assert sorted(files) == ["agents/events.jsonl", "candidates/CAND-0001.yaml", "signals/SIG-0001.yaml", "signals/SIG-0002.yaml"]
     body = git(project / ".aipm" / "state", "log", "-1", "--format=%B")
     assert "命令：aipm candidate new" in body and "执行者：人或 CI" in body
 
@@ -232,6 +233,7 @@ def test_rejected_push_is_rebased_and_retried(shared, capsys, monkeypatch):
     assert git(remote, "log", "-1", "--format=%s", "aipm-state") == "a 的提交"
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，模拟绕过引擎的改动
 def test_conflicting_push_stops_and_explains(shared, capsys, monkeypatch):
     a, b, remote = shared
     path = a / ".aipm" / "state" / "changes" / "CHG-0001" / "status.yaml"
@@ -282,13 +284,14 @@ def old_layout(root: Path) -> None:
     git(root, "branch", "-D", "aipm-state")
 
 
+@pytest.mark.legacy_record  # 模拟旧版本建起来的项目：它的记录是旧格式，没有建立变更的那一条
 def test_old_layout_is_migrated_once_and_old_files_removed(project, capsys):
     assert aipm(capsys, "new", "--title", "旧项目里的变更", "--by", "alice")[0] == 0
     assert aipm(capsys, "signal", "ingest", "--type", "feedback", "--summary", "x", "--source", "s")[0] == 0
     state_root = project / ".aipm" / "state"
     (state_root / "changes" / "CHG-0001" / "change-requests").mkdir()
     (state_root / "changes" / "CHG-0001" / "change-requests" / "CR-001.yaml").write_text("id: CR-001\n", encoding="utf-8")
-    (state_root / "agents").mkdir()
+    (state_root / "agents").mkdir(exist_ok=True)
     (state_root / "agents" / "state.json").write_text("{}", encoding="utf-8")
     (state_root / "agents" / "events.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
     (state_root / "health").mkdir()

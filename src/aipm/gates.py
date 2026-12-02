@@ -657,16 +657,23 @@ def run(change: Change, stage: str) -> list[Result]:
                 results.append(check(c))
             else:  # 结构不合法时，后面的检查读不到可靠的数据
                 results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
+    _record(change, stage, results)
     return results
+
+
+def _record(change: Change, stage: str, results: list[Result]) -> None:
+    """引擎据以行动的闸门运行（调用方用 history.gate_purpose 标明）记进流转记录；只是看一眼的不记。"""
+    from . import history  # 避免循环导入
+    history.gates(change, stage, results)
 
 
 def run_stage(change: Change, stage: str) -> list[Result]:
     """只运行某个阶段自己的检查（不含 G1）。用于变更请求落实时重新核对上游文档。"""
     c = Context(change)
     structure = g0_structure(c)
-    if structure.status == "fail":
-        return [structure]
-    return [check(c) for check in STAGE_CHECKS.get(stage, [])]
+    results = [structure] if structure.status == "fail" else [check(c) for check in STAGE_CHECKS.get(stage, [])]
+    _record(change, stage, results)
+    return results
 
 
 def passed(results: list[Result]) -> bool:

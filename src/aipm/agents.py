@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, guard, maintain, proc, review, workspace
+from . import develop, gates, guard, history, maintain, proc, review, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -709,12 +709,12 @@ def _events_file(project: Project) -> Path:
 
 
 def log_event(project: Project, type: str, job: Job | None = None, **fields) -> None:
-    """追加一条记录。只追加不修改；在状态分支上，随状态一起提交和共享。"""
-    entry = {"at": now(), "type": type}
+    """追加一条记录。只追加不修改；在状态分支上，随状态一起提交和共享。和状态变化是同一份记录（history.py）。"""
+    entry = {"type": type}
     if job:
         entry.update(key=job.key, change=job.change_id, role=job.role, reason=job.reason)
     entry.update({k: v for k, v in fields.items() if v is not None})
-    append_line(_events_file(project), json.dumps(entry, ensure_ascii=False))
+    history.log(project, entry)
 
 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
@@ -805,7 +805,7 @@ def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] |
 def escalate_review(project: Project, change_id: str, rounds: int, blockers: list[str]) -> str:
     """审查谈不拢：暂停变更，把未解决的阻断意见交给人裁决。"""
     why = f"技术方案审查了 {rounds} 轮仍有 {len(blockers)} 条未解决的阻断意见"
-    with project.change(change_id).locked_status() as status:
+    with history.engine(why), project.change(change_id).locked_status() as status:
         if status["state"] == "in_progress":
             status["state"], status["blocked_reason"] = "blocked", why
     log_event(project, "pause", change=change_id, why=why, blockers=blockers)
@@ -819,7 +819,7 @@ def escalate_review(project: Project, change_id: str, rounds: int, blockers: lis
 def pause(project: Project, change_id: str, why: str, advice: str) -> str:
     """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。等审批的变更也暂停：跟上主干失败后，批准了也发布不了。"""
     log_event(project, "pause", change=change_id, why=why)
-    with project.change(change_id).locked_status() as status:
+    with history.engine(why), project.change(change_id).locked_status() as status:
         if status["state"] in ("in_progress", "awaiting_approval", "awaiting_release"):
             status["state"], status["blocked_reason"] = "blocked", why
     return maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
@@ -831,7 +831,7 @@ def stall(project: Project, job: Job, count: int) -> str:
     why = f"连续 {count} 次没有进展：{job.role or '引擎'}（{job.reason}）"
     log_event(project, "pause", job, why=why)
     if job.change_id:
-        with project.change(job.change_id).locked_status() as status:
+        with history.engine(why), project.change(job.change_id).locked_status() as status:
             if status["state"] == "in_progress":
                 status["state"], status["blocked_reason"] = "blocked", why
     sig = maintain.ingest(project, type="reminder", source="engine", change=job.change_id, severity="high",

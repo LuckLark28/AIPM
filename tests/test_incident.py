@@ -390,6 +390,7 @@ def submit_as_releaser(ws, monkeypatch) -> tuple[int, str]:
 
 # ---------- 第二轮（检查时实测出来的）：人介入过、尝试发布过之后，策略不再绕过人 ----------
 
+@pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_after_a_human_rejects_the_release_policy_never_confirms_it(outage, monkeypatch):
     ws = outage
     incident_and_rollback(ws)
@@ -412,6 +413,7 @@ def test_after_a_human_rejects_the_release_policy_never_confirms_it(outage, monk
     assert dispatch(ws, "--change", FIX)[0]["results"][0]["ok"] is False and not status_of(ws, FIX).get("releases")
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_a_policy_decision_is_used_for_one_release_attempt_only(outage, monkeypatch):
     """按策略发布的修复又引起事故、被回滚、交给人。人恢复它：不能回到等待发布、原样再自动发布一次。"""
     ws = outage
@@ -607,6 +609,7 @@ def write_status(ws, cid: str, edit) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_a_forged_policy_decision_on_an_ordinary_change_is_rejected(deploying):
     ws = deploying
     head = git(ws.work, "rev-parse", "HEAD")
@@ -626,6 +629,7 @@ def test_a_forged_policy_decision_on_an_ordinary_change_is_rejected(deploying):
     (lambda r: r.update(decision="rejected"), "只会确认发布"),
     (lambda r: r.update(sha256="0" * 64), "提交和哈希对不上"),
 ])
+@pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_tampered_policy_records_do_not_count(outage, monkeypatch, tamper, expected):
     ws = outage
     incident_and_rollback(ws)
@@ -640,6 +644,7 @@ def test_tampered_policy_records_do_not_count(outage, monkeypatch, tamper, expec
     assert g3["status"] == "fail" and any(expected in m for m in g3["messages"]), g3
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_a_forged_decision_whose_facts_are_false_is_caught_before_release(outage, monkeypatch):
     """记录写得天衣无缝（来源确实是事故、条件都写着满足、是第一条确认），但事实不满足：复现测试在出问题的提交上也通过。
     G3 只做不运行测试的核对，看不出来；发布之前的重新判定拦住它，作废确认、回去重新确认。"""

@@ -123,6 +123,11 @@ def writes() -> int:
     return _writes
 
 
+def count_write() -> None:
+    global _writes
+    _writes += 1
+
+
 def write_text(path: Path, text: str) -> None:
     """先写临时文件再改名：并发读取的一方只会看到完整的旧版本或新版本，不会读到写了一半的文件。"""
     global _writes
@@ -163,8 +168,37 @@ def read_jsonl(path: Path) -> list[dict]:
     return rows
 
 
+def yaml_text(data) -> str:
+    return yaml.dump(data, Dumper=_Dumper, allow_unicode=True, sort_keys=False, default_flow_style=False)
+
+
 def dump_yaml(data, path: Path) -> None:
-    write_text(path, yaml.dump(data, Dumper=_Dumper, allow_unicode=True, sort_keys=False, default_flow_style=False))
+    write_text(path, yaml_text(data))
+
+
+_held = threading.local()  # 这个线程持有的变更锁：同一个线程里嵌套的读-改-写不会自己等自己
+
+
+@contextmanager
+def held_lock(path: Path):
+    """排他的文件锁，同一个线程里可以重入。"""
+    held = _held.__dict__.setdefault("paths", {})
+    key = str(path)
+    if held.get(key):
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
 
 
 @lru_cache(maxsize=None)
@@ -323,19 +357,26 @@ class Change:
         return load_yaml(self.state_dir / "status.yaml")
 
     def save_status(self, status: dict) -> None:
+        """保存 status.yaml，这是它唯一的写入途径。流转记录在这里产生（history.status_events）：
+        和保存前的内容比较，阶段或状态变了记一条流转，新的审批、其余字段的变化各记一条，和状态在同一把锁里、同一次写入里。"""
+        from . import history  # 避免循环导入
+
         status["updated_at"] = now()
         errs = schema_errors(status, "status")
         if errs:
             raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
-        dump_yaml(status, self.state_dir / "status.yaml")
+        path = self.state_dir / "status.yaml"
+        with self._lock():
+            before = load_yaml(path) if path.is_file() else None
+            history.save(self.project, path, yaml_text(status), history.status_events(self.id, before, status))
+
+    def _lock(self):
+        return held_lock(self.project.root / ".aipm" / "locks" / f"{self.id}.lock")
 
     @contextmanager
     def locked_status(self):
         """读-改-写 status.yaml 的互斥区。多个 agent 会并发更新任务状态。"""
-        lock_dir = self.project.root / ".aipm" / "locks"
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        with (lock_dir / f"{self.id}.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with self._lock():
             status = self.status
             yield status
             self.save_status(status)

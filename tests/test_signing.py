@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import yaml
 
 from aipm import agents
@@ -115,6 +116,7 @@ def test_changing_what_was_signed_breaks_the_signature(ws):
     assert any("不是 aipm.yaml 里登记的审批人" in m for m in ws.check()["G3"]["messages"])
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，模拟绕过引擎的改动
 def test_skipping_a_human_gate_by_editing_the_state_is_caught(ws):
     ws.to_plan_filled()
     edit_status(ws, lambda s: s.update(stage="design"))  # 没有批准就把阶段改成 design
@@ -122,6 +124,7 @@ def test_skipping_a_human_gate_by_editing_the_state_is_caught(ws):
     assert result["status"] == "fail" and any("plan 阶段要人批准，但没有任何审批记录" in m for m in result["messages"])
 
 
+@pytest.mark.tampers_state  # 直接改状态文件，模拟绕过引擎的改动
 def test_a_forged_release_confirmation_is_not_deployed(deploying):
     d = deploying
     head = git(d.work, "rev-parse", "HEAD")
@@ -220,6 +223,7 @@ def test_register_helper_keeps_two_names_on_one_key(ws):
 
 # ---------- 第二轮 ----------
 
+@pytest.mark.tampers_state  # 直接改状态文件，模拟绕过引擎的改动
 def test_engine_marked_records_can_only_supersede(ws):
     """不带签名、标成引擎写的批准不算数：via: engine 只能是“作废”。"""
     ws.to_design_filled()

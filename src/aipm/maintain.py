@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import proc
-from .repo import AipmError, Change, Project, command_env, dump_yaml, load_yaml, now, schema_errors
+from .repo import AipmError, Change, Project, command_env, dump_yaml, load_yaml, now, schema_errors, yaml_text
 
 SIGNAL_TYPES = ("metrics", "feedback", "ticket", "incident", "postmortem", "reminder")
 USERS = {"few": 1, "some": 2, "most": 3, "unknown": 1}
@@ -46,11 +46,21 @@ def _next_id(directory: Path, prefix: str) -> str:
 
 
 def _save(project: Project, kind: str, item: dict) -> None:
+    """信号和候选唯一的写入途径。流转记录在这里产生：新建时记下内容，之后记变化（例如信号归入候选、候选被批准成了哪个变更）。"""
+    from . import history  # 避免循环导入
+
     schema, directory = ("signal", "signals") if kind == "signal" else ("candidate", "candidates")
     errs = schema_errors(item, schema)
     if errs:
         raise AipmError(f"引擎内部错误：将要写入的 {item['id']} 不合法：\n  " + "\n  ".join(errs))
-    dump_yaml(item, project.state_root / directory / f"{item['id']}.yaml")
+    path = project.state_root / directory / f"{item['id']}.yaml"
+    before = load_yaml(path) if path.is_file() else None
+    if kind == "signal":
+        refs = history._refs(changes=item.get("change"), candidates=item.get("candidate"))
+    else:  # 只引用被批准成的变更：related.changes 是“相关的”，不是这个候选的去向
+        refs = history._refs(signals=[s["signal"] for s in item.get("sources") or []],
+                             changes=(item.get("decision") or {}).get("change_id"))
+    history.save(project, path, yaml_text(item), history.object_events(kind, item["id"], before, item, refs=refs))
 
 
 def _load_all(project: Project, directory: str, prefix: str) -> list[dict]:
