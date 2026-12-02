@@ -100,6 +100,81 @@
           "minLength": 1
         }
       }
+    },
+    "question": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "text",
+        "at",
+        "answer"
+      ],
+      "description": "项目级的角色（triager）用 aipm escalate 上报给人的问题（没有变更可以暂停，问题记成这条提醒）。人用 aipm answer <信号> 回答（要签名）；回答之前不再启动这个角色，回答带进它下一次的任务说明",
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "answer": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "by",
+                "at",
+                "text"
+              ],
+              "properties": {
+                "by": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "at": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "delivered": {
+                  "type": "boolean",
+                  "description": "已经带进了这个角色的一次会话"
+                },
+                "signed": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "payload",
+                    "signature"
+                  ],
+                  "properties": {
+                    "payload": {
+                      "type": "string"
+                    },
+                    "signature": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
     }
   }
 }

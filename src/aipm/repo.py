@@ -362,6 +362,8 @@ class Change:
         from . import history  # 避免循环导入
 
         status["updated_at"] = now()
+        if status.get("state") != "blocked":
+            status.pop("paused", None)  # 暂停记录只在暂停时有意义（handoff.pause 写下它），解除暂停的各条路径不用各自去掉
         errs = schema_errors(status, "status")
         if errs:
             raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))

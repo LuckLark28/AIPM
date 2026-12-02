@@ -101,8 +101,72 @@ def without_the_change(change: Change, dest: Path) -> bool:
     return True
 
 
-def check(change: Change) -> tuple[str, list[str]]:
-    """返回（pass | fail | skip，说明）。每条针对某个测试的说明都以它的 ID 开头，调度器据此找到该退回给谁。"""
+def times(change: Change) -> int:
+    """“必须失败”的核对在同一份代码上运行几次：1 + flaky_tests.reruns。"""
+    from . import flaky  # 避免循环导入
+    return 1 + flaky.settings(change.project)["reruns"]
+
+
+def repeat(change: Change, cwd: Path, paths: list[str], count: int) -> tuple[list[dict[str, str]] | None, str]:
+    """在同一份代码上运行 count 次，不因为通过或失败提前停。返回（每次的逐用例结果，出错时的说明）。"""
+    runs = []
+    for _ in range(count):
+        cases, error = run(change, cwd, paths)
+        if cases is None:
+            return None, error
+        runs.append(cases)
+    return runs, ""
+
+
+def outcomes(runs: list[dict[str, str]], keys: list[str], failed_when) -> tuple[int, int]:
+    """一个登记的测试（它的这些用例）在每次运行里的结果：（失败的次数，没失败的次数）。failed_when(这次的结果, 用例) 判定这次算不算失败。"""
+    bad = sum(1 for cases in runs if failed_when(cases, keys))
+    return bad, len(runs) - bad
+
+
+def unstable_line(test_id: str, where: str, bad: int, good: int, extra: str = "") -> str:
+    return (f"{test_id}：在{where}上时过时不过（同一份代码运行 {bad + good} 次，失败 {bad} 次、通过 {good} 次）。"
+            "测试本身不稳定，不能当作证据：既不算失败，也不算通过。找出不稳定的原因（时间、顺序、随机数、共享状态、外部依赖），"
+            "改到每次结果都一样" + extra)
+
+
+def _rerun_now(change: Change, root: Path, paths: list[str], first: dict[str, str], suite_passed: bool | None,
+               tests: list[dict], findings: list[dict] | None, gate: str, head: str | None) -> tuple[str, list[str]] | None:
+    """当前代码上有用例没有通过。测试命令（V2）也没过时那是 V2 的事，这里不下结论（返回 skip）；
+    V2 过了（包括以前的测试偶发、被放过），这次登记的测试却没过：重跑区分稳定失败和偶发，都不放过（审查报告 C6）。"""
+    if suite_passed is not True:
+        return "skip", ["有用例没有通过（见 V2）。通过之后再核对"]
+    more, error = repeat(change, root, paths, times(change) - 1)
+    runs = [first, *(more or [])]
+    errors = []
+    for t in tests:
+        keys = sorted({k for cases in runs for k in cases if case_pattern(t["id"]).search(k)})
+        if not keys:
+            continue
+        bad, good = outcomes(runs, keys, lambda cases, ks: any(cases.get(k) == "failed" for k in ks))
+        if not bad:
+            continue
+        if good:
+            errors.append(unstable_line(t["id"], "当前代码", bad, good, "。测试命令（V2）通过了，但这个登记的测试单独运行时时过时不过"))
+            if findings is not None:
+                findings.append({"gate": gate, "test": t["id"], "file": t["path"], "commit": head, "failed": bad, "passed": good,
+                                 "own": True, "verdict": "sent_back", "where": "变更的工作区"})
+        else:
+            errors.append(f"{t['id']}：单独运行登记的测试文件时没有通过（{bad} 次都失败），测试命令（V2）却通过了。"
+                          f"核对测试命令是否包含 {t['path']}，以及测试是否依赖运行顺序")
+    if not errors:  # 失败的用例不属于任何登记的测试：同一批文件里的别的用例
+        failing = "、".join(k.split("::", 1)[-1] for k, v in first.items() if v == "failed")
+        return "fail", [f"登记的测试文件里有不属于任何登记测试的用例没有通过，测试命令（V2）却通过了：{failing[:300]}"
+                        + (f"。重跑时出错：{error[:200]}" if error else "")]
+    return "fail", errors
+
+
+def check(change: Change, suite_passed: bool | None = None, findings: list[dict] | None = None) -> tuple[str, list[str]]:
+    """返回（pass | fail | skip，说明）。每条针对某个测试的说明都以它的 ID 开头，调度器据此找到该退回给谁。
+
+    suite_passed：同一次闸门运行里测试命令（V2）过没过；不知道时是 None。findings：观察到的偶发失败放进这里，由引擎记下。
+    “改动之前”的那一边是“必须失败”（或“必须通过”）的核对，按“稳定才算数”的规则（02-engine.md 19.3）：
+    在同一份代码上运行 1 + flaky_tests.reruns 次，每次都失败才算失败，每次都通过才算通过，有失败有通过算不稳定，都不能当作证据。"""
     config = change.project.config
     trace = change.trace or {}
     tests = trace.get("tests") or []
@@ -117,11 +181,12 @@ def check(change: Change) -> tuple[str, list[str]]:
         return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法摆出改动之前的代码"]
 
     paths = list(dict.fromkeys(t["path"] for t in tests))
+    head = git(root, "rev-parse", "HEAD")
     now, error = run(change, root, paths)
     if now is None:
         return "fail", [error]
     if "failed" in now.values():
-        return "skip", ["有用例没有通过（见 V2）。通过之后再核对"]
+        return _rerun_now(change, root, paths, now, suite_passed, tests, findings, "V7", head)
 
     errors, mine = [], {}
     for t in tests:
@@ -139,20 +204,28 @@ def check(change: Change) -> tuple[str, list[str]]:
             tree = Path(tmp) / "tree"
             if not without_the_change(change, tree):
                 return "fail", ["导出改动之前的代码失败（git archive）"]
-            before, error = run(change, tree, paths)
-        if before is None:
+            befores, error = repeat(change, tree, paths, times(change))
+        if befores is None:
             return "fail", ["在改动之前的代码上运行测试：" + error]
         for t in tests:
             cases = mine.get(t["id"])
             if not cases:
                 continue
             names = "、".join(k.split("::", 1)[1] for k in cases[:5])
-            unchanged = all(before.get(k) == "passed" for k in cases)
+            # 一次运行里“没有全部通过”就算这次失败了（和以前一样：导入失败、用例不见了也算）
+            bad, good = outcomes(befores, cases, lambda before, ks: not all(before.get(k) == "passed" for k in ks))
             expected = expectation(t, trace)
-            if expected == "fail" and unchanged:
-                errors.append(f"{t['id']}：在没有这次改动的代码上也全部通过（{names}），没有验证到这次要求的行为。"
+            if bad and good:
+                errors.append(unstable_line(t["id"], "没有这次改动的代码", bad, good,
+                                            "。改动之前应当" + ("失败" if expected == "fail" else "通过") + "的核对因此不成立"))
+                if findings is not None:
+                    findings.append({"gate": "V7", "test": t["id"], "file": t["path"], "commit": head, "failed": bad, "passed": good,
+                                     "own": True, "verdict": "sent_back", "where": "改动之前的代码"})
+            elif expected == "fail" and not bad:
+                errors.append(f"{t['id']}：在没有这次改动的代码上也全部通过（{names}"
+                              + (f"，运行了 {good} 次" if good > 1 else "") + "），没有验证到这次要求的行为。"
                               "断言要能区分改动前后。只有当它本来就是为了保护已有行为时，才在 trace.yaml 里登记 baseline: pass")
-            elif expected == "pass" and not unchanged:
+            elif expected == "pass" and not good:
                 errors.append(f"{t['id']}：登记为保护已有行为（baseline: pass），但在改动之前的代码上没有通过（{names}）")
     if errors:
         return "fail", errors

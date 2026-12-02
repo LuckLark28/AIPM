@@ -33,6 +33,22 @@ commands:
   export_openapi: ""
   # 核对实际的库结构是否符合 contracts/schema.sql，退出码为 0 即一致（闸门 R2）
   check_schema: ""
+  # test 也可以把逐个用例的结果写成 JUnit XML：命令里写 {report}，或写到环境变量 AIPM_TEST_REPORT 指的文件，
+  # 例如 "pytest -q --junitxml={report}"。写了，测试偶发失败时引擎能分出是哪个测试（见下面的 flaky_tests）；
+  # 不写也照样按退出码判定，只是偶发失败时分不清是哪个测试，一律交给人
+
+# 测试的偶发失败（时过时不过）。测试命令（V2、R1）失败时，引擎在同一个提交、同一个工作区里重跑，区分稳定失败和偶发失败：
+# - 重跑之后一次都没通过：稳定失败，和以前一样（develop 退回 dev；deploy 交给人）。稳定失败永远不会被判成偶发。
+# - 失败过、重跑又通过了：偶发。这次变更自己新写或改过的测试偶发，是这次变更的问题，退回写它的角色（deploy 阶段交给人），不放过；
+#   以前就有的测试偶发，不退回，记下来、发提醒给人（aipm status、aipm stats 里看得到），变更照常继续；
+#   同一个测试偶发的次数超过 max_per_test 后不再放过，交给人；分不清是哪个测试（没有逐用例的结果）的，交给人。
+# “必须失败”的核对（V7 在改动之前的代码上、V9 在出问题的提交上）在同一份代码上运行 1 + reruns 次：每次都失败才算失败，
+# 每次都通过才算通过，有失败有通过算不稳定（测试本身不可靠，退回写它的角色）。发布后检查、健康探测不重跑，它们有自己的阈值。
+# 规则和理由见 docs/design/02-engine.md 19.3
+flaky_tests:
+  reruns: 2                      # 测试命令失败后，在同一个提交上最多再跑几次；0 表示不重跑（只跑一次定结论）
+  max_seconds: 900               # 重跑（连同第一次）最多花多少秒，超过就不再重跑，按已有的结果判定
+  max_per_test: 2                # 同一个以前就有的测试被判为偶发、放过的次数上限（所有变更合起来算）；超过后交给人
 
 # 实现与契约的一致性检查。契约存在却没法核对时闸门会失败；确实不核对的，在这里写明
 conformance:
@@ -102,7 +118,7 @@ always_deny:
   - "@ai_config"
   - ".github/**"
 
-# 人的操作要签名：批准、驳回、发布、回滚、恢复、退回、取消、指定通道、评估成功标准、批准或否决候选、忽略事故信号，
+# 人的操作要签名：批准、驳回、发布、回滚、恢复、退回、取消、指定通道、评估成功标准、批准或否决候选、忽略事故信号、回答角色上报的问题，
 # 以及人代角色裁决变更请求、改任务状态、裁决审查意见。签名用审批人自己的 SSH 密钥（ssh-keygen -Y sign），agent 会话拿不到。
 # 引擎在每次过闸门（G3）和发布之前重新核对审批的签名：直接写进状态文件的审批不算数，闸门也不通过。
 # 人运行这些命令时用 --key <私钥文件>（或在 ssh-agent 里的密钥对应的公钥文件），或设置环境变量 AIPM_SIGNING_KEY。
@@ -113,7 +129,7 @@ approvals:
   signing: required
   # 每人一项。name：字母、数字、. _ @ -；key：公钥（cat ~/.ssh/id_ed25519.pub）；
   # can：能做的事，all 表示全部，或列出 approve、reject、deploy、rollback、resume、regress、cancel、lane、outcome、candidate、
-  # signal、cr、task、hotfix、review；只允许批准某个阶段写 approve:deploy 这样的形式。
+  # signal、cr、task、hotfix、review、answer（回答角色上报的问题，见 aipm escalate）；只允许批准某个阶段写 approve:deploy 这样的形式。
   # 例如：
   #   - name: alice
   #     key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop"
@@ -228,7 +244,8 @@ agents:
 # 以下数值都是起步值，按实际数据调整
 thresholds:
   test_fix_attempts: 3           # dev 修复同一个失败测试的最多次数
-  max_rework_rounds: 3           # 合并前核对不过或合并后测试不过时，同一个角色最多被退回返工几次；用完后变更暂停，交给人
+  max_rework_rounds: 3           # 同一个角色最多被退回返工几次：develop 合并前核对不过、合并后闸门不过；plan、design、architect、deploy
+                                 # 的角色带着它该修的闸门失败被再次启动（第一次是起草，不算）。用完后变更暂停，交给人
   max_review_rounds: 3           # 技术方案审查这么多轮后仍有未解决的阻断意见，就暂停并交给人裁决
   max_disputes_per_test: 1       # 同一个测试被争议超过这个次数就转人工
   l2_plus_cr_limit: 3            # L2 及以上的 CR 超过这个数就熔断

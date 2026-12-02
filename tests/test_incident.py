@@ -430,9 +430,9 @@ def test_a_policy_decision_is_used_for_one_release_attempt_only(outage, monkeypa
     f = status_of(ws, FIX)
     assert (f["stage"], f["state"]) == ("deploy", "in_progress") and f["approvals"][-1]["decision"] == "superseded"
     [job] = dispatch(ws, "--dry-run", "--change", FIX)[0]["jobs"]
-    assert job["role"] == "releaser"  # 不是 auto_release
-    code, out = submit_as_releaser(ws, monkeypatch)
-    assert status_of(ws, FIX)["state"] == "awaiting_approval" and "first_attempt" in out
+    assert (job["role"], job["action"]) == (None, "submit")  # 不是 auto_release；闸门都通过了，引擎自己提交，不启动 releaser
+    [result] = dispatch(ws, "--change", FIX)[0]["results"]
+    assert status_of(ws, FIX)["state"] == "awaiting_approval" and "first_attempt" in result["note"]
     # 按策略的那条决定只对第一次发布有效：把它伪装成还能用，G3 认得出它被用过
     def reuse(s):
         s["approvals"] = [a for a in s["approvals"] if a["decision"] != "superseded"]

@@ -50,7 +50,14 @@
               "properties": {"results": {"type": "array", "items": {"type": "object", "required": ["id", "status"],
                                                                     "properties": {"note": {"type": "string", "maxLength": 400}}}}}}},
     {"if": {"properties": {"type": {"enum": ["cr", "signal", "candidate", "followup"]}}}, "then": {"required": ["subject", "fields"]}},
-    {"if": {"properties": {"type": {"const": "command_failed"}}}, "then": {"required": ["code"]}}
+    {"if": {"properties": {"type": {"const": "command_failed"}}}, "then": {"required": ["code"]}},
+    {"if": {"properties": {"type": {"const": "question"}}},
+     "then": {"required": ["question", "text"], "properties": {"actor": {"properties": {"kind": {"const": "role"}}}}}},
+    {"if": {"properties": {"type": {"const": "answer"}}},
+     "then": {"required": ["question", "text"], "properties": {"actor": {"properties": {"kind": {"const": "human"}}}}}},
+    {"if": {"properties": {"type": {"const": "flaky"}}},
+     "then": {"required": ["change", "gate", "test", "failed", "passed", "verdict"],
+              "properties": {"verdict": {"enum": ["let_through", "sent_back", "handed_over"]}}}}
   ],
   "$defs": {
     "place": {

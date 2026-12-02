@@ -38,7 +38,7 @@ AGENT_AIPM = {
     ("review", "reopen"), ("review", "done"),
     ("candidate", "brief"), ("candidate", "new"), ("candidate", "list"), ("candidate", "show"), ("candidate", "merge"),
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
-    ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"),
+    ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",),
 }
 # ---------- git：每个子命令一份参数白名单 ----------
 # 参数的形态：flags 不带值；stuck 的值只能贴着写（--x=值、-x值），不会吃掉下一个词；value 必须带值，可以是下一个词。

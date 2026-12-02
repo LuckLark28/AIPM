@@ -30,9 +30,17 @@ class Result:
     title: str
     status: str = "pass"  # pass | fail | skip
     messages: list[str] = field(default_factory=list)
+    # 检查自己知道某条失败归谁时（例如偶发失败的测试是谁写的）写在这里：{归属: [说明]}，归属的写法同 OWNERS。
+    # 没有时按 OWNERS 里这个闸门的声明分（owners.route）
+    owned: dict[str, list[str]] | None = None
+    # 这次运行观察到的、要记下来的事（测试时过时不过）。只有引擎据以行动的运行（history.gate_purpose）才记进状态
+    findings: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "title": self.title, "status": self.status, "messages": self.messages}
+        out = {"id": self.id, "title": self.title, "status": self.status, "messages": self.messages}
+        if self.owned:
+            out["owned"] = self.owned
+        return out
 
 
 def _result(id: str, title: str, errors: list[str]) -> Result:
@@ -62,6 +70,7 @@ class Context:
         self.intent = change.read("intent.md")
         self.spec = change.read("spec.md")
         self.plan = change.read("tech-plan.md")
+        self.results: dict[str, Result] = {}  # 这次运行里已经得出的结果：V7、V9 要知道 V2 过没过
 
     def body(self, text: str | None) -> str:
         return md.split_front_matter(text)[1] if text else ""
@@ -504,8 +513,10 @@ def v1_tasks_done(c: Context) -> Result:
 
 
 def v2_tests_pass(c: Context) -> Result:
-    ok, note = develop.run_tests(c.change)
-    return Result("V2", "全部测试通过", "pass" if ok else "fail", [note])
+    from . import flaky  # 避免循环导入
+
+    # 失败时在同一个提交上重跑，区分偶发失败（审查报告 C6）：只有失败过、重跑又通过了的才算偶发
+    return flaky.suite_result(c.change, "V2", "全部测试通过")
 
 
 def v3_no_open_crs(c: Context) -> Result:
@@ -556,8 +567,17 @@ def v6_dependencies_as_declared(c: Context) -> Result:
 def v7_test_evidence(c: Context) -> Result:
     from . import evidence  # 避免循环导入
 
-    status, messages = evidence.check(c.change)
-    return Result("V7", "登记的测试都有通过的用例，且验证到了这次改动", status, messages)
+    found: list[dict] = []
+    status, messages = evidence.check(c.change, suite_passed=_suite_passed(c, "V2"), findings=found)
+    r = Result("V7", "登记的测试都有通过的用例，且验证到了这次改动", status, messages)
+    r.findings = found
+    return r
+
+
+def _suite_passed(c: Context, gate: str) -> bool | None:
+    """这次运行里测试命令（V2）的结论。没有运行时是 None。"""
+    r = c.results.get(gate)
+    return None if r is None else r.status != "fail"
 
 
 def v8_delivered_tests(c: Context) -> Result:
@@ -571,15 +591,19 @@ def v9_reproduction(c: Context) -> Result:
     """引擎为事故自动建立的修复：复现测试在出问题的提交上失败、修复后通过。其余变更不适用。"""
     from . import incident  # 避免循环导入
 
-    status, messages = incident.reproduction(c.change)
-    return Result("V9", "事故修复的复现测试在出问题的提交上失败、修复后通过", status, messages)
+    found: list[dict] = []
+    status, messages = incident.reproduction(c.change, suite_passed=_suite_passed(c, "V2"), findings=found)
+    r = Result("V9", "事故修复的复现测试在出问题的提交上失败、修复后通过", status, messages)
+    r.findings = found
+    return r
 
 
 # ---------- deploy ----------
 
 def r1_regression(c: Context) -> Result:
-    ok, note = develop.run_tests(c.change)
-    return Result("R1", "回归测试通过", "pass" if ok else "fail", [note])
+    from . import flaky  # 避免循环导入
+
+    return flaky.suite_result(c.change, "R1", "回归测试通过")
 
 
 def r2_conformance(c: Context) -> Result:
@@ -640,6 +664,45 @@ STAGE_CHECKS = {
                 v6_dependencies_as_declared, v2_tests_pass, v7_test_evidence, v8_delivered_tests, v9_reproduction],
     "deploy": [r5_deploy_plan, r2_conformance, r3_ai_config_eval, r4_release_plan, r1_regression],
 }
+COMMON = ("G0", "G1", "G2", "G3")  # 每个阶段都运行的通用闸门
+
+# 每个闸门的归属（审查报告 C4）：没通过时由谁处理。没有默认值：新增的闸门不在这里声明，tests/test_ownership.py 就失败。
+#   role:<角色>   这个角色能修。调度器带着原话启动它；被退回的次数有上限，用完交给人（owners.relaunch、owners.send_back）
+#   human         没有哪个角色能修，重试也不会变：暂停，带着原话交给人（handoff.pause）
+#   engine        引擎自己处理（升级通道、跟上主干）
+#   approval      归人回答，走正常的审批：提交时转给人（待定问题）
+#   split:<规则>  同一个闸门的不同失败归不同的人，按 owners.py 里同名的规则逐条分；分不出归属的交给人
+# 检查自己知道某条失败归谁时写在 Result.owned 里，优先于这里的声明（例如偶发失败的测试是谁写的）。
+OWNERS = {
+    "G0": "split:structure",   # status.yaml 的问题归人（角色写不了状态）；trace.yaml 的归这个阶段写它的角色，别的阶段归人
+    "G1": "human",             # 已批准的文档被改：角色无权改回
+    "G2": "split:lane",        # 命中升级规则归引擎（升级通道）；违反当前通道的硬限制归人（改通道或缩小改动）
+    "G3": "human",             # 审批的签名：只有人能签
+    "P1": "role:planner", "P2": "role:planner", "P3": "role:planner",
+    "D1": "role:designer", "D2": "role:designer",
+    "D3": "approval",          # 待定问题：人回答
+    "A1": "role:architect", "A2": "role:architect", "A3": "role:architect",
+    "A4": "role:architect",    # 审查的来回由审查轮数限制（thresholds.max_review_rounds），不算返工；待审查时调度器启动 reviewer
+    "A5": "role:architect", "A6": "role:architect",
+    "V1": "split:tasks",       # 没做完的任务归任务的角色
+    "V2": "split:suite",       # 稳定失败归 dev；这次变更自己的测试偶发归写它的角色；以前的测试偶发超过上限、分不清是哪个测试的归人
+    "V3": "human",             # 合并时还有没关闭的变更请求：调度器本该先处理它们，到这里说明状态对不上
+    "V4": "human", "V5": "human", "V6": "human",  # 合并前已经按角色逐个分支核对过；合并之后才发现的，不是哪个角色的分支能修的
+    "V7": "split:test_id",     # 按测试 ID 找到写它的角色
+    "V8": "split:test_path",   # 按测试文件找到任务范围包含它的角色
+    "V9": "split:test_id",
+    "R1": "split:suite",       # deploy 阶段没有写代码和测试的角色：稳定失败、这次的测试偶发都归人；以前的测试偶发放过或超过上限归人
+    "R2": "human", "R3": "human", "R4": "human",  # 实现、AI 配置回归（要人或 CI 运行 aipm eval run）、已批准的方案：releaser 都改不了
+    "R5": "role:releaser",
+}
+
+
+def gate_id(check) -> str:
+    return check.__name__.split("_")[0].upper()
+
+
+def all_gate_ids() -> list[str]:
+    return [*COMMON, *(gate_id(check) for checks in STAGE_CHECKS.values() for check in checks)]
 
 
 def run(change: Change, stage: str) -> list[Result]:
@@ -655,23 +718,36 @@ def run(change: Change, stage: str) -> list[Result]:
         for check in STAGE_CHECKS.get(stage, []):
             if structure_ok:
                 results.append(check(c))
+                c.results[results[-1].id] = results[-1]
             else:  # 结构不合法时，后面的检查读不到可靠的数据
-                results.append(Result(check.__name__.split("_")[0].upper(), "（因 G0 失败未运行）", "skip"))
+                results.append(Result(gate_id(check), "（因 G0 失败未运行）", "skip"))
     _record(change, stage, results)
     return results
 
 
 def _record(change: Change, stage: str, results: list[Result]) -> None:
-    """引擎据以行动的闸门运行（调用方用 history.gate_purpose 标明）记进流转记录；只是看一眼的不记。"""
-    from . import history  # 避免循环导入
+    """引擎据以行动的闸门运行（调用方用 history.gate_purpose 标明）记进流转记录；只是看一眼的不记。
+    同样只在这时，把运行中观察到的偶发失败记进状态、发给人（flaky.record）。
+    调用方如果在运行之前读了 status.yaml、之后要保存，要在运行之后重新读：这里可能已经保存过一次。"""
+    from . import flaky, history  # 避免循环导入
     history.gates(change, stage, results)
+    if history.recording_gates():
+        flaky.record(change, results)
+
+
+def record_run(change: Change, stage: str, results: list[Result]) -> None:
+    """先运行、后决定要不要据以行动的（aipm approve 先核对、签名之后才记）：在 history.gate_purpose 里调用。"""
+    _record(change, stage, results)
 
 
 def run_stage(change: Change, stage: str) -> list[Result]:
     """只运行某个阶段自己的检查（不含 G1）。用于变更请求落实时重新核对上游文档。"""
     c = Context(change)
     structure = g0_structure(c)
-    results = [structure] if structure.status == "fail" else [check(c) for check in STAGE_CHECKS.get(stage, [])]
+    results = [structure] if structure.status == "fail" else []
+    for check in STAGE_CHECKS.get(stage, []) if structure.status != "fail" else []:
+        results.append(check(c))
+        c.results[results[-1].id] = results[-1]
     _record(change, stage, results)
     return results
 

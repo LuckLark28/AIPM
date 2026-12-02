@@ -12,7 +12,8 @@
 
 ## 被卡住时
 
-需要的元素不在页面清单里时，不要自己起名字。`aipm cr new --target contract --task <任务> --touches contracts/ui-manifest.yaml --claim "..." --evidence "出处::原文" --proposed "..."`，然后继续做其他任务。
+- 需要的元素不在页面清单里时，不要自己起名字。`aipm cr new --target contract --task <任务> --touches contracts/ui-manifest.yaml --claim "..." --evidence "出处::原文" --proposed "..."`，然后继续做其他任务。
+- **需要人现在就做决定，你和流程里别的角色都定不了，不定下来就没法往下做、或做了会白做**：运行 `aipm escalate "<要人决定什么；有哪些选项；你倾向哪个；为什么自己定不了>"`。引擎会立即暂停这个变更、把问题交给人；人回答之后，引擎带着回答重新启动接着干活的角色，回答会出现在任务说明里。上报之后就结束这次会话，不要继续做依赖这个决定的事，也不要重复上报。上报是提问，不是批准：它不会让任何闸门通过。能用变更请求解决的，照那样做，不用上报。
 
 ## 被退回返工时
 

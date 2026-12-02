@@ -232,7 +232,8 @@ def test_catching_up_with_a_conflict_pauses_and_names_the_files(deploying, monke
     # 人在变更的工作区里解决冲突，然后恢复：不再落后，照常往下走
     git(a.work, "merge", "-q", "-X", "ours", "main")
     assert a.run("resume", "--change", CHG, "--reason", "冲突已解决", "--by", "alice")[0] == 0
-    assert [j["role"] for j in dispatch(a, "--dry-run", "--change", CHG)[0]["jobs"]] == ["releaser"]
+    # deploy 阶段的闸门都通过了：引擎自己提交出阶段（转给人确认），不再启动 releaser
+    assert [(j["role"], j["action"]) for j in dispatch(a, "--dry-run", "--change", CHG)[0]["jobs"]] == [(None, "submit")]
 
 
 # ---------- 取消时清理 ----------

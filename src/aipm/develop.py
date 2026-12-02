@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -324,15 +325,21 @@ def merge(change: Change) -> list[str]:
     return notes
 
 
-def run_tests(change: Change) -> tuple[bool, str]:
-    """在变更的工作区里运行 aipm.yaml 里配置的测试命令。返回 (是否通过, 说明)。"""
+def run_tests(change: Change, report: Path | None = None) -> tuple[bool, str]:
+    """在变更的工作区里运行 aipm.yaml 里配置的测试命令，一次。返回 (是否通过, 说明)。
+
+    report：命令可以把逐个用例的结果写成 JUnit XML 的地方（命令里的 {report}，环境变量 AIPM_TEST_REPORT）。
+    写了，偶发失败时引擎能分出是哪个测试（flaky.py）；不写也照样按退出码判定。"""
     commands = change.project.config.get("commands") or {}
     command = commands.get("test")
     if not command:
         return False, "aipm.yaml 没有配置 commands.test，无法判定测试是否通过"
     timeout = commands.get("test_timeout_seconds", 1800)
+    extra = {"AIPM_TEST_REPORT": str(report)} if report else {}
+    if report:
+        command = command.replace("{report}", shlex.quote(str(report)))
     try:
-        r = proc.run(command, cwd=change.workspace, env=command_env(change.project, change), timeout=timeout)
+        r = proc.run(command, cwd=change.workspace, env=command_env(change.project, change, **extra), timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"测试命令超过 {timeout} 秒未结束：{command}"
     if r.returncode == 0:

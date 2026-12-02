@@ -1,0 +1,272 @@
+"""失败的归属（审查报告 C4）：每个闸门没通过时归谁处理，调度器按归属处理，不分阶段。
+
+每个闸门在 gates.OWNERS 里声明归属，没有默认值。route() 把一次闸门运行的失败逐条分给：
+- 某个角色：带着原话启动它（plan、design、architect、deploy 由调度器启动这个阶段的角色，develop 由引擎退回返工）。
+  被退回的次数有上限（thresholds.max_rework_rounds，事故的修复用 monitoring.incident_fix 里的次数），用完交给人。
+- 引擎：引擎自己做（升级通道、跟上主干）。
+- 人：暂停、带着原话交给人（handoff.pause），不启动任何角色，不等“连续没有进展”。
+- 审批：归人回答、走正常的审批（待定问题），由提交转给人。
+分不出归属的失败一律交给人。规则见 docs/design/02-engine.md 第 19 节。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from . import handoff, permissions
+from .repo import Change, Project
+
+# 每个阶段由调度器启动、能修这个阶段闸门的角色。“role:X” 的 X 不在这里时（例如 deploy 阶段的 dev），等于没有人能修，交给人
+STAGE_ROLES = {"plan": ("planner",), "design": ("designer",), "architect": ("architect", "reviewer"),
+               "develop": ("dev", "test", "e2e", "architect"), "deploy": ("releaser",)}
+TRACE_WRITER = {"plan": "planner", "design": "designer", "architect": "architect"}
+# 有自己的上限、不算返工的闸门：审查的来回由审查轮数限制
+SELF_BOUNDED = {"A4"}
+
+
+@dataclass
+class Routed:
+    """一次闸门运行的失败按归属分好：{归属: {闸门: [原话]}}。归属是 role:<角色>、engine、human、approval。"""
+    owned: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    titles: dict[str, str] = field(default_factory=dict)
+
+    def add(self, owner: str, gate: str, messages: list[str]) -> None:
+        if messages:
+            self.owned.setdefault(owner, {}).setdefault(gate, []).extend(messages)
+
+    def roles(self) -> dict[str, dict[str, list[str]]]:
+        return {o.split(":", 1)[1]: g for o, g in self.owned.items() if o.startswith("role:")}
+
+    @property
+    def human(self) -> dict[str, list[str]]:
+        return self.owned.get("human") or {}
+
+    @property
+    def engine(self) -> dict[str, list[str]]:
+        return self.owned.get("engine") or {}
+
+    @property
+    def approval(self) -> dict[str, list[str]]:
+        return self.owned.get("approval") or {}
+
+    def lines(self, owner: str) -> list[str]:
+        """给角色看的原话：每条前面写上是哪个闸门。"""
+        return [f"{g} {self.titles.get(g, '')}：{m}" for g, ms in (self.owned.get(owner) or {}).items() for m in ms]
+
+
+# ---------- 逐条分的规则（gates.OWNERS 里的 split:<名字>） ----------
+
+def _structure(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """G0：status.yaml 的问题角色写不了，归人；trace.yaml 的归这个阶段写它的角色，别的阶段归人。"""
+    writer = TRACE_WRITER.get(stage)
+    out: dict[str, list[str]] = {}
+    for m in messages:
+        out.setdefault(f"role:{writer}" if writer and m.startswith("trace.yaml") else "human", []).append(m)
+    return out
+
+
+def _lane(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """G2：命中升级规则的归引擎（调度器在启动任何角色之前就升级通道）；违反当前通道的硬限制归人。"""
+    out: dict[str, list[str]] = {}
+    for m in messages:
+        engine = m.startswith("需要升级到") or m.startswith("运行 aipm lane verify")
+        out.setdefault("engine" if engine else "human", []).append(m)
+    return out
+
+
+def _tasks(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """V1：没做完的任务归任务的角色。"""
+    role_of = {t["id"]: t["role"] for t in (change.trace or {}).get("tasks") or []}
+    out: dict[str, list[str]] = {}
+    for m in messages:
+        roles = sorted({role_of[t] for t in role_of if t in m})
+        for r in roles or [None]:
+            out.setdefault(f"role:{r}" if r else "human", []).append(m)
+    return out
+
+
+def _suite(change: Change, stage: str, messages: list[str]) -> dict[str, list[str]]:
+    """V2、R1 稳定失败（偶发的由检查自己写在 Result.owned 里）：develop 归 dev（它认为测试有错可以提出争议）；
+    这个变更没有 dev 的任务、或者在 deploy 阶段（两个各自通过了闸门的改动合在一起出的问题），归人。"""
+    from . import develop  # 避免循环导入
+
+    if stage == "develop" and "dev" in develop.roles_with_tasks(change):
+        return {"role:dev": list(messages)}
+    return {"human": list(messages)}
+
+
+def test_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """说明以测试 ID 开头的（V7、V9）：按“测试 → 任务 → 角色”找到是谁写的。返回（{角色: 说明}，找不到归属的）。"""
+    trace = change.trace or {}
+    task_of = {t["id"]: t["task"] for t in trace.get("tests") or []}
+    role_of = {t["id"]: t["role"] for t in trace.get("tasks") or []}
+    out: dict[str, list[str]] = {}
+    lost = []
+    for message in messages:
+        role = role_of.get(task_of.get(message.split("：", 1)[0]))
+        if role:
+            out.setdefault(role, []).append(message)
+        else:
+            lost.append(message)
+    return out, lost
+
+
+def path_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """说明以测试文件的路径开头的（V8）：任务范围包含这个文件的角色负责，写测试的优先。返回（{角色: 说明}，找不到归属的）。"""
+    out: dict[str, list[str]] = {}
+    orphans = []
+    for message in messages:
+        path = message.split("：", 1)[0]
+        roles = sorted({t["role"] for t in (change.trace or {}).get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})
+        writers = [r for r in roles if r in ("test", "e2e")] or roles
+        if not writers:
+            orphans.append(message)
+        for role in writers:
+            out.setdefault(role, []).append(message)
+    return out, orphans
+
+
+def _by(found: tuple[dict[str, list[str]], list[str]]) -> dict[str, list[str]]:
+    owned, lost = found
+    out = {f"role:{r}": ms for r, ms in owned.items()}
+    if lost:
+        out["human"] = lost
+    return out
+
+
+SPLITS = {
+    "structure": _structure,
+    "lane": _lane,
+    "tasks": _tasks,
+    "suite": _suite,
+    "test_id": lambda change, stage, messages: _by(test_owners(change, messages)),
+    "test_path": lambda change, stage, messages: _by(path_owners(change, messages)),
+}
+KINDS = ("human", "engine", "approval")
+
+
+def valid(spec: str) -> bool:
+    """一条归属声明写得对不对（tests/test_ownership.py 用）。"""
+    if spec in KINDS:
+        return True
+    kind, _, name = spec.partition(":")
+    if kind == "role":
+        return any(name in roles for roles in STAGE_ROLES.values()) or name in ("arbiter", "triager")
+    return kind == "split" and name in SPLITS
+
+
+def route(change: Change, stage: str, results) -> Routed:
+    """把一次闸门运行里没通过的项按归属分好。检查自己写了归属（Result.owned）的用它的；
+    否则按 gates.OWNERS。归到这个阶段启动不了的角色的、分不出归属的，都归人。没有声明归属的闸门也归人（不会发生：有测试）。"""
+    from . import gates  # 避免循环导入
+
+    out = Routed()
+    allowed = STAGE_ROLES.get(stage, ())
+    for r in results:
+        if r.status != "fail":
+            continue
+        out.titles[r.id] = r.title
+        spec = gates.OWNERS.get(r.id, "human")
+        if r.owned:
+            parts = r.owned
+        elif spec.startswith("split:"):
+            parts = SPLITS[spec.split(":", 1)[1]](change, stage, r.messages)
+        else:
+            parts = {spec: list(r.messages)}
+        for owner, messages in parts.items():
+            if owner.startswith("role:") and owner.split(":", 1)[1] not in allowed:
+                owner = "human"
+            out.add(owner, r.id, messages)
+    return out
+
+
+# ---------- 退回角色：次数有上限 ----------
+
+def rework_limit(project: Project, change: Change, role: str) -> int:
+    """一个角色最多被退回返工几次。事故的修复用 monitoring.incident_fix 里的次数：写复现测试的角色 reproduce_attempts，
+    其余（修复的实现）fix_attempts。其余变更用 thresholds.max_rework_rounds。"""
+    if change.status.get("incident"):
+        from . import incident  # 避免循环导入
+        conf = incident.settings(project)
+        return int(conf["reproduce_attempts"] if role in ("test", "e2e") else conf["fix_attempts"])
+    return int((project.config.get("thresholds") or {}).get("max_rework_rounds", 3))
+
+
+WHAT = {"merge": "提交仍不合规", "tests": "测试仍不通过", "evidence": "登记的测试仍然核对不上",
+        "reproduce": "复现测试仍然没有在出问题的提交上复现故障", "flaky": "它写的测试仍然时过时不过",
+        "gates": "它该修的闸门仍然没有通过"}
+KIND_GATE = {"merge": handoff.MERGE, "tests": "V2", "evidence": "V7", "reproduce": "V9", "flaky": "V2"}
+
+
+def _exhausted(change: Change, role: str, kind: str, reasons: list[str], limit: int, gate: str | None) -> str:
+    """次数用完：交给人。事故的修复先记下结局（复现不了 / 修不好），再暂停。返回提醒信号。"""
+    from . import incident  # 避免循环导入
+
+    project = change.project
+    why = f"{role} 已被退回返工 {limit} 次，{WHAT[kind]}"
+    found = change.status.get("incident")
+    if found:
+        cause = "not_reproducible" if kind in ("reproduce", "evidence") and role in ("test", "e2e") else "fix_failed"
+        incident.hand_over(project, found["signal"], cause, f"修复变更 {change.id}：{why}。最后一次的原因：{'；'.join(reasons)[:600]}", change.id)
+    return handoff.pause(project, change.id, why, "看 aipm status 里的原因和会话日志", gate=gate or KIND_GATE.get(kind, kind),
+                         quote=reasons, commands=[f"aipm status --change {change.id}",
+                                                  f"aipm resume --change {change.id} --reason \"<怎么处理的>\"（返工次数从头算）",
+                                                  f"aipm regress --change {change.id} --to <plan|design|architect> --reason \"<理由>\"",
+                                                  f"aipm cancel --change {change.id} --reason \"<理由>\""])
+
+
+def send_back(change: Change, role: str, kind: str, reasons: list[str], gate: str | None = None) -> tuple[bool, str]:
+    """develop：把一个角色的任务重新打开，原因记在 status.yaml 里，下次启动它时带给它。返回（是否退回了，说明）。
+    次数有上限：到了上限不再退回，变更暂停，交给人。"""
+    limit = rework_limit(change.project, change, role)
+    owned = [t["id"] for t in (change.trace or {}).get("tasks") or [] if t.get("role") == role]
+    with change.locked_status() as status:
+        entry = status.setdefault("rework", {}).setdefault(role, {"attempts": 0, "kind": kind, "reasons": []})
+        exhausted = entry["attempts"] >= limit
+        if not exhausted:
+            entry["attempts"] += 1
+            entry["kind"], entry["reasons"] = kind, [r.strip()[:3000] for r in reasons]
+            for task in owned:
+                if status["tasks"].get(task, {}).get("status") == "done":
+                    status["tasks"][task]["status"] = "pending"
+            attempts = entry["attempts"]
+    if exhausted:
+        signal = _exhausted(change, role, kind, reasons, limit, gate)
+        return False, f"{role} 已被退回返工 {limit} 次，{WHAT[kind]}：变更暂停，交给人处理（信号 {signal}）"
+    return True, f"已退回 {role} 返工（第 {attempts} 次，最多 {limit} 次）"
+
+
+def relaunch(change: Change, role: str, failures: dict[str, list[str]]) -> tuple[bool, str]:
+    """plan、design、architect、deploy：调度器带着这个角色该修的闸门失败启动它之前调用。返回（启动不启动，说明）。
+
+    第一次启动是起草，不算返工；之后每次带着它该修的失败再启动它，算一次返工，次数有上限，用完不再启动、交给人（审查报告 C4）。
+    审查的来回（A4）由审查轮数限制，不算在这里。人解除暂停时次数清零（aipm resume）。"""
+    counted = {g: ms for g, ms in failures.items() if g not in SELF_BOUNDED}
+    reasons = [f"{g}：{m}"[:3000] for g, ms in counted.items() for m in ms]
+    limit = rework_limit(change.project, change, role)
+    with change.locked_status() as status:
+        entry = (status.get("rework") or {}).get(role)
+        if entry is None:
+            status.setdefault("rework", {})[role] = {"attempts": 0, "kind": "gates", "reasons": reasons}
+            return True, ""
+        if not counted:
+            return True, ""
+        exhausted = entry["attempts"] >= limit
+        if not exhausted:
+            entry["attempts"] += 1
+            entry["kind"], entry["reasons"] = "gates", reasons
+            left = limit - entry["attempts"]
+    if exhausted:
+        signal = _exhausted(change, role, "gates", reasons, limit, next(iter(counted)))
+        return False, f"{role} 已被退回 {limit} 次，它该修的闸门仍然没有通过：变更暂停，交给人处理（信号 {signal}）"
+    return True, f"你上一次没有把这些闸门修到通过，这是第 {limit - left} 次退回，还可以再被退回 {left} 次，用完后变更暂停、交给人"
+
+
+# ---------- 交给人 ----------
+
+def hand_over(change: Change, what: str, failed: dict[str, list[str]], titles: dict[str, str], note: str = "") -> dict:
+    """没有角色能修的失败：暂停变更，暂停原因里写明是哪一项、原话是什么，提醒里写明人能运行的命令。"""
+    listed = "；".join(f"{k} {titles.get(k, '')}（{'；'.join(' '.join(m.split()) for m in v)[:300]}）" for k, v in failed.items())
+    why = f"{what}：{listed}"[:900]
+    signal = handoff.pause(change.project, change.id, why, f"看 aipm check --change {change.id} 的完整结果",
+                           gate="、".join(failed) or "（未写明）", quote=[m for v in failed.values() for m in v])
+    return {"ok": False, "handed_off": True, "paused": True, "note": (f"{note}\n" if note else "") + f"已暂停，交给人处理（信号 {signal}）：{why}"}

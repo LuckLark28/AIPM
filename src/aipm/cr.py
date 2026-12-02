@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import history, permissions
+from . import handoff, history, permissions
 from .repo import AipmError, Change, dump_yaml, git, load_yaml, now, schema_errors, sha256, yaml_text
 
 TARGET_LEVEL = {"test": "dispute", "tech-plan": "L1", "contract": "L2", "spec": "L3", "intent": "L4"}
@@ -127,8 +127,27 @@ def _release(status: dict, cr: dict, redo_tasks=(), redo_tests=()) -> None:
             status["tests"][t].update(status="pending", fix_attempts=0)
     if cr["id"] in status["change_requests"]["open"]:
         status["change_requests"]["open"].remove(cr["id"])
-    if status["state"] == "blocked" and status["blocked_reason"] == cr["id"]:
+    if handoff.waits_for(status, cr["id"]):
         status["state"], status["blocked_reason"] = "in_progress", None
+
+
+def _breaker(change: Change, status: dict, cr: dict, limit: int) -> None:
+    """L2 及以上的变更请求太多：熔断，交给人（经过 handoff.pause，和别的交给人一样）。调用方拿着状态，由它保存。"""
+    handoff.pause(change.project, change.id, "circuit_breaker", status=status, gate=handoff.BREAKER, key="circuit_breaker",
+                  quote=f"L2 及以上的变更请求已有 {status['change_requests']['l2_plus_count']} 个，超过上限 {limit}（最新的是 {cr['id']}：{cr['claim']}）",
+                  commands=[f"aipm cr list --change {change.id} --all",
+                            f"aipm regress --change {change.id} --to architect --reason \"<理由>\"",
+                            f"aipm resume --change {change.id} --reason \"<理由>\"（计数清零）",
+                            f"aipm cancel --change {change.id} --reason \"<理由>\""])
+
+
+def _needs_human(change: Change, status: dict, cr: dict) -> None:
+    """涉及产品行为的变更请求（L3、L4，或仲裁认定规格有歧义改成的 L3）：暂停，等人裁决。裁决之后自动解除（_release）。"""
+    handoff.pause(change.project, change.id, cr["id"], status=status, gate=handoff.CHANGE_REQUEST, key=cr["id"],
+                  quote=f"{cr['id']}（{cr['level']}，{cr['raised_by']} 提出）：{cr['claim']}。建议：{cr['proposed_change']}",
+                  commands=[f"aipm cr show {cr['id']} --change {change.id}",
+                            f"aipm cr resolve {cr['id']} --change {change.id} --accept --reason \"<理由>\"（要签名；采纳后退回上游阶段）",
+                            f"aipm cr resolve {cr['id']} --change {change.id} --reject --reason \"<理由>\"（要签名）"])
 
 
 def _resolution(decision: str, by: str, reason: str, **extra) -> dict:
@@ -212,11 +231,11 @@ def new(change: Change, *, raised_by: str, target: str, tasks: list[str], claim:
             status["change_requests"]["l2_plus_count"] += 1
             limit = _threshold(change, "l2_plus_cr_limit", 3)
             if status["change_requests"]["l2_plus_count"] > limit:
-                status["state"], status["blocked_reason"] = "blocked", "circuit_breaker"
+                _breaker(change, status, cr, limit)
                 notes.append(f"L2 及以上的变更请求已达 {status['change_requests']['l2_plus_count']} 个，超过上限 {limit}，"
                              "触发熔断：变更暂停，等人决定退回 architect（aipm regress）或取消（aipm cancel）")
         if level in ("L3", "L4") and status["state"] != "blocked":
-            status["state"], status["blocked_reason"] = "blocked", cr["id"]
+            _needs_human(change, status, cr)
             notes.append(f"{level} 涉及产品行为，变更暂停，等人裁决")
         save(change, cr)
     return cr, notes
@@ -285,10 +304,10 @@ def arbitrate(change: Change, cr_id: str, *, verdict: str, cited: list[str], rea
             if RANK[cr["level"]] >= 2:
                 status["change_requests"]["l2_plus_count"] += 1
                 if status["change_requests"]["l2_plus_count"] > _threshold(change, "l2_plus_cr_limit", 3):
-                    status["state"], status["blocked_reason"] = "blocked", "circuit_breaker"
+                    _breaker(change, status, cr, _threshold(change, "l2_plus_cr_limit", 3))
                     notes.append("L2 及以上的变更请求超过上限，触发熔断")
             if cr["level"] == "L3" and status["state"] != "blocked":
-                status["state"], status["blocked_reason"] = "blocked", cr["id"]
+                _needs_human(change, status, cr)
         else:  # undecided
             cr["status"], cr["requires_human"] = "under_review", True
             notes.append("仲裁给不出结论，已转人工：aipm cr arbitrate 由人执行")

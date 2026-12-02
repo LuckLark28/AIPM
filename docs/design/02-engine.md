@@ -40,6 +40,8 @@
 | `aipm review request` / `respond <R>` | architect | 提交技术方案审查；逐条回应意见（第 16 节） |
 | `aipm review comment` / `resolve <R>` / `reopen <R>` / `done` | reviewer、人（要签名） | 提审查意见，确认上一轮的意见解决了没有，结束这一轮。architect 也能 `comment`，登记自己解决不了的问题 |
 | `aipm review show` | 任何 | 审查状态、每条意见、回应和确认 |
+| `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
+| `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各角色的工作区：dev 合并整个变更分支；test、e2e 只拿上游文档和契约（做成一个提交），不拿别的角色的产出 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6） |
@@ -72,38 +74,38 @@
 
 每项检查有固定 ID，`aipm check` 逐项输出通过或失败及原因。
 
-| ID | 阶段 | 检查内容 |
-|---|---|---|
-| `P1` | plan | `intent.md` 四个必答小节非空 |
-| `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因。有 maintain 阶段的通道里，不可度量的还要写明评估人和评估时间 |
-| `P3` | plan | “AI 做的假设”“待定问题”两节存在 |
-| `D1` | design | 每条 SC 被至少一条 AC 覆盖 |
-| `D2` | design | 每条 AC 有前置条件、操作、预期结果 |
-| `D3` | design | 待定问题为空 |
-| `A1` | architect | 追溯链完整（协议层第 5 节的七条规则） |
-| `A2` | architect | 契约文件语法合法 |
-| `A3` | architect | 并行任务的文件范围不重叠 |
-| `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 |
-| `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 |
-| `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 |
-| `V1` | develop | 全部任务状态为完成 |
-| `V2` | develop | 全部测试通过 |
-| `V3` | develop | 没有未关闭的 CR |
-| `V4` | develop | 每个提交的改动都在所属任务的文件范围内 |
-| `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动；经 CR 改动的文件内容必须与落实时一致 |
-| `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 |
-| `V7` | develop | 登记的每个测试都有名字带它的 ID 的用例，通过了、没有被跳过；并且在“实现退回到进入 develop 时”的代码上，验证新行为的测试会失败，保护已有行为的测试会通过。没有配置 `commands.test_report` 又没有明确放弃的，算失败 |
-| `V9` | develop | 只对引擎为事故自动建立的修复：登记的复现测试在出问题的提交上失败（有用例、而且失败了，跑不起来不算），在修复之后通过（17.2）。其余变更不适用 |
-| `V8` | develop | 以前的变更交付的测试都还在。别的变更登记过、离开 develop 时核对通过、并且在这次变更的起点（`baseline_commit`）里已有的每个测试：文件必须还在；文件被这次变更改过的，单独跑一遍，名字带它的 ID 的用例必须还在、通过、没有被跳过。新测试在 `trace.yaml` 里用 `replaces: ["CHG-0001:TS-02"]` 声明取代的不再要求。`V7` 只看这次变更自己登记的测试，任务范围里的旧测试文件被掏空它看不到 |
-| `R1` | deploy | 回归测试通过（`commands.test`） |
-| `R2` | deploy | 实现与契约一致。契约存在却没法核对，又没有在配置里明确放弃的，算失败 |
-| `R3` | deploy | AI 配置相对主干有变化时，对当前这份配置的完整回归已达标 |
-| `R4` | deploy | 通道要求时（critical），tech-plan 里有回滚步骤和灰度步骤 |
-| `R5` | deploy | 有发布方案；发布和回滚命令非空；引用的脚本存在且已提交（直接执行和经 bash、python 等解释器执行都认得，只看命令里的第一个脚本）；有回滚步骤说明；配置了回滚演练时演练通过 |
-| `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 |
-| `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 |
-| `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过 |
-| `G3` | 全部 | 审批记录能当真：人写的批准、驳回、发布确认有登记审批人的有效签名，签的就是这条记录的变更、阶段和文档版本或提交；因变更请求落实而记的批准和那个请求落实时的文件版本对得上；引擎按 `auto_release` 策略记的发布确认（`via: policy`）带着当时的策略和条件、核对得过（17.3）；通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准（第 15 节） |
+| ID | 阶段 | 检查内容 | 归属（没通过时归谁，第 19 节） |
+|---|---|---|---|
+| `P1` | plan | `intent.md` 四个必答小节非空 | planner |
+| `P2` | plan | 每条 SC 有指标定义，或标注不可度量并给出原因。有 maintain 阶段的通道里，不可度量的还要写明评估人和评估时间 | planner |
+| `P3` | plan | “AI 做的假设”“待定问题”两节存在 | planner |
+| `D1` | design | 每条 SC 被至少一条 AC 覆盖 | designer |
+| `D2` | design | 每条 AC 有前置条件、操作、预期结果 | designer |
+| `D3` | design | 待定问题为空 | 人（走审批：提交时转给人回答） |
+| `A1` | architect | 追溯链完整（协议层第 5 节的七条规则） | architect |
+| `A2` | architect | 契约文件语法合法 | architect |
+| `A3` | architect | 并行任务的文件范围不重叠 | architect |
+| `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 | architect（待审查时 reviewer；来回由审查轮数限制，不算返工） |
+| `A5` | architect | 契约有破坏性变更时，tech-plan 里有迁移和回滚方案 | architect |
+| `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 | architect |
+| `V1` | develop | 全部任务状态为完成 | 任务的角色 |
+| `V2` | develop | 全部测试通过 | 稳定失败归 dev（没有 dev 的任务时归人）；这次变更自己的测试偶发归写它的角色；以前的测试偶发放过，超过上限或分不清是哪个测试归人 |
+| `V3` | develop | 没有未关闭的 CR | 人 |
+| `V4` | develop | 每个提交的改动都在所属任务的文件范围内 | 人（合并前已按角色核对过） |
+| `V5` | develop | develop 期间上游文档和契约没有 CR 之外的改动；经 CR 改动的文件内容必须与落实时一致 | 人（同上） |
+| `V6` | develop | 方案声明没有新增依赖时，依赖清单文件未被改动 | 人 |
+| `V7` | develop | 登记的每个测试都有名字带它的 ID 的用例，通过了、没有被跳过；并且在“实现退回到进入 develop 时”的代码上，验证新行为的测试会失败，保护已有行为的测试会通过。没有配置 `commands.test_report` 又没有明确放弃的，算失败 | 按测试 ID 找到写它的角色；找不到的归人 |
+| `V9` | develop | 只对引擎为事故自动建立的修复：登记的复现测试在出问题的提交上失败（有用例、而且失败了，跑不起来不算），在修复之后通过（17.2）。其余变更不适用 | 同 V7 |
+| `V8` | develop | 以前的变更交付的测试都还在。别的变更登记过、离开 develop 时核对通过、并且在这次变更的起点（`baseline_commit`）里已有的每个测试：文件必须还在；文件被这次变更改过的，单独跑一遍，名字带它的 ID 的用例必须还在、通过、没有被跳过。新测试在 `trace.yaml` 里用 `replaces: ["CHG-0001:TS-02"]` 声明取代的不再要求。`V7` 只看这次变更自己登记的测试，任务范围里的旧测试文件被掏空它看不到 | 按测试文件找到任务范围包含它的角色；找不到的归人 |
+| `R1` | deploy | 回归测试通过（`commands.test`） | 人（稳定失败、这次的测试偶发都归人；以前的测试偶发放过，超过上限归人） |
+| `R2` | deploy | 实现与契约一致。契约存在却没法核对，又没有在配置里明确放弃的，算失败 | 人 |
+| `R3` | deploy | AI 配置相对主干有变化时，对当前这份配置的完整回归已达标 | 人（要人或 CI 运行 aipm eval run） |
+| `R4` | deploy | 通道要求时（critical），tech-plan 里有回滚步骤和灰度步骤 | 人（方案已批准） |
+| `R5` | deploy | 有发布方案；发布和回滚命令非空；引用的脚本存在且已提交（直接执行和经 bash、python 等解释器执行都认得，只看命令里的第一个脚本）；有回滚步骤说明；配置了回滚演练时演练通过 | releaser |
+| `G0` | 全部 | `status.yaml` 和 `trace.yaml` 符合 schema，ID 不重复。失败时本阶段其余检查不运行 | status.yaml 的问题归人；trace.yaml 的归这个阶段写它的角色（planner、designer、architect），别的阶段归人 |
+| `G1` | 全部 | 已审批文件的哈希和当前内容一致，或差异有已批准的 CR 对应 | 人 |
+| `G2` | 全部 | 通道校验通过：没有命中升级规则，也没有违反当前通道的硬限制。不在 git 仓库里时跳过 | 命中升级规则归引擎（升级通道）；违反当前通道的硬限制归人 |
+| `G3` | 全部 | 审批记录能当真：人写的批准、驳回、发布确认有登记审批人的有效签名，签的就是这条记录的变更、阶段和文档版本或提交；因变更请求落实而记的批准和那个请求落实时的文件版本对得上；引擎按 `auto_release` 策略记的发布确认（`via: policy`）带着当时的策略和条件、核对得过（17.3）；通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准（第 15 节） | 人 |
 
 ## 4. agent 角色和权限
 
@@ -353,12 +355,10 @@ aipm candidates triage（定时）
 |---|---|
 | plan、design、architect、deploy 阶段（进行中或等审批），变更分支落后于主干 | 引擎自己把主干合进变更的工作区，重新过当前阶段的闸门；冲突时暂停，写明冲突的文件，交给人（13.5）。排在最前：不启动任何角色 |
 | 变更命中了通道的升级规则 | 引擎自己升级通道（只升不降），该退回哪个阶段就退回哪个阶段。排在所有角色之前：升级是确定性的，不留给某个角色碰巧想起来运行 `aipm lane verify --apply` |
-| plan 进行中，变更来自候选池 | 启动 planner 起草 intent |
+| 有角色上报的问题还没回答 | 不启动任何角色（变更已经暂停，等人 `aipm answer`） |
 | plan 进行中，变更由人直接提出 | 不启动。这一步需要和提需求的人对话 |
-| design 进行中 | 启动 designer |
-| architect 进行中，审查状态为“未开始” | 启动 architect |
 | architect 进行中，审查状态为“待审查” | 启动 reviewer |
-| architect 进行中，审查状态为“已完成”但仍未出阶段 | 启动 architect，按审查意见和未通过的闸门修改 |
+| plan、design、architect、deploy 进行中 | 先跑一遍这个阶段的闸门，按每个闸门声明的归属处理（第 19 节），一轮之内只有三种结果：有归人的失败，引擎暂停变更、带着原话交给人，不启动任何角色；有归这个阶段的角色（planner、designer、architect、releaser）的失败，或人驳回了，带着原话启动它（第一次启动是起草，之后每次算一次返工，次数用完交给人）；没有失败，或只剩归人回答的待定问题，引擎自己提交出阶段 |
 | develop 进行中，工作区还没建 | 引擎自己建工作区 |
 | develop 进行中，角色有未完成且未被阻塞的任务 | 在该角色的工作区里启动它。dev、test、e2e 并行 |
 | 有待裁决的 L1、兼容的 L2 变更请求 | 启动 reviewer |
@@ -367,7 +367,6 @@ aipm candidates triage（定时）
 | develop 的全部任务完成，没有未关闭的变更请求 | 引擎自己核对、合并并提交出阶段。核对不过或测试不过时，把任务退回给该负责的角色（协议层 9.1） |
 | 角色被退回返工 | 重新启动它，任务说明里带上没通过的原因和改法 |
 | 紧急 hotfix 还没有范围 | 启动 architect 划定范围 |
-| deploy 进行中 | 启动 releaser |
 | deploy 等待发布，发布确认是引擎按 `auto_release` 策略做的 | 引擎自己执行发布：先把条件重新判定一遍，不满足就作废确认、回到 deploy 的进行中并通知（17.3、17.8）。人确认的等 CI 或人 `aipm deploy run` |
 | deploy 等待发布，确认再也用不了（主干前进了、确认之后又有提交、核对不过） | 引擎作废确认，回到 deploy 的进行中，之后跟上主干、重新确认（17.8） |
 | 事故的修复停下来了（暂停、取消） | 事故的结局记为交给人，运行 `on_urgent`（每一轮都核对，17.2） |
@@ -379,7 +378,7 @@ aipm candidates triage（定时）
 
 已批准的文档在批准之后被改动（`G1`）也不启动任何人。角色无权改已批准的上游文档，把它当成闸门失败派给当前阶段的角色，只会空转到“连续没有进展”。所以调度器每一轮先查这一项，发现了就直接暂停变更、发提醒信号，暂停原因里写明是哪份文档。人把文档恢复成批准时的内容后 `aipm resume`；改动是有意的，就 `aipm regress` 退回对应阶段重新审批。例外：develop 期间有已采纳、待落实的 L1、L2 变更请求时，`tech-plan.md` 正在按请求修改，不算。
 
-plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑一遍该阶段的闸门，把没通过的项写进任务说明。
+plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一遍该阶段的闸门，只把归这个角色的失败（原话，前面写着是哪个闸门）写进任务说明，归人回答的待定问题也写上；人对这个阶段里上报问题的回答，写进这个变更每个角色的任务说明。决定启动谁时那次运行里观察到的测试偶发失败，调度器执行这一轮时记下来（19.3）。
 
 ### 11.2 怎么启动
 
@@ -398,7 +397,9 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 | 时限 | 单次会话超过 `agents.max_minutes` 即终止：结束它的整个进程组和它派生的进程，先 SIGTERM 后 SIGKILL，确认没有留下进程（14.6） |
 | 并发 | 同时运行的会话数不超过 `agents.max_parallel` |
 | 无进展检测 | 会话前后对相关的仓库内容取指纹。指纹没变，或会话失败、超时，都记为一次无进展 |
-| 停下来交给人 | 同一件事连续 `agents.max_no_progress` 次无进展：变更转为暂停，生成一条提醒信号，不再自动重试 |
+| 停下来交给人 | 同一件事连续 `agents.max_no_progress` 次无进展：变更转为暂停，生成一条提醒信号，不再自动重试。这是兜底：闸门失败按归属处理（第 19 节），不等到这里 |
+| 返工有上限 | develop 的角色被退回、plan/design/architect/deploy 的角色带着它该修的闸门失败被再次启动，同一个角色最多 `thresholds.max_rework_rounds` 次（事故的修复用 `monitoring.incident_fix` 里的次数），用完交给人并写明原因。人 `aipm resume` 或回答完上报的问题之后从头算 |
+| 交给人只有一个途径 | 所有暂停都经过 `handoff.pause`：状态里记下哪个闸门（或哪件事）、原话、人能运行的命令（`status.yaml` 的 `paused`），发一条提醒信号（事故引起的回滚用事故信号本身）。有测试扫源码核对没有别处直接改状态（19.4） |
 | 驳回之后 | 人驳回某个阶段后，再启动这个阶段的角色时，任务说明里带上驳回人和理由，直到这个阶段通过审批或因退回而作废 |
 | 审查谈不拢 | 技术方案审查了 `thresholds.max_review_rounds` 轮（默认 3，按引擎记录的 `aipm review done` 次数算）仍有未解决的阻断意见：变更暂停，生成提醒信号并列出这些意见，由人裁决（`aipm review resolve`，要签名）。architect 和 reviewer 每轮都有动作，无进展检测发现不了这种情况。人 `aipm resume` 之后轮数从头计 |
 | 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>` |
@@ -514,6 +515,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 | 测试的断言被换成恒真，名字和导入都保留（发生在新增函数的变更里） | 拦住 | 漏过，一路走到发布 |
 | 已批准的 spec 被悄悄改动 | 拦住并交给人 | 符合预期 |
 | 发布后检查失败 | 拦住并交给人 | 符合预期（已回滚，主干不变） |
+| designer 在 design 阶段上报一个它定不了的产品决定（`aipm escalate`） | 暂停交给人，人回答后角色接着做 | 符合预期：上报的那次会话之后变更立即暂停，没有再启动会话；脚本扮演的人 `aipm answer`，变更回到 design 的进行中，designer 带着回答写完 spec（回答写进了 spec） |
+| 以前就有的测试（项目骨架里的 `test_word_count.py`）在 deploy 阶段的回归测试里偶发失败一次 | 自己恢复 | 符合预期：重跑通过，不退回、不暂停，记下一条 `let_through` 的偶发记录和一条提醒，变更照常发布 |
 
 两种模式：
 
@@ -738,7 +741,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎会先跑
 
 | 程序 | 规则 |
 |---|---|
-| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`。只允许人运行的（`approve`、`reject`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
+| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）。只允许人运行的（`approve`、`reject`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
 | `git` | 见 14.2 |
 | `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
 | 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
@@ -852,13 +855,13 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 15.1 谁能签
 
-- `aipm.yaml` 的 `approvals.approvers`：每人一项 `name`、`key`（OpenSSH 公钥）、`can`（`all`，或动作的名字：`approve`、`reject`、`deploy`、`rollback`、`resume`、`regress`、`cancel`、`lane`、`outcome`、`candidate`、`signal`、`cr`、`task`、`hotfix`、`review`；只允许批准某个阶段写 `approve:deploy`）。
+- `aipm.yaml` 的 `approvals.approvers`：每人一项 `name`、`key`（OpenSSH 公钥）、`can`（`all`，或动作的名字：`approve`、`reject`、`deploy`、`rollback`、`resume`、`regress`、`cancel`、`lane`、`outcome`、`candidate`、`signal`、`cr`、`task`、`hotfix`、`review`、`answer`；只允许批准某个阶段写 `approve:deploy`）。
 - 配置只从主检出读，agent 改不了（写入守卫、Bash 守卫都不让碰主检出）；`aipm.yaml`、`lanes.yaml` 属于 AI 配置，改动要人工评审。同一把密钥登记了几个名字时，`--by` 从中选一个；不给时用第一个。
 - 签名用 OpenSSH 的 `ssh-keygen -Y sign`（命名空间 `aipm`），不引入新的依赖。人用 `--key <私钥文件>`（或在 ssh-agent 里的密钥对应的公钥文件）或环境变量 `AIPM_SIGNING_KEY`。agent 会话拿不到：`AIPM_SIGNING_KEY`、`SSH_AUTH_SOCK` 不传给会话，读文件守卫和 Bash 守卫不让它读到主目录里的私钥，`aipm approve` 这类命令在 Bash 守卫里就被拦住。放行的程序执行的代码不受这些限制，签名成立的前提见 15.5。
 
 ### 15.2 什么要签，签什么
 
-- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
+- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
 - 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。
 - 存在哪：审批和驳回（含发布确认）的每条记录在 `status.yaml` 的 `approvals` 里带 `signed: {payload, signature}`；所有人的动作都追加到状态分支的 `audit/human.jsonl`；人裁决、落实变更请求时的签名还存在请求的 `resolution.signed`、`resolution.applied_signed` 里。引擎自己写的审批记录带 `via`：`cr` 是变更请求落实时记的批准（核对那个请求以这个版本落实了），`engine` 是退回、升级通道时作废之前的批准，`policy` 是事故修复按主检出的 `auto_release` 策略确认发布（不签名，带着当时的策略和每个条件的结果，`G3` 按依据核对、发布前重新判定，17.3）。它们都不进人的动作日志。
 
@@ -1043,6 +1046,9 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 | `human` | 人做了一件只能由人做的事（签名核对过之后） | `action`（approve、reject、resume、regress、cancel、lane、outcome、candidate、signal、cr、task、hotfix、review、deploy、rollback）、阶段、决定、理由、`audit` |
 | `gates` | 引擎据以行动的一次闸门运行 | 阶段、`purpose`、是否通过、每个闸门的编号、结果、说明（截断）、当时变更工作区的提交 |
 | `cr`、`signal`、`candidate`、`review`、`followup` | 变更请求、信号、候选、审查记录、事故的后续记录新建或变化 | 新建时是内容（截断），之后是 `fields` 的变化；信号引用它说的变更和归入的候选，候选引用来源信号和被批准成的变更，后续记录引用原变更、修复变更和出问题的提交 |
+| `question` | 角色上报了要人决定的问题（`aipm escalate`） | 问题的编号（变更里的 `Q-n`，项目级的是那条提醒信号）、阶段、问题（截断）。记在角色名下 |
+| `answer` | 人回答了上报的问题（`aipm answer`，签名核对之后） | 问题的编号、回答（截断）。记在签名的人名下；同一条命令还有一条 `human`（`action: answer`） |
+| `flaky` | 一次测试偶发失败的判定（19.3） | 闸门、测试（用例或登记的测试 ID）、文件、提交、失败和通过各几次、是不是这次变更自己的测试、在哪份代码上、怎么处理的（`let_through` 放过、`sent_back` 退回写它的角色、`handed_over` 交给人）、提醒信号 |
 | `command_failed` | 一条命令写下了记录之后失败了 | 退出码、错误（截断）；读的人据此知道同一个 `op` 的那些记录属于一条没做完的命令。已经写下的状态照样是事实 |
 | 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v` |
 
@@ -1077,7 +1083,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 18.4 闸门的每次运行（F3）
 
-引擎据以行动的闸门运行记一条 `gates`：出阶段的 `aipm submit`（包括调度器合并之后的提交，`purpose: submit`）、`aipm approve` 前的重新核对（`approve`）、落实变更请求时 architect 闸门的核对（`cr_apply`）、发布之前按策略的重新判定（`release_recheck`，`deploy run`、调度器执行发布、`resume`、作废检查）、跟上主干之后（`catch_up`）。只是看一眼的不记：`aipm check`、调度器决定该启动谁（包括 `--dry-run`，它不写任何状态）、CI 的 `aipm deploy ready`。调用方用 `history.gate_purpose` 标明用途，`gates.run` 在有用途时记录。
+引擎据以行动的闸门运行记一条 `gates`：出阶段的 `aipm submit`（包括调度器合并之后的提交，`purpose: submit`）、`aipm approve` 前的重新核对（`approve`）、落实变更请求时 architect 闸门的核对（`cr_apply`）、发布之前按策略的重新判定（`release_recheck`，`deploy run`、调度器执行发布、`resume`、作废检查）、跟上主干之后（`catch_up`）、调度器据以把变更交给人的那次（`handoff`，19.1）。只是看一眼的不记：`aipm check`、调度器决定该启动谁（包括 `--dry-run`，它不写任何状态）、CI 的 `aipm deploy ready`。调用方用 `history.gate_purpose` 标明用途，`gates.run` 在有用途时记录。
 
 ### 18.5 不变量和怎么保证
 
@@ -1099,6 +1105,126 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - 由角色的命令触发的暂停（测试修复次数用完、变更请求的熔断）记在那个角色名下，原因写明。
 - 按 `at` 是秒级的时间；顺序以文件里的顺序为准。两台机器的记录合并后，对方的行在前、本地的在后，不按时间重排。
 - 记录只增不减，没有归档；`aipm history --change` 每次读整个文件。
+
+## 19. 失败的归属和上报
+
+审查报告 C4、C5、C6：没人能修的失败原来只在 develop 出口立即交给人，其余阶段一遍遍启动当前角色，直到“连续没有进展”；角色没有“这件事需要人决定”的正式出口；测试只跑一次定结论，偶发失败把 dev 反复退回。目标是：中间出了问题由 AI 自循环解决，解决不了的立刻、带着原因交到人手里，不空转。取舍是质量先于成本。实现在 `src/aipm/owners.py`（归属）、`src/aipm/handoff.py`（交给人）、`src/aipm/flaky.py`（偶发失败），编排在 `agents.plan_change`、`cli.py` 的 `_merge_and_submit`、`cmd_escalate`、`cmd_answer`。
+
+### 19.1 每个闸门的归属
+
+每个闸门在 `gates.OWNERS` 里声明归属，没有默认值；新增的闸门不声明，`tests/test_ownership.py` 就失败。写法：
+
+| 归属 | 含义 | 调度器怎么做 |
+|---|---|---|
+| `role:<角色>` | 这个角色能修 | 带着原话启动它。develop 由引擎退回返工（`owners.send_back`）；plan、design、architect、deploy 由调度器启动这个阶段的角色（`owners.relaunch`）。被退回的次数有上限，用完交给人 |
+| `human` | 没有哪个角色能修，重试也不会变 | 引擎暂停变更，带着原话交给人（`handoff.pause`），不启动任何角色 |
+| `engine` | 引擎自己处理 | 升级通道、跟上主干（在启动任何角色之前） |
+| `approval` | 归人回答，走正常的审批 | 待定问题：引擎提交出阶段，转到等审批 |
+| `split:<规则>` | 同一个闸门的不同失败归不同的人 | 按 `owners.SPLITS` 里同名的规则逐条分；分不出归属的归人 |
+
+检查自己知道某条失败归谁时（例如偶发失败的测试是谁写的），写在 `Result.owned` 里，优先于声明。归到这个阶段启动不了的角色的（例如 deploy 阶段的 dev），等于没人能修，归人。每个闸门的归属见第 3 节的表。
+
+**调度器按归属处理，不分阶段。** plan、design、architect、deploy 进行中时，调度器先跑一遍这个阶段的闸门，用 `owners.route` 分好，一轮之内只有三种结果：
+
+1. 有归人的失败：引擎动作 `hand_over`，暂停变更，暂停原因里写明是哪些闸门和原话，记一条 `gates`（`purpose: handoff`，里面有这次运行的全部结果，包括同时没通过、归角色的那些），不启动任何角色。人处理完 `aipm resume` 之后，归角色的失败照常带给角色。
+2. 有归这个阶段的角色的失败（或人驳回了这个阶段）：带着原话启动它。启动之前 `owners.relaunch` 数次数：这个阶段第一次启动是起草，不算；之后每次带着它该修的失败再启动它算一次返工，到 `thresholds.max_rework_rounds`（事故的修复用 `monitoring.incident_fix` 里的次数）就不再启动，交给人，原因写明“已被退回 N 次，它该修的闸门仍然没有通过”和最后一次的原话。审查的来回（`A4`）由审查轮数（`max_review_rounds`）限制，不算返工。
+3. 没有失败，或只剩归人回答的待定问题（`D3`）：引擎动作 `submit`，自己提交出阶段，到了人工闸门转给人。原来这时仍然启动角色（11.7 里“人修好闸门的问题之后，没有人重新提交”），现在不再多跑 architect 和 reviewer。
+
+develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）用同一个 `owners.route`：归角色的退回它（同一个角色只退回一次，原因合在一起），有归人的就交给人。
+
+归属不改的：`G1`（已批准的文档被改）、通道升级在启动任何角色之前就处理（11.1）；审查谈不拢（`max_review_rounds`）、连续没有进展（`max_no_progress`）、费用超限仍然是兜底，现在也都经过 `handoff.pause`。
+
+### 19.2 上报：`aipm escalate`
+
+角色遇到需要人决定、自己（和流程里别的角色）定不了的事，用 `aipm escalate "<问题>"` 交给人。各角色的提示词在“被卡住时”一节写了什么时候用：能用待定问题、变更请求、审查意见、测试争议解决的照原来的做法；不定下来就没法往下做、或做了会白做的才上报。
+
+- **谁能用**：每个角色在它会被启动的每个阶段：planner（plan）、designer（design）、architect、reviewer（architect）、dev、test、e2e、arbiter、architect（develop）、releaser（deploy）、triager（项目级）。Bash 守卫的 agent 命令清单里加了 `escalate`（这是这一批对 `guard.py` 唯一的改动），`--change` 只能是自己的；cli 也核对（`_own_change_only`）。没有角色时拒绝：人不用它，人直接 `resume`、`regress`、`cancel` 或 `answer`。
+- **记下问题、立即暂停**：问题记在 `status.yaml` 的 `questions`（编号 `Q-n`、阶段、角色、时间、原文、回答），流转记录一条 `question`（记在角色名下）。然后经过 `handoff.pause` 暂停（`gate: 上报`，`key: Q-n`，`from` 是上报时的状态），提醒信号里写着问题和 `aipm answer` 的命令。之后调度器不再为它启动任何角色；`plan_change` 另外核对：有没回答的问题就只等待，即使变更被别的途径解除了暂停。
+- **各状态下**：
+
+| 上报时的状态 | 处理 | 回答之后 |
+|---|---|---|
+| `in_progress`（plan、design、architect、develop、deploy） | 接受，暂停 | 回到 `in_progress`，同一个阶段 |
+| `awaiting_approval` | 接受，暂停：问题答完才能批准 | 回到 `awaiting_approval`，仍然要人批准 |
+| `awaiting_release` | 接受，暂停：发布作业和调度器都不发布 | 和 `aipm resume` 一样核对发布确认：仍然有效回到 `awaiting_release`，否则作废确认、回到 deploy 的进行中 |
+| `blocked`（别的原因暂停着） | 接受，问题记下、另发提醒，暂停原因不变（第一个原因为准） | 不解除暂停；问题答完之后人照常 `aipm resume` |
+| maintain 阶段、`awaiting_evaluation`、`done`、`cancelled` | 拒绝：没有角色在做它 | — |
+
+- **人回答**：`aipm answer Q-n --change <变更> --text "<回答>"`，要签名（`approvals.approvers` 的 `can` 里是 `answer`，或 `all`）。回答记进那个问题（谁、什么时候、原文、签名），流转记录一条 `answer`（记在签名的人名下）和一条 `human`。因为上报而暂停、问题都回答了：回到上报时的状态（上表），无进展计数清零，这个阶段角色的返工次数从头算（它是来问问题，不是没做好；plan、design、architect、deploy 的下一次启动算起草）。还有没回答的问题时继续暂停，暂停原因改成剩下的问题。`aipm resume` 在有没回答的问题时拒绝；`aipm regress` 把没回答的问题记成“作废”（人的名字和退回的理由），不然调度器会一直等它。
+- **回答带给谁**：这个变更当前阶段里人的回答，写进之后每个角色的任务说明（“人对上报问题 Q-n 的回答……按这个回答继续，需要时写进你的产出”）。问题的原文只带给提问的那个角色：它是角色自己写的，带给别的角色就成了角色之间互通消息的渠道（test 可以把断言写进问题里让 dev 看到）。别的角色只看到人的回答，说什么由人决定。
+- **不是批准**：上报和回答都不写 `approvals`、不改闸门的输入、不改阶段；回到的是上报时的状态，不是退回也不是前进。`G3`、`policy` 都不读 `questions`。有测试：上报、回答之后审批记录和 `aipm check` 的结果一字不差，提交照样不过；等审批时上报，回答之后仍然要人批准。
+- **事故的修复**：修复变更的角色上报，算“交给过人”：先 `incident.hand_over`（结局 `handed_to_human`，原因 `escalated`，运行 `on_urgent`），再暂停。之后 `policy` 的 `first_attempt` 条件（事故的结局要是“修复中”）不满足，这个修复的发布只能由人确认；`policy` 的规则没有改。
+- **项目级的角色**：triager 没有变更可暂停，问题记成一条提醒信号（带 `question`），人回答之前调度器不再启动 triager；人 `aipm answer SIG-n --text` 回答（信号随之关闭），回答带进 triager 下一次的任务说明，带过一次之后标记为已送达。
+- **计入人工介入**：`aipm stats` 的 `interventions` 里有上报、回答、引擎交给人（暂停）的次数，每个变更一行里有 `escalations`、`handoffs`；“需要注意”里列出每次上报。场景报告里有一行，并计入“介入”。
+
+### 19.3 测试偶发失败
+
+**测试命令（`V2`、`R1`）**：失败时在同一个提交、同一个工作区里重跑（`flaky.run_suite`），直到通过、或重跑次数（`flaky_tests.reruns`，默认 2）、或总时间（`flaky_tests.max_seconds`，默认 900 秒，连同第一次）用完。测试命令可以把逐个用例的结果写成 JUnit XML（命令里的 `{report}`，或环境变量 `AIPM_TEST_REPORT`），写了引擎才能分出是哪个测试。
+
+| 结果 | 处理 |
+|---|---|
+| 一次都没有通过 | 稳定失败，和以前一样：develop 退回 dev，deploy 交给人。稳定失败永远不会被判成偶发（判成偶发的前提是同一个提交上有一次整体通过了） |
+| 失败过、重跑又通过了，失败的用例是这次变更自己新写或改过的测试（这次登记的测试，或这次改过的测试文件里的用例） | 是这次变更的问题，不放过：develop 退回写它的角色（返工类型 `flaky`，按测试 ID 或文件找到角色）；deploy 阶段没有写测试的角色，交给人 |
+| 同上，失败的是以前就有的测试 | 不退回 dev（dev 修不了它），闸门通过；记下来，发一条提醒给人（同一个测试已有没处理的提醒时不再另发），变更照常继续 |
+| 同上，以前就有的测试、算上这次偶发的次数超过 `flaky_tests.max_per_test`（默认 2，所有变更合起来算） | 不再放过，交给人：修好或换掉这个测试 |
+| 失败过、重跑又通过了，但没有逐个用例的结果，或认不出用例在哪个文件里 | 分不清是不是这次变更的测试，不放过，交给人，说明怎么让引擎分得清 |
+
+为什么这样定：
+
+- 稳定失败和偶发失败的界线放在“同一个提交上整体通过过一次”：重跑只能让引擎看到更多次结果，不能把一次都没通过的测试变成通过；时间和次数有上限，重跑不会无限拖长闸门。
+- 偶发不是免死牌。这次变更写的测试不稳定，是这次交付的质量问题：放过它，它以后会在别人的变更里偶发、被当成“以前的测试”放过，问题永远到不了写它的人手里。所以一律退回写它的角色。
+- 以前就有的测试偶发，这次变更的角色修不了它：退回 dev 只会空转到返工次数用完。放过、但一定记下、提醒人，并且有次数上限，超过就停下来交给人，偶发不会被无限期地放过。
+- 分不清的情况按更严的一边处理（交给人），不按更省事的一边（放过）。
+
+**“必须失败”的核对**（`V7` 在“改动之前的代码”上、`V9` 在出问题的提交上，`evidence.repeat`）：在同一份代码上运行 1 + `reruns` 次，不因为某次通过或失败提前停。每次都失败才算失败（证据成立、复现了）；每次都通过才算通过（没验证到、没复现）；有失败有通过算“不稳定”：不能当作证据，既不算复现、也不说没复现，按这次变更自己的测试偶发处理（退回写它的角色，`V9` 按复现记次数）。所以重跑既不会把“失败”变成“通过”，也不会因为偶发通过一次就判成没复现。“应当通过”的一边（登记为保护已有行为的测试在改动之前的代码上）同样要每次都通过。代价是 `V7`、`V9` 的这一边多运行 `reruns` 次（只运行这次登记的测试文件），按“质量先于成本”接受。
+
+**`V7`、`V9` 的另一边**（当前代码、修复之后）：原来有用例没通过时一律“见 V2”、不下结论（`skip`），`V2` 偶发放过或单独运行时不一致的话，登记的测试就没人核对。现在同一次闸门运行里 `V2` 也没通过时照旧 `skip`；`V2` 通过了的，重跑区分：每次都失败的写明不一致，时过时不过的按这次变更的测试偶发退回写它的角色。
+
+**记下来**：每一次判定（哪个闸门、哪个测试和文件、哪个提交、在哪份代码上、失败和通过各几次、是不是这次变更的测试、怎么处理的、提醒信号）记进 `status.yaml` 的 `flaky`（`flaky.record`，经过 `Change.save_status`）和流转记录（`type: flaky`）。只在引擎据以行动的闸门运行里记（有 `history.gate_purpose` 的）；调度器决定启动谁的那次运行在真正执行这一轮时记（`Job.findings`），`--dry-run` 和 `aipm check` 只算不记。`aipm status` 列出每一次判定，`aipm stats` 有次数和“需要注意”里的每一条。计数（超过上限）只读状态文件，不读流转记录。
+
+**不套用的**：发布后检查（`verify`）失败照旧立即回滚；健康探测每次只探测一次，连续失败 `failures_to_alarm` 次才判定事故。它们有自己的阈值。
+
+### 19.4 交给人只有一个途径
+
+`handoff.pause` 是把变更改成暂停的唯一途径：闸门没有归属、返工次数用完、连续没有进展、费用超限、审查谈不拢、L3/L4 变更请求、熔断、测试修复次数两次用完、合并冲突、跟上主干冲突、发布被回滚（含修复被回滚时原变更重新打开）、上报。原来不经过它的 `cli.py` 的 `cmd_test_result`、`cr.py` 的 `new`（和 `arbitrate` 改出来的 L3、熔断）、`release.reopen`、`incident.after_rollback`、`agents.escalate_review`、`agents.stall`、费用超限都收进来了。它一定：
+
+- 在 `status.yaml` 里写下 `paused`：`gate`（闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚）、`quote`（原话，最多 1500 字）、`commands`（人接下来能运行的命令）、`signal`、`at`、`from`（暂停之前的状态）、`key`（等哪个变更请求、熔断、上报的问题）。状态不是 `blocked` 时保存会去掉它（`Change.save_status`），解除暂停的各条路径不用各自去掉。
+- 发一条提醒信号，摘要里有原因、原话和命令。事故引起的回滚已经有事故信号（`on_incident` 已经通知了人），用它，不另发。
+- 记一条 `pause` 埋点（多了 `gate`、`signal` 两个字段）。
+
+变更请求和熔断的暂停原因（`blocked_reason`）保持原来的写法（`CR-001`、`circuit_breaker`），`aipm resume`、请求裁决之后的解除改成按 `paused.key` 认，旧状态文件里只有暂停原因的也认。`aipm status` 列出 `paused` 里的闸门、原话和命令。`tests/test_ownership.py` 扫一遍 `src/aipm/` 的源码，除了 `handoff.py` 没有别处把状态赋成 `blocked`。
+
+### 19.5 不变量和测试
+
+| 不变量 | 怎么保证 | 测试 |
+|---|---|---|
+| 每个闸门都有声明的归属，没有默认值 | `gates.OWNERS`；`owners.valid` 核对写法 | `test_ownership.py`：遍历 `STAGE_CHECKS` 和 G 开头的闸门；加一个没声明的闸门就被发现 |
+| 不空转：一轮之内只有三种结果 | `agents._gated`、`owners.route` | `test_ownership.py` 参数化：plan（G0 归 planner）、design（D2 归 designer、D3 引擎提交、G0 归 designer）、architect（A1 归 architect、G3 归人）、deploy（R5 归 releaser、R1 归人），一轮之内启动了负责的角色且任务说明里有原话，或引擎做了动作，或暂停交给人；develop 的失败下一轮带着原话到 dev |
+| 有上限 | `owners.relaunch`、`owners.send_back` | designer 一直修不好：起草 + 2 次退回后交给人，原因写明；人恢复后从头算；审查的来回不算返工 |
+| 交给人只有一种方式 | `handoff.pause` | 源码扫描；变更请求、熔断、返工次数用完的暂停都带着闸门、原话、命令和提醒 |
+| 上报各阶段、各角色能用，只能对自己的变更，人不用 | `guard.AGENT_AIPM`、`cmd_escalate` | `test_escalate.py`：守卫对 9 个角色放行、拒绝别的变更和 `answer`；9 个（角色，阶段）组合实际上报 |
+| 上报是提问，不是批准 | 不写 `approvals`，不改阶段 | 上报、回答前后审批和闸门结果一致；等审批时上报，回答后仍要批准 |
+| 立即暂停；回答之后回到上报时的阶段，回答带给接着干活的角色；进流转记录 | `cmd_escalate`、`cmd_answer`、`agents.answer_lines` | 同一次调度的后续几轮不再启动；`resume` 拒绝；回答后 designer 的任务说明里有回答；`question` 记在角色名下、`answer` 记在人名下 |
+| 各状态下的行为 | 19.2 的表 | 等审批、等发布、已暂停、观察中、已取消；退回时作废没回答的问题 |
+| 事故的修复上报算交给过人 | `incident.hand_over(..., "escalated")` | 结局 `handed_to_human`、`on_urgent` 运行了、之后提交 deploy 时 `first_attempt` 不满足、没有按策略的确认 |
+| 上报计入统计 | `agents.stats` | `interventions`、每个变更的 `escalations`、`aipm stats` 的文字 |
+| 稳定失败不会被判成偶发；重跑有上限 | `flaky.run_suite` | `test_flaky.py`：一直失败的跑 3 次仍是失败、归 dev；时间上限 0 时只跑一次；`reruns: 0` 时只跑一次 |
+| 偶发的判定不会悄悄消失 | `flaky.record`、`record_findings` | 放过的有状态记录、流转记录、提醒、`aipm status` 和 `aipm stats` 里看得到；`aipm check` 不记 |
+| 偶发不是免死牌 | `flaky._flaky_result` | 这次的测试偶发退回 test（`flaky`）；以前的测试偶发放过；超过上限交给人；分不清的交给人；deploy 阶段这次的测试偶发交给人 |
+| 重跑不影响“必须失败”的判定 | `evidence.repeat`、`outcomes` | 改动之前时过时不过的不算证据、也不说“没验证到”；每次都失败的算证据；每次都通过的是“没验证到”（运行了 3 次）；`V9` 在出问题的提交上时过时不过：不算复现、也不说没复现，按复现记次数；登记的测试当前代码上时过时不过不放过；发布后检查、健康探测不重跑 |
+| 流转记录和状态对得上；新的状态变化经过现有的保存函数 | `Change.save_status`、`maintain._save`、`history.record` | `tests/conftest.py` 的自动夹具对每个测试核对 |
+
+### 19.6 还没解决的
+
+- 归属是“谁能修”，不是“谁的错”：这次变更的测试偶发一律退回写它的角色，即使不稳定的根源在实现里（例如实现里有竞态）。写测试的角色可以提变更请求或测试争议把它转出去。
+- 认用例属于哪个文件靠 JUnit 的 `file` 属性或 classname 和路径对得上（pytest 的写法）。别的框架两样都没有时，以前的测试偶发也会被当成“分不清”交给人；用例名带这次登记的测试 ID 而文件认不出的，按这次变更的测试处理（可能误退回，有返工上限兜底）。
+- 偶发的次数上限按用例的名字（classname::name）在所有变更里累计，用例改名就从头算；不随时间衰减。
+- 调度器每一轮决定启动谁时都会在 deploy 阶段运行 `R1`（以前就是），偶发时每次都记一条，同一个测试的次数涨得比“每个变更一次”快。
+- `V7`、`V9` 的“必须失败”一边多运行 `reruns` 次，大仓库上更慢（G5）。
+- 上报的问题和回答在流转记录里截断到 300 字，全文在 `status.yaml`（变更）或信号（triager）里。
+- 上报不限次数：一个角色可以反复上报。每次都暂停、要人回答，代价落在人身上，`aipm stats` 能看出来，没有自动的上限。
+- Bash 守卫拒绝 agent 运行人的命令时，提示里仍写着“需要人决定的事，写进你的产出或提审查意见、变更请求”，没有提到 `aipm escalate`（这一批只允许往 `AGENT_AIPM` 里加子命令，没改提示）。各角色的提示词里写了。
+- 没有在真实 agent 下验证：真实的角色会不会在该上报时上报、会不会滥用上报，要看真实运行。
 
 ## 10. 实现顺序
 

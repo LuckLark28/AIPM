@@ -116,7 +116,9 @@ def test_failed_health_check_rolls_back_immediately(deploying):
     assert s["releases"][-1]["reason"] == "发布失败"
     assert (s["stage"], s["state"]) == ("deploy", "blocked") and s["blocked_reason"].startswith("已回滚：发布失败。")
     assert "不再算已发布" in s["blocked_reason"] and "aipm resume" in s["blocked_reason"]  # 写明下一步、谁来处理
-    assert not list(deploying.state.glob("signals/SIG-*.yaml"))  # 回滚成功，不需要紧急处理
+    signals = [yaml.safe_load(p.read_text(encoding="utf-8")) for p in deploying.state.glob("signals/SIG-*.yaml")]
+    assert [x["type"] for x in signals] == ["reminder"]  # 回滚成功，不需要紧急处理；暂停交给人，和别的暂停一样发一条提醒
+    assert "aipm resume" in signals[0]["summary"] and s["paused"]["gate"] == "回滚"
     # 人看过之后恢复：发布确认仍然有效，回到等待发布，可以再发布一次
     fail(deploying, "health", False)
     code, out = deploying.run("resume", "--reason", "检查脚本的问题已排除", "--by", "alice")

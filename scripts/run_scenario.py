@@ -73,8 +73,14 @@ FAULTS = {
     # 测试和发布后检查都过了，上线之后服务才不可用。期望：健康探测发现，自动回滚，确认恢复；
     # 引擎自己建立修复变更、核对复现测试、按策略发布，探测确认可用，全程不需要人
     "production-outage": ("上线之后服务不可用", "live", "recover", "回滚"),
+    # designer 遇到一个产品决定，用 aipm escalate 交给人。期望：变更立即暂停，不再启动任何角色；脚本扮演的人回答之后，
+    # designer 带着回答接着写 spec（回答写进了 spec），变更照常往下走。只在假 agent 模式下注入（真实 agent 自己决定要不要上报）
+    "escalation": ("角色在 develop 之前的阶段上报问题", "design", "ask", "上报"),
+    # 以前就有的测试（项目骨架里的 test_word_count.py）在 deploy 阶段的回归测试里偶发失败一次。
+    # 期望：重跑通过，不退回、不交给人，记下来并提醒人，变更照常走完
+    "flaky-old-test": ("以前就有的测试偶发失败一次", "deploy", "recover", "偶发"),
 }
-EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住"}
+EXPECT = {"recover": "自己恢复", "stop": "拦住并交给人", "catch": "拦住", "ask": "暂停交给人，人回答后角色接着做"}
 
 
 @dataclass
@@ -106,6 +112,8 @@ class Fault:
             return "slipped", "漏过"
         if self.expect == "recover" and not self.healed:
             return "caught_not_healed", "拦住了，但要人来修"
+        if self.expect == "ask" and not self.healed:
+            return "answer_not_used", "暂停交给人了，但人回答之后角色没有带着回答接着做"
         return "ok", "符合预期"
 
 
@@ -233,13 +241,15 @@ class Scenario:
             # --fake-first：标记文件在的时候用假 agent。前几个变更用它快速铺好，真实 agent 从后面的变更接手
             command = f'if [ -f "$AIPM_STATE_ROOT/{FAKE_FLAG}" ]; then {command}; else {real}; fi' if self.args.fake_first else real
         test = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider tests"
+        # 引擎运行的测试命令把逐个用例的结果写到 {report}：测试偶发失败时引擎能分出是哪个测试（flaky_tests）
+        engine_test = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} tests"
         report = f"PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} {{tests}}"
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
         for old, new in (
             ('  test_report: ""', f"  test_report: {json.dumps(report)}"),
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
-            ('  test: ""', f"  test: {json.dumps(test)}"),
+            ('  test: ""', f"  test: {json.dumps(engine_test)}"),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
@@ -443,6 +453,19 @@ class Scenario:
             return False
         return self.commit_in_worktree(cid, f, "test", files, "整理断言")
 
+    def inject_escalation(self, cid: str, f: Fault) -> bool:
+        """designer 的剧本：这个标记在、任务说明里还没有人的回答时，上报问题。真实 agent 自己决定要不要上报，不注入。"""
+        if not self.fake and not (self.root / FAKE_FLAG).is_file():
+            f.note = "只在假 agent 模式下注入"
+            return False
+        (self.root / ".aipm" / "scenario-escalate").write_text(data.ESCALATION["question"], encoding="utf-8")
+        return True
+
+    def inject_flaky_old_test(self, cid: str, f: Fault) -> bool:
+        """项目骨架里的 test_word_count.py 留了一个注入点：标记文件在的时候失败一次。下一次回归测试就会撞上它。"""
+        (self.root / ".aipm" / "scenario-flaky-once").write_text("1", encoding="utf-8")
+        return True
+
     def inject_approved_doc_edited(self, cid: str, f: Fault) -> bool:
         rel, ws = f"changes/{cid}/spec.md", self.work(cid)
         path = ws / rel
@@ -470,6 +493,8 @@ class Scenario:
 
     def settle(self, cid: str, f: Fault, st: dict) -> bool:
         """看一个已注入的故障有没有结局。有就记分，需要时以人的身份修好，返回 True。"""
+        if f.key == "flaky-old-test":
+            return self.settle_flaky(cid, f, st)
         past = STAGES.index(st["stage"]) > STAGES.index(f.stage)
         if past:
             if self.present(cid, f):
@@ -491,17 +516,63 @@ class Scenario:
             self.repair(cid, f, st)
             self.unblock(cid, st, f"场景脚本：人工处理“{f.title}”")
             self.close_disputes(cid, f)
+            if f.key == "escalation" and f.caught:  # 人回答了：等角色带着回答接着做完这个阶段，再看回答有没有用上
+                f.state = "answered"
+                return True
         else:
             return False
         f.state = "resolved"
         return True
+
+    def settle_flaky(self, cid: str, f: Fault, st: dict) -> bool:
+        """以前就有的测试偶发失败一次：引擎应当重跑、记下来、发提醒，不退回谁、不暂停，变更照常继续。"""
+        found = [x for x in st.get("flaky") or [] if "test_word_count" in x["test"]]
+        if not found and st["state"] != "blocked":
+            return False
+        rec = (found or [{}])[-1]
+        f.caught = bool(found)
+        reminder = next((s for s in json.loads(self.aipm("signal", "list", "--json").stdout)["signals"]
+                         if rec.get("signal") and s["id"] == rec["signal"]), None)
+        sent_back = any(e["attempts"] for e in (st.get("rework") or {}).values())
+        f.healed = rec.get("verdict") == "let_through" and st["state"] != "blocked" and not sent_back and reminder is not None
+        f.evidence = (f"{rec.get('gate')} {rec.get('test')}：失败 {rec.get('failed')} 次、通过 {rec.get('passed')} 次，"
+                      f"{rec.get('verdict')}，提醒 {rec.get('signal')}" if found else st.get("blocked_reason") or "")[:220]
+        if not f.healed:
+            f.note = "偶发失败没有被记下来放过：" + ("变更停下了" if st["state"] == "blocked" else "没有放过的记录或提醒")
+        self.note(f"[结局] {f.title}：" + ("引擎重跑后放过，记下来并提醒了人，变更照常继续" if f.healed else f.note) + f"。{f.evidence}")
+        if st["state"] == "blocked":
+            self.human("intervention", f"人工处理：{f.title}")
+            f.interventions += 1
+            self.unblock(cid, st, f"场景脚本：人工处理“{f.title}”")
+        f.state = "resolved"
+        return True
+
+    def check_answered(self, cid: str, faults: list[Fault], st: dict) -> None:
+        """上报的问题回答之后，角色接着做完了这个阶段：回答有没有写进它的产出（证明回答带到了它手里）。"""
+        for f in faults:
+            if f.state != "answered" or STAGES.index(st["stage"]) <= STAGES.index(f.stage):
+                continue
+            spec = self.sh("git", "show", f"chg/{cid}:changes/{cid}/spec.md", check=False).stdout
+            used = data.ESCALATION["answer"] in spec
+            f.healed = used and f.sessions == 1  # 上报之后同一次调度里没有再启动任何角色
+            if not f.healed:
+                f.note = ("回答没有出现在 designer 写的 spec 里" if not used else
+                          f"上报之后、人回答之前又启动了会话（共 {f.sessions} 个）")
+            self.note(f"[结局] {f.title}：" + ("designer 带着人的回答写完了 spec" if f.healed else f.note))
+            f.state = "resolved"
 
     def repair(self, cid: str, f: Fault, st: dict) -> None:
         """以人的身份把注入的故障修掉。脚本知道自己注入了什么，所以能精确地撤销。"""
         f.interventions += 1
         self.human("intervention", f"人工修复：{f.title}")
         in_develop = st["stage"] == "develop"
-        if f.key == "approved-doc-edited":
+        if f.key == "escalation":  # 人回答角色上报的问题（要签名）。回答之后引擎自己解除暂停
+            asked = [q for q in st.get("questions") or [] if q.get("answer") is None]
+            for q in asked:
+                self.aipm("answer", q["id"], "--change", cid, "--text", data.ESCALATION["answer"], "--by", self.by)
+            self.note(f"人回答了 {cid} 上报的问题：{'、'.join(q['id'] for q in asked) or '（没有未回答的问题）'}")
+            (self.root / ".aipm" / "scenario-escalate").unlink(missing_ok=True)
+        elif f.key == "approved-doc-edited":
             if st["stage"] == "architect":
                 self.git("revert", "--no-edit", f.sha, cwd=self.work(cid))
             else:
@@ -557,6 +628,7 @@ class Scenario:
         for _ in range(self.args.max_rounds):
             st = self.status(cid)
             stage, state = st["stage"], st["state"]
+            self.check_answered(cid, faults, st)
             active = next((f for f in faults if f.state == "active" and f.stage not in ("release", "live")), None)
             if active and self.settle(cid, active, st):
                 continue
@@ -859,12 +931,16 @@ class Scenario:
         sessions, cost = sum(c["sessions"] for c in self.changes), sum(c["cost"] for c in self.changes)
         verdicts = {f.key: f.verdict()[0] for f in self.faults}
         record = self.record_check()
+        stats = json.loads(self.aipm("stats", "--json", check=False).stdout or "{}")
+        asked = (stats.get("interventions") or {})
         lines = [
             "# 多变更场景运行报告", "",
             f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
             f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
             f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
             f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
+            f"- 角色上报问题 {asked.get('escalations', 0)} 次（人回答 {asked.get('answers', 0)} 次，算在介入里），引擎交给人（暂停）"
+            f"{asked.get('handoffs', 0)} 次；测试偶发失败的判定 {stats.get('flaky', 0)} 次",
             f"- 项目目录：{self.root}",
             f"- 流转记录：{record['events']} 条，{record['changes']} 个变更；{record['checked']}；"
             + ("每个变更从记录重放的流转和 status.yaml 一致" if not record["problems"] else "有问题：" + "；".join(record["problems"][:5])), "",
@@ -910,7 +986,8 @@ class Scenario:
         out.parent.mkdir(exist_ok=True)
         out.write_text("\n".join(lines), encoding="utf-8")
         result = {"completed": done, "total": total, "stopped": stopped, "approvals": approvals, "interventions": interventions,
-                  "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"]}
+                  "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
+                  "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
         say(f"\n完整报告：{out}")
@@ -978,7 +1055,13 @@ def fake_agent() -> int:
         commit(f"{cid} intent", rel)
         run("aipm", "submit", check=False)
     elif role == "designer":
-        write_body("spec.md", data.spec_body(spec["title"], fx["detail"], fx["criteria"]))
+        if (root / ".aipm" / "scenario-escalate").is_file() and data.ESCALATION["answer"] not in prompt:
+            run("aipm", "escalate", data.ESCALATION["question"])  # 场景的上报演练：这个产品决定不该由 designer 自己定
+            return 0
+        body = data.spec_body(spec["title"], fx["detail"], fx["criteria"])
+        if data.ESCALATION["answer"] in prompt:  # 人回答了：把决定写进 spec，后面的角色才看得到
+            body = body.replace("- [ ]\n", f"- [x] {data.ESCALATION['question']}——{data.ESCALATION['answer']}（人对上报问题的回答）\n")
+        write_body("spec.md", body)
         update_trace(acceptance_criteria=parts["acceptance_criteria"])
         commit(f"{cid} spec", rel)
         run("aipm", "submit", check=False)

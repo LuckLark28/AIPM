@@ -455,9 +455,13 @@
     },
     "rework": {
       "type": "object",
-      "description": "develop 阶段被引擎退回返工的角色：合并前核对不过，或合并后测试不过。离开 develop 时清除",
+      "description": "被引擎退回返工的角色和次数（审查报告 C4）。develop 阶段：合并前核对不过、合并后测试不过、登记的测试核对不上；plan、design、architect、deploy 阶段：调度器带着这个角色该修的闸门失败再次启动它。离开阶段时清除。人解除暂停时次数清零",
       "propertyNames": {
         "enum": [
+          "planner",
+          "designer",
+          "architect",
+          "releaser",
           "dev",
           "test",
           "e2e"
@@ -482,9 +486,11 @@
               "merge",
               "tests",
               "evidence",
-              "reproduce"
+              "reproduce",
+              "flaky",
+              "gates"
             ],
-            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动；reproduce：事故修复的复现测试在出问题的提交上没有失败"
+            "description": "merge：提交不合规或工作区不干净；tests：合并后测试不过；evidence：登记的测试没有对应的用例，或没有验证到这次改动；reproduce：事故修复的复现测试在出问题的提交上没有失败；flaky：这次变更自己新写或改过的测试时过时不过；gates：plan、design、architect、deploy 阶段这个角色该修的闸门没有通过（第一次启动是起草，不算返工）"
           },
           "reasons": {
             "type": "array",
@@ -590,6 +596,214 @@
         "trunk_had_bad_commit": {
           "type": "boolean",
           "description": "回滚之后主干是否仍包含出问题的提交。包含时修复从主干切出，否则从出问题的提交切出"
+        }
+      }
+    },
+    "paused": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gate",
+        "quote",
+        "commands",
+        "signal",
+        "at"
+      ],
+      "description": "暂停时由 handoff.pause 写下（唯一的写入途径）：哪个闸门或哪件事、原话、人接下来能运行的命令、发给人的提醒信号。状态不是 blocked 时保存会去掉它",
+      "properties": {
+        "gate": {
+          "type": "string",
+          "minLength": 1,
+          "description": "闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚"
+        },
+        "quote": {
+          "type": "string"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "signal": {
+          "type": "string",
+          "pattern": "^SIG-[0-9]{4,}$"
+        },
+        "at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "from": {
+          "enum": [
+            "in_progress",
+            "awaiting_approval",
+            "awaiting_release",
+            "awaiting_evaluation",
+            "done",
+            "blocked"
+          ],
+          "description": "暂停之前的状态。上报的问题全部回答之后回到它"
+        },
+        "key": {
+          "type": "string",
+          "description": "和别的对象的联系：等哪个变更请求的裁决（CR-001）、熔断（circuit_breaker）、上报的问题（Q-1）"
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "description": "角色用 aipm escalate 上报给人的问题，和人的回答（aipm answer，要签名）。问题和回答都只是信息：不让闸门通过、不记审批、不让变更前进",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "stage",
+          "role",
+          "at",
+          "text",
+          "answer"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^Q-[0-9]+$"
+          },
+          "stage": {
+            "$ref": "#/$defs/stage"
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at": {
+            "$ref": "#/$defs/timestamp"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "answer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "by",
+                  "at",
+                  "text"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "at": {
+                    "$ref": "#/$defs/timestamp"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "signed": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "payload",
+                      "signature"
+                    ],
+                    "properties": {
+                      "payload": {
+                        "type": "string"
+                      },
+                      "signature": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "flaky": {
+      "type": "array",
+      "description": "测试时过时不过的每一次判定（审查报告 C6）：同一个提交上失败过、重跑又通过了。哪个测试、哪个提交、失败和通过各几次、怎么处理的",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "gate",
+          "test",
+          "commit",
+          "failed",
+          "passed",
+          "own",
+          "verdict"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/timestamp"
+          },
+          "gate": {
+            "type": "string"
+          },
+          "test": {
+            "type": "string",
+            "minLength": 1,
+            "description": "用例（JUnit 的 classname::name），或登记的测试 ID；没有逐用例结果时是 *"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "own": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "是不是这次变更自己新写或改过的测试；分不清时是 null"
+          },
+          "verdict": {
+            "enum": [
+              "let_through",
+              "sent_back",
+              "handed_over"
+            ],
+            "description": "放过（以前就有的测试，次数没超过上限）、退回写它的角色、交给人"
+          },
+          "signal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "where": {
+            "type": "string",
+            "description": "在哪份代码上运行的：变更的工作区、改动之前的代码、出问题的提交"
+          }
         }
       }
     }

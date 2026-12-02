@@ -27,7 +27,7 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, contracts, evals, health, history, incident, maintain, policy, release, workspace
+from . import agents, contracts, evals, flaky, handoff, health, history, incident, maintain, owners, policy, release, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, gates, guard, lanes, md, permissions, review, signing
@@ -304,6 +304,15 @@ def cmd_status(args) -> int:
             line += f"\n          需要审批的原因：{r}"
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
+        paused = handoff.paused_by(s)
+        if paused:
+            line += f"\n          交给人：{paused['gate']}（提醒 {paused['signal']}）" + (f"。原话：{paused['quote'][:300]}" if paused["quote"] else "")
+            line += "".join(f"\n            可以运行：{c}" for c in paused["commands"])
+        for q in s.get("questions") or []:
+            a = q.get("answer")
+            line += (f"\n          上报 {q['id']}（{q['role']}，{q['stage']} 阶段，{q['at']}）：{q['text'][:300]}"
+                     + (f"\n            {a['by']} 答（{a['at']}）：{a['text'][:300]}" if a else "\n            还没有回答"))
+        line += "".join(f"\n          偶发失败：{x}" for x in flaky.lines(s))
         if s["state"] == "awaiting_release" and release.confirmation(s):
             conf = release.confirmation(s)
             who = "引擎按 auto_release 策略" if conf.get("via") == "policy" else conf["by"]
@@ -314,6 +323,8 @@ def cmd_status(args) -> int:
             line += (f"\n          事故 {inc['signal']} 的修复：出问题的是 {inc['responsible']['change']} 发布的 {inc['responsible']['commit'][:10]}，"
                      f"从{'主干' if inc['trunk_had_bad_commit'] else '出问题的提交'}切出")
         for role, entry in (s.get("rework") or {}).items():
+            if not entry["attempts"]:  # 第一次启动（起草），还没有被退回过
+                continue
             first = (entry["reasons"] or [""])[0].splitlines()[0] if entry["reasons"] else ""
             line += f"\n          {role} 被退回返工 {entry['attempts']} 次：{first[:120]}"
         if s["tasks"]:
@@ -360,6 +371,7 @@ def _submit(change: Change) -> tuple[int, dict, str]:
     _require_m1_stage(stage)
     with history.gate_purpose("submit"):  # 出阶段的闸门结果记进流转记录
         results = gates.run(change, stage)
+    status = change.status  # 闸门运行可能已经保存过一次（记下了偶发失败）：重新读，不盖掉它
     # 待定问题归人回答：只剩它没过时照常提交，转给人；其他闸门没过才退回给角色
     if any(r.status == "fail" and r.id != "D3" for r in results):
         return (1, {"change_id": change.id, "stage": stage, "passed": False, "checks": [r.as_dict() for r in results]},
@@ -485,13 +497,16 @@ def cmd_approve(args) -> int:
     results = gates.run(change, stage)  # 提交之后文档可能又被改过
     if not gates.passed(results):
         with history.gate_purpose("approve"):  # 据此拒绝批准：记进流转记录（没有签名，记为没有签名的命令）
-            history.gates(change, stage, results)
+            gates.record_run(change, stage, results)
         emit(args, {"change_id": change.id, "passed": False, "checks": [r.as_dict() for r in results]},
              f"{change.id} 的 {stage} 阶段闸门现在不通过，无法批准。请驳回后修正。\n{render_results(results)}")
         return 1
     _record(change, status, stage, "approved", args.comment or "", args)
     with history.gate_purpose("approve"):  # 签名之后再记：批准所依据的这次闸门运行记在审批人名下
-        history.gates(change, stage, results)
+        gates.record_run(change, stage, results)
+    status["flaky"] = change.status.get("flaky") or status.get("flaky") or []  # 刚记下的偶发失败（record_run 保存过一次），不盖掉
+    if not status["flaky"]:
+        status.pop("flaky")
     notes = _advance(change, status)
     status["approval_reasons"] = []
     change.save_status(status)
@@ -864,7 +879,8 @@ def cmd_test_result(args) -> int:
             if entry["fix_attempts"] >= limit:
                 exhausted = True
                 if entry.get("reset_used"):
-                    status["state"], status["blocked_reason"] = "blocked", f"{args.test} 的修复次数两次用完"
+                    handoff.pause(change.project, change.id, f"{args.test} 的修复次数两次用完", gate=handoff.TEST_FIX, status=status,
+                                  quote=f"{args.test} 连续失败，修复已尝试 {entry['fix_attempts']} 次（上限 {limit}）；仲裁已判过代码错，次数重置过一次")
                     note += "。仲裁已判过代码错，次数再次用完，变更暂停，等人处理（aipm resume / aipm regress / aipm cancel）"
                 else:
                     note += f"。次数已用完：不要继续修改。认为测试有错就提出争议（aipm cr new --target test --test {args.test} ...），否则交给人处理"
@@ -940,11 +956,11 @@ def _escalate(project: Project, change: Change, reason: str, detail: str) -> dic
 
 
 def _rollback(project: Project, change: Change, by: str, reason: str, sig: str | None = None) -> tuple[bool, list[str], dict | None]:
-    ok, detail = release.rollback(change, by, reason)
+    ok, detail = release.rollback(change, by, reason, sig)  # 事故引起的回滚：事故信号就是给人的提醒，不另发
     agents.log_event(project, "rollback", change=change.id, ok=ok, by=by, why=reason, incident=sig)
     if ok:
         return True, [f"{change.id} 已回滚：{detail}", f"{change.id} 回到 deploy 阶段并暂停，不再算已发布",
-                      *incident.after_rollback(project, change)], None
+                      *incident.after_rollback(project, change, sig)], None
     urgent = _escalate(project, change, reason, detail)
     notes = [f"{change.id} 回滚失败：{detail}",
              f"已记录事故 {urgent['signal']}，并建立紧急变更 {urgent['hotfix']}（hotfix 通道）",
@@ -1615,6 +1631,15 @@ def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict
             with change.locked_status() as status:
                 notes = _change_lane(change, status, found[0], "engine", found[1])
             return {"key": job.key, "ok": True, "note": "；".join(notes) + f"。原因：{found[1]}"}
+        if job.action == "hand_over":  # 闸门没通过、没有角色能修：带着原话交给人，不启动任何角色（审查报告 C4）
+            with history.gate_purpose("handoff"):  # 据以交给人的那次闸门运行记进流转记录
+                history.gates(change, change.status["stage"], job.results)
+            return {"key": job.key, **owners.hand_over(change, job.reason.split("：", 1)[0], job.failures or {}, job.titles)}
+        if job.action == "submit":  # 这个阶段的闸门都通过了（或只剩归人回答的待定问题）：引擎自己提交出阶段
+            if change.status["state"] != "in_progress":
+                return {"key": job.key, "ok": True, "note": f"已经是 {change.status['state']}，不用提交"}
+            code, _, text = _submit(change)
+            return {"key": job.key, "ok": code == 0, "note": text}
         return {"key": job.key, **_merge_and_submit(change)}
     except AipmError as e:
         state = project.change(job.change_id).status["state"]
@@ -1629,59 +1654,30 @@ def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict
 def _catch_up(change: Change) -> dict:
     """主干前进了：把它合进变更的工作区，重新过当前阶段的闸门。
 
-    合并之后测试或契约一致性（R1、R2）不过，是两个各自通过了闸门的变更合在一起出的问题，哪个角色都修不了：交给人。
-    其余没通过的项照常留给这个阶段的角色（启动它时写进任务说明），审批时也会重新核对。"""
+    合并之后没通过的项按归属分（owners.route）：归人的（例如测试或契约一致性 R1、R2，是两个各自通过了闸门的变更合在一起出的问题，
+    哪个角色都修不了）直接交给人；归这个阶段的角色的照常留给它（调度器下一轮启动它时写进任务说明），审批时也会重新核对。"""
     note = workspace.catch_up(change)
     stage = change.status["stage"]
     with history.gate_purpose("catch_up"):
         results = gates.run(change, stage)
     failed = {r.id: r.messages for r in results if r.status == "fail"}
-    combined = {k: v for k, v in failed.items() if k in ("R1", "R2")}
-    if combined:
-        return _hand_to_human(change, "跟上主干之后 deploy 阶段的闸门没有通过", combined, {r.id: r.title for r in results}, note)
+    routed = owners.route(change, stage, results)
+    if routed.human:
+        return _hand_to_human(change, f"跟上主干之后 {stage} 阶段的闸门没有通过，没有角色能修", routed.human, routed.titles, note)
     return {"ok": True, "note": note + "。重新过 " + stage + " 阶段的闸门：" + ("全部通过" if not failed else "没通过的 " + "、".join(failed))}
-
-
-def _send_back(change: Change, role: str, kind: str, reasons: list[str]) -> tuple[bool, str]:
-    """把一个角色的任务重新打开，原因记在 status.yaml 里，下次启动它时带给它。返回（是否退回了，说明）。
-
-    次数有上限：到了上限不再退回，变更暂停，交给人。"""
-    project = change.project
-    limit = agents.rework_limit(project, change, role)
-    owned = [t["id"] for t in (change.trace or {}).get("tasks") or [] if t.get("role") == role]
-    with change.locked_status() as status:
-        entry = status.setdefault("rework", {}).setdefault(role, {"attempts": 0, "kind": kind, "reasons": []})
-        exhausted = entry["attempts"] >= limit
-        if not exhausted:
-            entry["attempts"] += 1
-            entry["kind"], entry["reasons"] = kind, [r.strip()[:3000] for r in reasons]
-            for task in owned:
-                if status["tasks"].get(task, {}).get("status") == "done":
-                    status["tasks"][task]["status"] = "pending"
-            attempts = entry["attempts"]
-    if exhausted:
-        what = {"merge": "提交仍不合规", "tests": "测试仍不通过", "evidence": "登记的测试仍然核对不上",
-                "reproduce": "复现测试仍然没有在出问题的提交上复现故障"}[kind]
-        why = f"{role} 已被退回返工 {limit} 次，{what}"
-        found = change.status.get("incident")
-        if found:  # 事故的修复：先记下结局（复现不了 / 修不好），再暂停
-            cause = "not_reproducible" if kind in ("reproduce", "evidence") and role in ("test", "e2e") else "fix_failed"
-            incident.hand_over(project, found["signal"], cause, f"修复变更 {change.id}：{why}。最后一次的原因：{'；'.join(reasons)[:600]}", change.id)
-        signal = agents.pause(project, change.id, why, "看 aipm status 里的原因和会话日志，处理后用 aipm resume 继续（次数从头算），或 aipm regress / aipm cancel")
-        return False, f"{why}：变更暂停，交给人处理（信号 {signal}）"
-    return True, f"已退回 {role} 返工（第 {attempts} 次，最多 {limit} 次）"
 
 
 def _merge_and_submit(change: Change) -> dict:
     """各角色都做完之后：核对、合并、过闸门。
 
     哪个角色的产出有问题，就把它的任务重新打开，带上原因退回去：
-    合并前核对不过的退回给那个角色；合并后测试不过的退回给 dev（它认为测试有错可以提出争议）；
-    登记的测试核对不上的（V7），退回给写那个测试的角色。
-    其他情况（合并冲突、别的闸门不过）引擎处理不了，如实报告。"""
+    合并前核对不过的退回给那个角色；合并后的闸门失败按归属分（gates.OWNERS、owners.route）：
+    测试不过归 dev（它认为测试有错可以提出争议），登记的测试核对不上的（V7、V9）归写那个测试的角色，
+    这次变更自己的测试偶发失败归写它的角色，以前的变更交付的测试（V8）归任务范围包含那个文件的角色。
+    没有归属的（合并冲突、别的闸门不过、分不出是谁的）引擎处理不了，带着原话直接交给人。"""
     _, problems = develop.precheck(change)
     if problems:
-        sent = [_send_back(change, role, "merge", found) for role, found in problems.items()]
+        sent = [owners.send_back(change, role, "merge", found) for role, found in problems.items()]
         listed = "\n  ".join(p for found in problems.values() for p in found)
         return {"ok": False, "handed_off": all(ok for ok, _ in sent),
                 "note": "合并前检查未通过，未做任何合并：\n  " + listed + "\n" + "；".join(note for _, note in sent)}
@@ -1696,73 +1692,31 @@ def _merge_and_submit(change: Change) -> dict:
         if found:
             agents.log_event(change.project, "fix_developed", change=change.id, incident=found["signal"], ok=True)
         return {"ok": True, "note": "；".join(notes) + "。" + text}
-    failed = {c["id"]: c["messages"] for c in data["checks"] if c["status"] == "fail"}
-    titles = {c["id"]: c["title"] for c in data["checks"]}
-    # 每种失败都要有归属：V2 归 dev，V7、V9 归写那个测试的角色，V8 归任务范围包含那个旧测试文件的角色。
-    # 其余的没有哪个角色能修，重试也不会变：带着原文直接交给人，不空转到“没有进展”
-    v7 = _test_owners(change, failed.get("V7") or [])
-    v9s = _test_owners(change, failed.get("V9") or [])
-    v8, orphans = _path_owners(change, failed.get("V8") or [])
-    nobody = {k: v for k, v in failed.items() if k not in ("V2", "V7", "V8", "V9")}
-    if "V2" in failed and "dev" not in develop.roles_with_tasks(change):
-        nobody["V2"] = failed["V2"]
-    for gate, owned in (("V7", v7), ("V9", v9s)):
-        lost = [m for m in failed.get(gate) or [] if not any(m in found_ for found_ in owned.values())]
-        if lost:
-            nobody[gate] = lost
-    if orphans:
-        nobody["V8"] = orphans
-    if nobody:
+    results = [gates.Result(c["id"], c["title"], c["status"], c["messages"], owned=c.get("owned")) for c in data["checks"]]
+    routed = owners.route(change, "develop", results)
+    if routed.human or routed.engine or routed.approval:  # 没有哪个角色能修，重试也不会变：带着原话直接交给人，不空转到“没有进展”
+        nobody = {**routed.human, **routed.engine, **routed.approval}
         if found and "V9" in nobody:  # 复现测试没法核对（没有登记、没配置逐个核对的命令、找不到出问题的提交）：复现不了，交给人
             incident.hand_over(change.project, found["signal"], "not_reproducible",
                                f"修复变更 {change.id} 的复现测试没法核对：{'；'.join(nobody['V9'])[:600]}", change.id)
-        return _hand_to_human(change, "develop 阶段的闸门没有通过，而且不是哪个角色能修的", nobody, titles, "；".join(notes) + "。" + text)
+        return owners.hand_over(change, "develop 阶段的闸门没有通过，而且不是哪个角色能修的", nobody, routed.titles,
+                                "；".join(notes) + "。" + text)
     sent = []
-    if "V2" in failed:
-        notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
-        sent.append(_send_back(change, "dev", "tests", failed["V2"]))
-    for role in sorted(set(v7) | set(v8) | set(v9s)):  # 同一个角色只退回一次，原因合在一起；有复现测试的问题按复现记次数
-        kind = "reproduce" if role in v9s else "evidence"
-        sent.append(_send_back(change, role, kind, v9s.get(role, []) + v7.get(role, []) + v8.get(role, [])))
+    for role, failed in sorted(routed.roles().items()):  # 同一个角色只退回一次，原因合在一起
+        reasons = [m for ms in failed.values() for m in ms]
+        flaky = any("时过时不过" in m for m in reasons)
+        if role == "dev" and "V2" in failed:
+            notes += develop.sync(change, roles=("dev",))  # dev 要看到测试才能修
+        kind = ("reproduce" if "V9" in failed else "flaky" if flaky else "tests" if set(failed) == {"V2"} and role == "dev"
+                else "evidence")
+        sent.append(owners.send_back(change, role, kind, reasons, gate="、".join(failed)))
     return {"ok": False, "handed_off": all(ok for ok, _ in sent),
             "note": "；".join(notes) + "。" + text + "\n" + "；".join(note for _, note in sent)}
 
 
 def _hand_to_human(change: Change, what: str, failed: dict[str, list[str]], titles: dict[str, str], note: str) -> dict:
-    """没有归属的失败：暂停变更，暂停原因里写明是哪一项、原话是什么。"""
-    listed = "；".join(f"{k} {titles.get(k, '')}（{'；'.join(' '.join(m.split()) for m in v)[:300]}）" for k, v in failed.items())
-    why = f"{what}：{listed}"[:900]
-    signal = agents.pause(change.project, change.id, why,
-                          "看 aipm check 的完整结果。处理后用 aipm resume 继续，或 aipm regress 退回上游、aipm cancel 取消")
-    return {"ok": False, "handed_off": True, "paused": True, "note": f"{note}\n已暂停，交给人处理（信号 {signal}）：{why}"}
-
-
-def _path_owners(change: Change, messages: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """V8 的每条说明以测试文件的路径开头：任务范围包含这个文件的角色负责。没有这样的角色时归不到任何人。"""
-    out: dict[str, list[str]] = {}
-    orphans = []
-    for message in messages:
-        path = message.split("：", 1)[0]
-        roles = sorted({t["role"] for t in (change.trace or {}).get("tasks") or [] if permissions.matches(path, t.get("scope") or [])})
-        writers = [r for r in roles if r in ("test", "e2e")] or roles
-        if not writers:
-            orphans.append(message)
-        for role in writers:
-            out.setdefault(role, []).append(message)
-    return out, orphans
-
-
-def _test_owners(change: Change, messages: list[str]) -> dict[str, list[str]]:
-    """V7 的每条说明以测试 ID 开头：按“测试 → 任务 → 角色”找到是谁写的，分给它。找不到归属的不分给任何人。"""
-    trace = change.trace or {}
-    task_of = {t["id"]: t["task"] for t in trace.get("tests") or []}
-    role_of = {t["id"]: t["role"] for t in trace.get("tasks") or []}
-    out: dict[str, list[str]] = {}
-    for message in messages:
-        role = role_of.get(task_of.get(message.split("：", 1)[0]))
-        if role:
-            out.setdefault(role, []).append(message)
-    return out
+    """没有归属的失败：暂停变更，带着原话交给人（owners.hand_over）。"""
+    return owners.hand_over(change, what, failed, titles, note)
 
 
 def _job_line(j: agents.Job) -> str:
@@ -1785,6 +1739,9 @@ def cmd_stats(args) -> int:
         crs_text = "，".join(f"{k}×{v}" for k, v in (r.get("change_requests") or {}).items()) or "无"
         lines.append(f"  {r['change']} / {'→'.join(r['lanes']) or '—'} / {'、'.join(r['models'])} / {r['sessions']} / {r['cost_usd']:.2f} / "
                      f"{quota(r['quota_used'])} / {r['review_rounds']}（{r['blockers_after_each_review']}） / {crs_text}")
+    i = data["interventions"]
+    lines += ["", f"人工介入：角色上报 {i['escalations']} 次（人回答 {i['answers']} 次），引擎交给人（暂停）{i['handoffs']} 次；"
+                  f"偶发失败的判定 {data['flaky']} 次"]
     lines += ["", "需要注意：", *([f"  {a}" for a in data["attention"]] or ["  没有"])]
     emit(args, data, "\n".join(lines) if data["events"] else "还没有埋点记录。运行过 aipm dispatch 之后才有。")
     return 0
@@ -1874,10 +1831,10 @@ def _dispatch(args, project: Project) -> int:
         costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
         for cid in sorted(c for c in costly if c):
             total, limit = agents.spent(project, cid), conf["max_cost_usd_per_change"]
-            with project.change(cid).locked_status() as status:
-                if status["state"] == "in_progress":
-                    status["state"], status["blocked_reason"] = "blocked", f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元"
-            agents.log_event(project, "pause", change=cid, why=f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元")
+            why = f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元"
+            agents.pause(project, cid, why, gate=handoff.COST, quote=f"agents.max_cost_usd_per_change = {limit}，已花 {total:.2f} 美元",
+                         commands=[f"aipm stats --change {cid}", f"aipm resume --change {cid} --reason \"<为什么值得继续>\"（费用清零后继续）",
+                                   f"aipm cancel --change {cid} --reason \"<理由>\""], states=("in_progress",))
             lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
         stuck = {}
         if not args.dry_run:
@@ -1895,6 +1852,10 @@ def _dispatch(args, project: Project) -> int:
                     lines.append(f"  {cid} 已批准的文档被改动：已暂停，交给人处理（信号 {edited[cid]}）。{'；'.join(found)}")
         if costly or stuck or edited:
             jobs, waiting = agents.plan(project, args.change, args.role)
+        if not args.dry_run:  # 决定这一轮做什么时观察到的偶发失败：引擎据此行动，每一次都记下来（审查报告 C6）
+            for j in jobs:
+                if j.findings and j.change_id:
+                    flaky.record_findings(project.change(j.change_id), j.findings)
         state = agents.load_state(project)
         limit = conf.get("max_no_progress", 2)
         stalled = [j for j in jobs if state.get(j.key, {}).get("no_progress", 0) >= limit]
@@ -1928,7 +1889,19 @@ def _dispatch(args, project: Project) -> int:
             entry["waiting"].append({"change_id": None, "reason": hold})
             lines.append(f"  暂不启动会话：{hold}")
             agents.log_event(project, "hold", why=hold)
-        sessions = [j for j in jobs if j.kind == "agent"]
+        sessions = []
+        for j in (j for j in jobs if j.kind == "agent"):
+            if j.sendback is None or not j.change_id:
+                sessions.append(j)
+                continue
+            # plan、design、architect、deploy：带着它该修的闸门失败再启动它，算一次返工，次数用完交给人（审查报告 C4）
+            go, note = owners.relaunch(project.change(j.change_id), j.role, j.sendback)
+            if go:
+                j.details += [note] if note else []
+                sessions.append(j)
+            else:
+                lines.append(f"  {j.change_id} {j.role}：{note}")
+                entry["results"].append({"key": j.key, "ok": False, "handed_off": True, "paused": True, "note": note, "skipped": note})
         if sessions and not conf.get("command"):
             raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
         if sessions and "AIPM_CLAUDE_SETTINGS" not in conf["command"]:
@@ -1941,6 +1914,8 @@ def _dispatch(args, project: Project) -> int:
             if result.get("skipped"):
                 lines.append(f"  {job.role}：跳过，{result['skipped']}")
                 continue
+            if job.role == "triager" and result["ok"]:  # 人对 triager 上报的问题的回答已经带给它了
+                _mark_answers_delivered(project)
             outcome = "超时" if result["timed_out"] else ("结束" if result["ok"] else f"失败（退出码 {result['exit']}）")
             cost = f"，{result['cost_usd']:.2f} 美元（{result['model']}，{result['turns']} 轮）" if result.get("cost_usd") is not None else ""
             count, hit = agents.record(project, job, result)
@@ -1960,6 +1935,16 @@ def _dispatch(args, project: Project) -> int:
     emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "quota": final.get("_quota") or {},
                 "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
     return 0
+
+
+def _mark_answers_delivered(project: Project) -> None:
+    with maintain.project_lock(project):
+        for s in maintain.signals(project):
+            question = s.get("question") or {}
+            answer = question.get("answer")
+            if question.get("role") == "triager" and answer and not answer.get("delivered"):
+                answer["delivered"] = True
+                maintain._save(project, "signal", s)
 
 
 def cmd_lane_verify(args) -> int:
@@ -2015,7 +2000,10 @@ def cmd_regress(args) -> int:
         if args.to not in change.lane["stages"]:
             raise AipmError(f"{status['lane']} 通道没有 {args.to} 阶段。")
         closed = _reset_and_regress(change, status, args.to, by, args.reason)
-    text = f"{change.id}：已退回 {args.to} 阶段，全部任务重置。" + (f"已关闭变更请求：{', '.join(closed)}" if closed else "")
+        for q in agents.open_questions(status):  # 退回了：还没回答的上报问题随之作废，记成人的回答（不然调度器会一直等它）
+            q["answer"] = {"by": by, "at": now(), "text": f"（变更退回 {args.to} 阶段，这个问题作废：{args.reason}）"}
+            closed.append(q["id"])
+    text = f"{change.id}：已退回 {args.to} 阶段，全部任务重置。" + (f"已关闭变更请求和上报的问题：{', '.join(closed)}" if closed else "")
     emit(args, {"change_id": change.id, "stage": args.to, "closed": closed}, text)
     return 0
 
@@ -2027,9 +2015,14 @@ def cmd_resume(args) -> int:
         if status["state"] != "blocked":
             raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有被暂停。")
         reason = status["blocked_reason"]
-        if reason in status["change_requests"]["open"]:
-            raise AipmError(f"{change.id} 在等变更请求 {reason} 的裁决，请用 aipm cr resolve。")
-        if reason == "circuit_breaker":
+        key = (status.get("paused") or {}).get("key") or reason
+        if key in status["change_requests"]["open"]:
+            raise AipmError(f"{change.id} 在等变更请求 {key} 的裁决，请用 aipm cr resolve。")
+        asked = agents.open_questions(status)
+        if asked:  # 上报的问题回答了才能继续：回答本身会解除因上报的暂停
+            raise AipmError(f"{change.id} 有上报的问题还没回答：" + "；".join(f"{q['id']}（{q['role']}）{q['text'][:200]}" for q in asked)
+                            + f"。用 aipm answer <问题> --change {change.id} --text \"<回答>\" 回答")
+        if key == "circuit_breaker":
             status["change_requests"]["l2_plus_count"] = 0
         for t in status["tests"].values():
             if t["status"] == "failing":
@@ -2037,33 +2030,177 @@ def cmd_resume(args) -> int:
         for entry in (status.get("rework") or {}).values():
             entry.update(attempts=0, reset_used=False)  # 原因留着：任务可能还开着，角色仍然需要它
         status["state"], status["blocked_reason"] = "in_progress", None
-    note = ""
-    if status["stage"] == "deploy" and change.project.uses_git:
-        # 发布失败或被回滚后暂停的：发布确认仍然有效（同一个提交、签名和条件都核对得过），回到等待发布；否则回到 deploy 重新准备、重新确认
-        latest = release.confirmation(status)
-        target = release.target(change)
-        with history.gate_purpose("release_recheck"):
-            ok, why, _ = release.ready(change, target) if latest and target else (False, "", None)
-        if ok:
-            with history.because("发布确认仍然有效，回到等待发布"), change.locked_status() as locked:
-                locked["state"] = "awaiting_release"
-        elif why:
-            with history.engine(f"恢复时发布确认核对不过，作废：{why}"):
-                release.void(change, f"恢复时核对不过：{why}")
-            agents.log_event(change.project, "release_voided", change=change.id, why=why[:300],
-                             incident=(status.get("incident") or {}).get("signal"))
-        if ok and latest.get("via") == "policy":
-            note = "按策略的发布确认仍然有效，回到等待发布：调度器下一轮执行发布"
-        elif ok:
-            note = "发布确认仍然有效，回到等待发布：可以再次 aipm deploy run"
-        else:
-            note = ("回到 deploy 阶段的进行中：重新准备发布方案并提交，再确认发布" +
-                    (f"。之前的发布确认已经作废：{why}" if why else ""))
+    note = _deploy_after_pause(change, status) if status["stage"] == "deploy" else ""
     agents.forget(change.project, change.id)  # agent 无进展的计数清零，调度器会重新尝试
     review.reset_rounds(change)  # 审查谈不拢交给人之后，轮数从头计
     state = change.status["state"]
     emit(args, {"change_id": change.id, "state": state},
          f"{change.id}：{by} 解除了暂停（原因：{reason}）。理由：{args.reason}" + (f"。{note}" if note else ""))
+    return 0
+
+
+def _deploy_after_pause(change: Change, status: dict) -> str:
+    """deploy 阶段的变更解除暂停之后（人 resume，或上报的问题回答完了）：发布确认仍然有效（同一个提交、签名和条件都核对得过），
+    回到等待发布；否则作废确认，回到 deploy 的进行中重新准备、重新确认。返回给人看的说明。"""
+    if not change.project.uses_git:
+        return ""
+    latest = release.confirmation(status)
+    target = release.target(change)
+    with history.gate_purpose("release_recheck"):
+        ok, why, _ = release.ready(change, target) if latest and target else (False, "", None)
+    if ok:
+        with history.because("发布确认仍然有效，回到等待发布"), change.locked_status() as locked:
+            locked["state"] = "awaiting_release"
+    elif why:
+        with history.engine(f"恢复时发布确认核对不过，作废：{why}"):
+            release.void(change, f"恢复时核对不过：{why}")
+        agents.log_event(change.project, "release_voided", change=change.id, why=why[:300],
+                         incident=(status.get("incident") or {}).get("signal"))
+    if ok and latest.get("via") == "policy":
+        return "按策略的发布确认仍然有效，回到等待发布：调度器下一轮执行发布"
+    if ok:
+        return "发布确认仍然有效，回到等待发布：可以再次 aipm deploy run"
+    return "回到 deploy 阶段的进行中：重新准备发布方案并提交，再确认发布" + (f"。之前的发布确认已经作废：{why}" if why else "")
+
+
+# ---------- 上报：角色把需要人决定的事交给人（审查报告 C5） ----------
+
+ESCALATE_STATES = ("in_progress", "awaiting_approval", "awaiting_release", "blocked")
+
+
+def cmd_escalate(args) -> int:
+    """角色把一件需要人决定的事交给人：记下问题，变更立即暂停，调度器不再为它启动任何角色，人回答之后回到上报时的状态继续。
+
+    这是提问，不是批准：不让任何闸门通过、不记任何审批、不让变更前进。各阶段、各角色通用，只能对自己的变更用；人不用它。"""
+    role = os.environ.get("AIPM_ROLE")
+    if not role:
+        raise AipmError("aipm escalate 是角色把需要人决定的事交给人用的。人直接处理：aipm resume、regress、cancel，或回答角色的问题（aipm answer）。")
+    project = Project(find_project_root())
+    question = " ".join(args.question.split())
+    if not question:
+        raise AipmError("问题不能是空的：写清楚要人决定什么、有哪些选项、你倾向哪个、为什么自己定不了。")
+    if not os.environ.get("AIPM_CHANGE") and not args.change:
+        return _escalate_project(args, project, role, question)
+    change = project.resolve_change(args.change)
+    with change.locked_status() as status:
+        state, stage = status["state"], status["stage"]
+        if state not in ESCALATE_STATES:
+            raise AipmError(f"{change.id} 当前是 {stage} / {state}，没有角色在做它，不能上报。"
+                            + ("线上观察中的问题用信号反馈（aipm signal）。" if state == "awaiting_evaluation" else ""))
+        if stage == "maintain":
+            raise AipmError(f"{change.id} 在线上观察中（maintain），没有角色在做它，不能上报。")
+        number = 1 + max((int(q["id"].split("-")[1]) for q in status.get("questions") or []), default=0)
+        qid = f"Q-{number}"
+        status.setdefault("questions", []).append({"id": qid, "stage": stage, "role": role, "at": now(), "text": question[:4000],
+                                                   "answer": None})
+    history.record(project, "question", change=change.id, question=qid, stage=stage, text=question,
+                   why=f"{role} 上报：{question}")
+    found = status.get("incident")
+    if found:  # 事故的修复：上报算交给过人。结局记为交给人、运行 on_urgent；之后这个修复的发布只能由人确认（policy 的 first_attempt）
+        incident.hand_over(project, found["signal"], "escalated", f"修复变更 {change.id} 的 {role} 上报了要人决定的问题：{question[:600]}", change.id)
+    answer = f"aipm answer {qid} --change {change.id} --text \"<回答>\""
+    why = f"{role} 在 {stage} 阶段上报了要人决定的问题 {qid}：{question[:600]}"
+    signal = handoff.pause(project, change.id, why, gate=handoff.ESCALATION, quote=question, key=qid,
+                           commands=[f"{answer}（要签名；回答之后回到上报时的状态继续，回答带给接着干活的角色）",
+                                     f"aipm regress --change {change.id} --to <plan|design|architect> --reason \"<理由>\"",
+                                     f"aipm cancel --change {change.id} --reason \"<理由>\""])
+    paused = change.status["state"] == "blocked"
+    text = (f"已上报 {qid}，变更已暂停，交给人（提醒 {signal}）。人回答之后引擎会带着回答重新启动接着干活的角色。"
+            "现在结束这次会话，不要继续做依赖这个决定的事，也不要重复上报。")
+    if state == "blocked":
+        text = f"已上报 {qid}（变更本来就暂停着，提醒 {signal}）。现在结束这次会话。"
+    emit(args, {"change_id": change.id, "question": qid, "signal": signal, "paused": paused}, text)
+    return 0
+
+
+def _escalate_project(args, project: Project, role: str, question: str) -> int:
+    """项目级的角色（triager）上报：没有变更可以暂停，问题记成一条提醒信号；回答之前不再启动这个角色。"""
+    sig = maintain.ingest(project, type="reminder", source=role, severity="high",
+                          summary=f"{role} 上报了要人决定的问题：{question[:600]}。回答：aipm answer <这条信号> --text \"<回答>\"（要签名）")
+    with maintain.project_lock(project):
+        s = maintain.signal(project, sig["id"])
+        s["question"] = {"role": role, "text": question[:4000], "at": now(), "answer": None}
+        maintain._save(project, "signal", s)
+    history.record(project, "question", subject=sig["id"], question=sig["id"], text=question, why=f"{role} 上报：{question}",
+                   refs=history._refs(signals=sig["id"]))
+    emit(args, {"change_id": None, "question": sig["id"], "signal": sig["id"], "paused": False},
+         f"已上报 {sig['id']}，交给人。人回答之前不会再启动 {role}。现在结束这次会话。")
+    return 0
+
+
+def cmd_answer(args) -> int:
+    """人回答角色上报的问题（要签名）。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进。
+    因为上报而暂停的变更，问题都回答了就回到上报时的状态继续（不是退回、不是前进）；回答带进接着干活的角色的任务说明。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    text = args.text.strip()
+    if not text:
+        raise AipmError("回答不能是空的。")
+    if args.question.startswith("SIG-"):
+        return _answer_project(args, project, text)
+    change = project.resolve_change(args.change)
+    q = next((q for q in change.status.get("questions") or [] if q["id"] == args.question), None)
+    if q is None:
+        raise AipmError(f"{change.id} 没有上报的问题 {args.question}。用 aipm status --change {change.id} 查看。")
+    if q.get("answer"):
+        raise AipmError(f"{args.question} 已经由 {q['answer']['by']} 在 {q['answer']['at']} 回答过了。")
+    by, signed = signing.human(project, args, "answer", {"change": change.id, "question": args.question, "reason": text})
+    with change.locked_status() as status:
+        q = next(x for x in status["questions"] if x["id"] == args.question)
+        q["answer"] = {"by": by, "at": now(), "text": text[:4000], **({"signed": signed} if signed else {})}
+        left = agents.open_questions(status)
+        paused = handoff.paused_by(status, handoff.ESCALATION)
+        resumed = None
+        if paused and not left:  # 因为上报而暂停、问题都回答了：回到上报时的状态
+            resumed = paused.get("from") or "in_progress"
+            status["state"], status["blocked_reason"] = ("in_progress" if resumed == "awaiting_release" else resumed), None
+            # 角色是来问问题，不是没做好：带着回答重新开始这一步，返工次数从头算（plan、design、architect、deploy 的下一次启动算起草）
+            rework = status.get("rework") or {}
+            for role in list(rework):
+                if rework[role]["kind"] == "gates":
+                    del rework[role]
+                else:
+                    rework[role].update(attempts=0, reset_used=False)
+            if "rework" in status and not rework:
+                del status["rework"]
+        elif paused:
+            status["blocked_reason"] = f"等人回答上报的问题：{'；'.join(x['id'] + ' ' + x['text'][:200] for x in left)}"
+    history.record(project, "answer", change=change.id, question=args.question, text=text, why=f"{by} 回答 {args.question}：{text}")
+    note = ""
+    if resumed:
+        agents.forget(project, change.id)  # 无进展的计数从头算：角色带着回答重新开始
+        if resumed == "awaiting_release":
+            note = _deploy_after_pause(change, change.status)
+    state = change.status["state"]
+    if resumed:
+        msg = f"{change.id}：{by} 回答了 {args.question}，回到 {state}" + (f"。{note}" if note else "") + "。回答会带给接着干活的角色"
+    elif left:
+        msg = f"{change.id}：{by} 回答了 {args.question}。还有没回答的问题：{'、'.join(x['id'] for x in left)}，回答完才继续"
+    else:
+        msg = (f"{change.id}：{by} 回答了 {args.question}。变更现在是 {state}"
+               + ("（因为别的原因暂停着，处理之后用 aipm resume 继续）" if state == "blocked" else ""))
+    emit(args, {"change_id": change.id, "question": args.question, "state": state}, msg)
+    return 0
+
+
+def _answer_project(args, project: Project, text: str) -> int:
+    s = maintain.signal(project, args.question)
+    question = s.get("question")
+    if not question:
+        raise AipmError(f"{args.question} 不是角色上报的问题。")
+    if question.get("answer"):
+        raise AipmError(f"{args.question} 已经由 {question['answer']['by']} 回答过了。")
+    by, signed = signing.human(project, args, "answer", {"signal": args.question, "question": args.question, "reason": text})
+    with maintain.project_lock(project):
+        s = maintain.signal(project, args.question)
+        s["question"]["answer"] = {"by": by, "at": now(), "text": text[:4000], **({"signed": signed} if signed else {})}
+        if s["status"] == "new":
+            s.update(status="dismissed", dismissed={"by": by, "at": now(), "reason": f"已回答：{text[:500]}"})
+        maintain._save(project, "signal", s)
+    history.record(project, "answer", subject=args.question, question=args.question, text=text, why=f"{by} 回答 {args.question}：{text}",
+                   refs=history._refs(signals=args.question))
+    emit(args, {"signal": args.question, "answered": True},
+         f"{by} 回答了 {args.question}。{question['role']} 下一次启动时会带着这个回答")
     return 0
 
 
@@ -2370,6 +2507,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True)
     s.add_argument("--by")
     s.set_defaults(func=cmd_regress)
+    s = sub.add_parser("escalate", parents=[common, target], help="把需要人决定的事交给人：变更立即暂停，人回答之后继续（角色用）")
+    s.add_argument("question", help="要人决定什么：选项、你倾向哪个、为什么自己定不了")
+    s.set_defaults(func=cmd_escalate)
+    s = sub.add_parser("answer", parents=[common, target, signer], help="回答角色上报的问题（仅限人，要签名）。回答不是批准")
+    s.add_argument("question", metavar="Q-N|SIG-NNNN", help="问题的编号：变更里的 Q-n，或项目级的问题（triager）那条信号")
+    s.add_argument("--text", required=True, help="回答")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_answer)
+
     for name, fn, text in (("resume", cmd_resume, "解除暂停（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）")):
         s = sub.add_parser(name, parents=[common, target, signer], help=text)
         s.add_argument("--reason", required=True)

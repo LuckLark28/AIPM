@@ -268,7 +268,7 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
     return ok, notes
 
 
-def rollback(change: Change, by: str, reason: str) -> tuple[bool, str]:
+def rollback(change: Change, by: str, reason: str, signal: str | None = None) -> tuple[bool, str]:
     """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。成功时变更不再算已发布（reopen）。"""
     plan, commit = approved_plan(change)
     try:
@@ -278,7 +278,7 @@ def rollback(change: Change, by: str, reason: str) -> tuple[bool, str]:
         ok, detail = False, str(e)
     record(change, "rollback", ok, by, detail, commit, reason)
     if ok:
-        reopen(change, reason, commit)
+        reopen(change, reason, commit, signal)
     return ok, detail
 
 
@@ -287,15 +287,22 @@ ROLLED_BACK_NEXT = ("线上已退回发布之前的版本，这个变更不再�
                     "恢复时作废，回到 deploy 重新确认），或 aipm regress / aipm cancel")
 
 
-def reopen(change: Change, reason: str, commit: str) -> None:
+def reopen(change: Change, reason: str, commit: str, signal: str | None = None) -> None:
     """回滚成功：不论变更之前在 deploy、maintain 还是已经完成，都回到 deploy 阶段并暂停，如实表示“没有在线上”。
     取消了的变更保持取消。变更完成后分支已经清理掉的，在被回滚的提交上重建变更分支，文档和工作区找得回来。"""
+    from . import handoff  # 避免循环导入
+
     with change.locked_status() as status:
         if status["state"] == "cancelled":
             return
-        if "deploy" in change.lane["stages"]:
-            status["stage"] = "deploy"
-        status["state"], status["blocked_reason"] = "blocked", f"已回滚：{reason}。{ROLLED_BACK_NEXT}"
+        # 交给人，和别的暂停一样经过 handoff.pause：记下原因、人能运行的命令，发提醒
+        handoff.pause(change.project, change.id, f"已回滚：{reason}。{ROLLED_BACK_NEXT}", status=status, gate=handoff.ROLLBACK, signal=signal,
+                      quote=f"回滚的原因：{reason}；被回滚的提交 {commit[:10]}",
+                      stage="deploy" if "deploy" in change.lane["stages"] else None,
+                      states=("in_progress", "awaiting_approval", "awaiting_release", "awaiting_evaluation", "done", "blocked"),
+                      commands=[f"aipm resume --change {change.id} --reason \"<查明的原因>\"（发布确认仍然有效时回到等待发布）",
+                                f"aipm regress --change {change.id} --to <plan|design|architect> --reason \"<理由>\"",
+                                f"aipm cancel --change {change.id} --reason \"<理由>\""])
         branch = status["branch"]
     root = change.project.root
     if change.project.uses_git and git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is None:

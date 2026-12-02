@@ -89,7 +89,31 @@ def module(*parts: str) -> str:
     return HEADER + "\n".join(parts)
 
 
-TEST_WORD_COUNT = "from textkit import word_count\n\n\ndef test_word_count():\n    assert word_count('a b  c') == 3\n"
+TEST_WORD_COUNT = """import os
+from pathlib import Path
+
+from textkit import word_count
+
+
+def test_word_count():
+    assert word_count('a b  c') == 3
+
+
+def test_word_count_of_blank_text():
+    # 故障注入点：只供场景脚本模拟“以前就有的测试偶发失败一次”。标记文件在的时候失败一次，同时删掉它，再运行就通过
+    flag = Path(os.environ.get("AIPM_PROJECT_ROOT", ".")) / ".aipm" / "scenario-flaky-once"
+    if flag.is_file():
+        flag.unlink()
+        raise AssertionError("场景注入：偶发失败")
+    assert word_count("   ") == 0
+"""
+
+# 上报的演练：designer 在 design 阶段遇到一个它定不了、也不该自己定的问题，用 aipm escalate 交给人；脚本扮演的人回答
+ESCALATION = {
+    "question": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，"
+                "要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+    "answer": "不算。只支持连字符和下划线两种，空字符串按非法值抛出 ValueError",
+}
 
 TEST_SLUGIFY = '''from textkit import slugify
 
@@ -427,7 +451,7 @@ CHANGES = [
             impl=module(WORD_COUNT, SLUGIFY_2), tests={"tests/unit/test_slugify_max_length.py": TEST_MAX_LENGTH}),
     },
     {
-        "key": "separator", "title": "slugify 的分隔符可以选下划线", "faults": ["contradictory-test"],
+        "key": "separator", "title": "slugify 的分隔符可以选下划线", "faults": ["escalation", "contradictory-test"],
         "intent": dict(
             who="有的调用方把 slugify 的结果用作文件名或标识符，他们的规范要求用下划线。现在只能在结果上再做一次替换，和 `max_length` 一起用时还要自己处理截断位置。",
             value="`slugify` 直接支持下划线分隔，截断规则跟着分隔符走。",
@@ -447,7 +471,7 @@ CHANGES = [
             impl=module(WORD_COUNT, SLUGIFY_3), tests={"tests/unit/test_slugify_separator.py": TEST_SEPARATOR}),
     },
     {
-        "key": "truncate-words", "title": "给 textkit 加按词数截断的函数", "faults": ["vacuous-test"],
+        "key": "truncate-words", "title": "给 textkit 加按词数截断的函数", "faults": ["vacuous-test", "flaky-old-test"],
         "intent": dict(
             who="做文章列表的开发者需要显示正文的前若干个词作为摘要。现在各自用 `split` 再拼接，有人忘了加省略号，有人把不需要截断的短文本也改写了。",
             value="一个 `truncate_words` 函数，切词规则和 `word_count` 一致。",

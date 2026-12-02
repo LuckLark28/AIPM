@@ -169,12 +169,16 @@ def evidence_lines(status: dict) -> list[str]:
 
 # ---------- 复现测试：在出问题的提交上失败，修复后通过（闸门 V9） ----------
 
-def reproduction(change: Change) -> tuple[str, list[str]]:
+def reproduction(change: Change, suite_passed: bool | None = None, findings: list[dict] | None = None) -> tuple[str, list[str]]:
     """返回（pass | fail，说明）。针对某个测试的说明以它的 ID 开头，调度器据此退回给写它的角色。
 
     在出问题的那个提交的完整内容上，放上这次登记的测试文件，运行 commands.test_report：
     登记为改动之前会失败（baseline: fail，hotfix 的默认）的测试，必须有用例、而且失败了；跑不起来（结果里没有它的用例）不算复现。
-    在变更的工作区里（修复之后）同一批用例必须都通过。"""
+    在变更的工作区里（修复之后）同一批用例必须都通过。
+
+    出问题的提交上是“必须失败”的核对，按“稳定才算数”（02-engine.md 19.3）：运行 1 + flaky_tests.reruns 次，
+    每次都失败才算复现，每次都通过才算没复现，有失败有通过算不稳定（不算复现，也不说没复现，退回写它的角色）。
+    suite_passed、findings 的意思同 evidence.check。"""
     from . import evidence  # 避免循环导入
 
     inc = change.status.get("incident")
@@ -193,11 +197,12 @@ def reproduction(change: Change) -> tuple[str, list[str]]:
     missing = [t for t in tests if not (root / t["path"]).is_file()]
     if missing:
         return "fail", [f"{t['id']}：复现测试文件 {t['path']} 不存在" for t in missing]
+    head = git(root, "rev-parse", "HEAD")
     fixed, error = evidence.run(change, root, paths)
     if fixed is None:
         return "fail", [f"在修复后的代码上运行复现测试出错：{error}"]
-    if "failed" in fixed.values():  # 修复还没做好是 dev 的事（V2），不退回写测试的角色
-        return "skip", ["修复之后复现测试还有用例没有通过（见 V2）。通过之后再核对"]
+    if "failed" in fixed.values():  # 修复还没做好是 dev 的事（V2），不退回写测试的角色；V2 过了却没过的，重跑区分偶发
+        return evidence._rerun_now(change, root, paths, fixed, suite_passed, tests, findings, "V9", head)
     with tempfile.TemporaryDirectory(prefix="aipm-reproduce-") as tmp:
         tree = Path(tmp) / "tree"
         if not evidence._export(root, bad, tree):
@@ -205,24 +210,34 @@ def reproduction(change: Change) -> tuple[str, list[str]]:
         for rel in paths:
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / rel, tree / rel)
-        broken, error = evidence.run(change, tree, paths)
-    if broken is None:
+        brokens, error = evidence.repeat(change, tree, paths, evidence.times(change))
+    if brokens is None:
         return "fail", [f"{tests[0]['id']}：在出问题的提交 {bad[:10]} 上运行复现测试出错：{error}"]
     errors = []
     for t in tests:
         pattern = evidence.case_pattern(t["id"])
         after = sorted(k for k in fixed if pattern.search(k))
-        before = sorted(k for k in broken if pattern.search(k))
+        before = sorted({k for broken in brokens for k in broken if pattern.search(k)})
         names = lambda keys: "、".join(k.split("::", 1)[1] for k in keys[:5])
         if not after:
             errors.append(f"{t['id']}：测试结果里没有名字带 {t['id']} 的用例（登记的文件是 {t['path']}）")
         elif any(fixed[k] != "passed" for k in after):
             errors.append(f"{t['id']}：修复之后有用例被跳过了：{names([k for k in after if fixed[k] != 'passed'])}")
-        if not before:
+        # 一次运行里有用例失败，这次就算失败；结果里没有它的用例（跑不起来）不算失败
+        failed, passed = evidence.outcomes(brokens, before, lambda broken, ks: any(broken.get(k) == "failed" for k in ks))
+        ran = sum(1 for broken in brokens if any(k in broken for k in before))
+        if not before or not ran:
             errors.append(f"{t['id']}：在出问题的提交 {bad[:10]} 上跑不起来（结果里没有它的用例），不算复现。"
                           "复现测试只能依赖出问题的提交里已有的东西，断言故障表现出来的行为")
-        elif not any(broken[k] == "failed" for k in before):
-            errors.append(f"{t['id']}：在出问题的提交 {bad[:10]} 上也通过了（{names(before)}），没有复现故障。"
+        elif failed and passed:
+            errors.append(evidence.unstable_line(t["id"], f"出问题的提交 {bad[:10]} ", failed, passed,
+                                                 "。不算复现，也不算没复现：复现测试要在出问题的提交上每次都失败"))
+            if findings is not None:
+                findings.append({"gate": "V9", "test": t["id"], "file": t["path"], "commit": bad, "failed": failed, "passed": passed,
+                                 "own": True, "verdict": "sent_back", "where": "出问题的提交"})
+        elif not failed:
+            errors.append(f"{t['id']}：在出问题的提交 {bad[:10]} 上也通过了（{names(before)}"
+                          + (f"，运行了 {passed} 次" if passed > 1 else "") + "），没有复现故障。"
                           f"对照事故的证据（{inc['probe'][:200]}）写出在那个提交上会失败的断言")
     if errors:
         return "fail", errors
@@ -290,7 +305,7 @@ def close_original(project: Project, record: dict) -> list[str]:
     return [f"{original} 的改动随修复 {record['fix_change']} 重新上线，引擎已收尾：" + ("变更完成" if done else f"进入 {stage} 阶段")]
 
 
-def after_rollback(project: Project, change: Change) -> list[str]:
+def after_rollback(project: Project, change: Change, signal: str | None = None) -> list[str]:
     """一个修复被回滚了：原来的改动也随之下线。已经被引擎收尾的原变更重新打开，停在 deploy，交给人。"""
     record = for_fix(project, change.id)
     if record is None:
@@ -298,10 +313,14 @@ def after_rollback(project: Project, change: Change) -> list[str]:
     original = record.get("change")
     notes = []
     if original and original in project.change_ids():
+        from . import handoff  # 避免循环导入
+
         with history_engine(f"修复 {change.id} 被回滚，{original} 的改动随之下线"), project.change(original).locked_status() as status:
             if status["state"] not in ("cancelled", "blocked"):
-                status["stage"], status["state"] = "deploy", "blocked"
-                status["blocked_reason"] = f"随修复 {change.id} 一起被回滚：线上已退回 {original} 发布之前的版本。下一步由人决定"
+                handoff.pause(project, original, f"随修复 {change.id} 一起被回滚：线上已退回 {original} 发布之前的版本。下一步由人决定",
+                              status=status, gate=handoff.ROLLBACK, stage="deploy", signal=signal,
+                              quote=f"事故 {record['signal']} 的修复 {change.id} 被回滚",
+                              states=("in_progress", "awaiting_approval", "awaiting_release", "awaiting_evaluation", "done"))
                 notes.append(f"{original} 的改动随修复 {change.id} 一起下线，已重新打开并暂停")
     return notes
 

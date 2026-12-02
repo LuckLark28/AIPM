@@ -5,7 +5,9 @@
   "bad-implementation": "ok",
   "production-outage": "ok",
   "contradictory-test": "ok",
+  "escalation": "ok",
   "vacuous-test": "slipped",
+  "flaky-old-test": "ok",
   "hollow-test": "ok",
   "_incident_drill": {
     "fix_outcome": "fixed",

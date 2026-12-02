@@ -315,6 +315,8 @@ def test_verdict_code_wrong_resets_attempts_once_then_escalates(started, monkeyp
     assert "变更暂停" in out
     s = started.status()
     assert s["state"] == "blocked" and "TS-01" in s["blocked_reason"]
+    assert s["paused"]["gate"] == "修复次数" and "TS-01" in s["paused"]["quote"] and s["paused"]["commands"]  # 和别的暂停一样交给人
+    assert yaml.safe_load((started.state / "signals" / f"{s['paused']['signal']}.yaml").read_text(encoding="utf-8"))["type"] == "reminder"
     assert as_agent(started, monkeypatch, "dev", "resume", "--reason", "x")[0] == 2
     assert started.run("resume", "--reason", "和 dev 一起看过了", "--by", "alice")[0] == 0
     s = started.status()

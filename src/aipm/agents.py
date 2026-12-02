@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, guard, history, maintain, proc, review, workspace
+from . import develop, gates, guard, handoff, history, maintain, owners, proc, review, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -41,12 +41,23 @@ class Job:
     cwd: Path
     reason: str                   # 为什么现在要做这件事
     details: list[str] = field(default_factory=list)
-    action: str | None = None     # engine 动作：start | merge_submit
+    action: str | None = None     # engine 动作：start | merge_submit | submit | hand_over | catch_up | upgrade_lane | ...
     task: str | None = None
+    # plan、design、architect、deploy 启动这个阶段的角色时：它该修的闸门失败 {闸门: [原话]}。启动之前据此数返工次数（owners.relaunch）
+    sendback: dict[str, list[str]] | None = None
+    # hand_over：要交给人的失败 {闸门: [原话]} 和闸门的名字
+    failures: dict[str, list[str]] | None = None
+    titles: dict[str, str] = field(default_factory=dict)
+    # 决定这件事时的那次闸门运行：观察到的偶发失败（调度器执行时记下来），交给人时据以行动的结果
+    findings: list[dict] = field(default_factory=list)
+    results: list = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {"key": self.key, "kind": self.kind, "role": self.role, "change_id": self.change_id,
-                "cwd": str(self.cwd), "reason": self.reason, "details": self.details, "action": self.action}
+        out = {"key": self.key, "kind": self.kind, "role": self.role, "change_id": self.change_id,
+               "cwd": str(self.cwd), "reason": self.reason, "details": self.details, "action": self.action}
+        if self.failures:
+            out["failures"] = self.failures
+        return out
 
 
 @dataclass
@@ -63,12 +74,30 @@ def _review_state(change: Change) -> tuple[str, list[str]]:
     return review.state(change)
 
 
-def _gate_failures(change: Change, stage: str) -> list[str]:
+def _routed(change: Change, stage: str) -> tuple[owners.Routed, list]:
+    """这个阶段的闸门结果，按归属分好。这里只看、不写任何状态（--dry-run 也调用它）；
+    观察到的偶发失败由调度器在真正执行这一轮时记下（Job.findings）。"""
+    results = gates.run(change, stage)
+    return owners.route(change, stage, results), results
+
+
+def answer_lines(status: dict, role: str | None = None) -> list[str]:
+    """人对这个阶段里上报的问题的回答：带给接着干活的每个角色（审查报告 C5）。
+
+    问题的原文只带给提问的那个角色。它是角色自己写的，带给别的角色就成了角色之间互通消息的渠道：
+    test 可以把断言写进问题里让 dev 看到，绕过各角色互相看不到产出的隔离。别的角色只看到人的回答，人决定说什么。"""
     out = []
-    for r in gates.run(change, stage):
-        if r.status == "fail":
-            out += [f"{r.id} {r.title}：{m}" for m in r.messages]
+    for q in status.get("questions") or []:
+        a = q.get("answer")
+        if a and q["stage"] == status["stage"]:
+            asked = f"你在 {q['stage']} 阶段问的：{q['text'][:500]}" if q["role"] == role else f"{q['role']} 在 {q['stage']} 阶段问的，问题原文不转给别的角色"
+            out.append(f"人对上报问题 {q['id']} 的回答（{asked}）——{a['by']} 答：{a['text'][:2000]}。"
+                       "按这个回答继续；需要时把这个决定写进你的产出（例如文档里的假设或待定问题），后面的角色才看得到")
     return out
+
+
+def open_questions(status: dict) -> list[dict]:
+    return [q for q in status.get("questions") or [] if q.get("answer") is None]
 
 
 def _rejections(status: dict, stage: str) -> list[str]:
@@ -102,6 +131,9 @@ REWORK_ADVICE = {
                  "对照任务说明里事故的证据（探测失败的内容），断言故障表现出来的行为；只能依赖出问题的提交里已有的东西，"
                  "导入修复里才有的函数会让测试在那里跑不起来，不算复现。确实复现不了，不要硬写一个无关的测试：次数用完后引擎会交给人。"
                  "你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
+    "flaky": "怎么改：你写的测试在同一份代码上时过时不过（上面写了失败和通过各几次）。这是这次变更的问题，引擎不会放过："
+             "找出不稳定的原因（依赖当前时间、执行顺序、随机数、共享的全局状态、外部服务、没有等待完成的异步操作），"
+             "改到每次运行结果都一样；断言的含义不要变。你之前的提交已经合并进变更分支：用新的提交修改。改完提交，重新运行 aipm task done",
 }
 
 
@@ -113,7 +145,7 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
         left = max(0, rework_limit(project, change, role) - entry["attempts"])
         lines.append(f"你的任务被退回返工。还可以再被退回 {left} 次，用完后变更暂停、交给人。上一次没有通过的原因：")
         lines += entry["reasons"]
-        if entry["kind"] in ("evidence", "reproduce"):
+        if entry["kind"] in ("evidence", "reproduce", "flaky"):
             branch = change.status["branch"]
             lines.append(f"引擎核对的是变更分支 {branch} 上合并后的测试文件，不是你工作区里的那一份。"
                          f"两边不一样时，用 git diff {branch} -- <测试文件> 看差别")
@@ -130,14 +162,7 @@ def _rework_lines(project: Project, change: Change, role: str, open_tasks: list[
     return lines
 
 
-def rework_limit(project: Project, change: Change, role: str) -> int:
-    """一个角色最多被退回返工几次。事故的修复用 monitoring.incident_fix 里的次数：写复现测试的角色 reproduce_attempts，
-    其余（修复的实现）fix_attempts。其余变更用 thresholds.max_rework_rounds。"""
-    if change.status.get("incident"):
-        from . import incident  # 避免循环导入
-        conf = incident.settings(project)
-        return int(conf["reproduce_attempts"] if role in ("test", "e2e") else conf["fix_attempts"])
-    return int((project.config.get("thresholds") or {}).get("max_rework_rounds", 3))
+rework_limit = owners.rework_limit
 
 
 def approved_docs_edited(change: Change) -> list[str]:
@@ -170,7 +195,7 @@ def hand_over_edited_docs(project: Project, change_id: str, found: list[str]) ->
     """已批准的文档被改动：暂停变更，把原话交给人。返回信号 ID。"""
     return pause(project, change_id, "G1 没有通过：" + "；".join(found),
                  "这不是 agent 能修的，所以没有启动任何角色。把文档恢复成批准时的内容后用 aipm resume 继续；"
-                 "改动是有意的，就用 aipm regress 退回对应阶段重新审批")
+                 "改动是有意的，就用 aipm regress 退回对应阶段重新审批", gate="G1", quote=found)
 
 
 def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiting]]:
@@ -201,39 +226,32 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         return [], [Waiting(cid, "等人评估不可度量的成功标准（aipm outcome show）")]
     if state == "blocked":
         return [], [Waiting(cid, f"已暂停，等人处理：{status['blocked_reason']}")]
+    asked = open_questions(status)
+    if asked:  # 有上报的问题还没回答：不启动任何角色（正常情况下变更已经暂停，这里防止被别的途径解除暂停之后接着跑）
+        return [], [Waiting(cid, "等人回答上报的问题：" + "；".join(f"{q['id']} {q['text'][:200]}" for q in asked))]
     edited = approved_docs_edited(change)
     if edited:  # 调度器会据此暂停变更；这里先不给任何角色派活（--dry-run 也看得到）
         return [], [Waiting(cid, "已批准的文档被改动，等人处理：" + "；".join(edited))]
 
     from . import incident  # 避免循环导入
-    evidence = incident.evidence_lines(status)  # 事故的修复：证据带给每个角色
+    evidence = incident.evidence_lines(status)  # 事故的证据带给每个角色；人对上报问题的回答也带给每个角色（answer_lines）
 
-    def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None) -> Job:  # 默认在变更的工作区里
-        return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, evidence + (details or []))
+    def agent(role: str, reason: str, code: str, cwd: Path = root, details: list[str] | None = None,
+              sendback: dict[str, list[str]] | None = None) -> Job:  # 默认在变更的工作区里
+        return Job(f"{cid}:{role}:{code}", "agent", role, cid, cwd, reason, evidence + answer_lines(status, role) + (details or []),
+                   sendback=sendback)
 
     upgrade = lane_upgrade(change)
     if upgrade:  # 升级是确定性的，只升不降：引擎自己做，不留给某个角色碰巧想起来
         return [Job(f"{cid}:engine:lane", "engine", None, cid, root, f"通道要从 {status['lane']} 升到 {upgrade[0]}：{upgrade[1]}",
                     action="upgrade_lane")], []
 
-    todo = lambda: _rejections(status, stage) + _gate_failures(change, stage)  # 审批阶段的任务说明
-    if stage == "plan":
-        if status["origin"]["type"] == "human":
-            return [], [Waiting(cid, "plan 阶段需要和提需求的人对话，不自动启动")]
-        return [agent("planner", "根据来源信号和候选起草 intent", "draft", details=todo())], []
-    if stage == "design":
-        return [agent("designer", "根据 intent 编写 spec", "draft", details=todo())], []
-    if stage == "architect":
-        state_, blockers = _review_state(change)
-        if state_ == "待审查":
-            return [agent("reviewer", "审查技术方案", "review")], []
-        details = [f"未解决的阻断意见：{b}（改完用 aipm review respond 逐条回应）" for b in blockers] + todo()
-        if state_ == "已完成" and not blockers and review.stale(change):
-            details.append("审查之后方案又被修改过：确认改动无误后运行 aipm review request，请 reviewer 复审")
-        reason = "根据审查意见和闸门结果修改技术方案" if state_ == "已完成" else "编写技术方案、契约和追溯链"
-        return [agent("architect", reason, "draft", details=details)], []
-    if stage == "deploy":
-        return [agent("releaser", "编写发布方案和发布、回滚脚本", "plan", details=todo())], []
+    if stage == "plan" and status["origin"]["type"] == "human":
+        return [], [Waiting(cid, "plan 阶段需要和提需求的人对话，不自动启动")]
+    if stage == "architect" and _review_state(change)[0] == "待审查":
+        return [agent("reviewer", "审查技术方案", "review")], []
+    if stage in GATED_STAGES:
+        return _gated(change, stage, agent), []
     if stage == "maintain":
         return [], [Waiting(cid, "线上观察中，由 aipm monitor run 定时检查")]
     if stage != "develop":
@@ -279,6 +297,47 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     return jobs, waiting
 
 
+STAGE_WORK = {  # plan、design、architect、deploy 这个阶段由谁干活、第一次和之后启动它时说什么
+    "plan": ("planner", "根据来源信号和候选起草 intent", "根据闸门结果修改 intent"),
+    "design": ("designer", "根据 intent 编写 spec", "根据闸门结果修改 spec"),
+    "architect": ("architect", "编写技术方案、契约和追溯链", "根据审查意见和闸门结果修改技术方案"),
+    "deploy": ("releaser", "编写发布方案和发布、回滚脚本", "根据闸门结果修改发布方案"),
+}
+
+
+def _gated(change: Change, stage: str, agent) -> list[Job]:
+    """plan、design、architect、deploy：先跑一遍这个阶段的闸门，按归属处理（审查报告 C4），一轮之内的结果只有三种：
+    - 有归人的失败：引擎暂停变更，带着原话交给人（hand_over），不启动任何角色；
+    - 有归这个阶段的角色的失败（或人驳回了）：带着原话启动它，启动之前数返工次数（owners.relaunch，用完交给人）；
+    - 没有失败（或只剩归人回答的待定问题）：引擎自己提交出阶段（submit），到了人工闸门就转给人。"""
+    status, cid, root = change.status, change.id, change.workspace
+    role, first_reason, again_reason = STAGE_WORK[stage]
+    routed, results = _routed(change, stage)
+    findings = [f for r in results for f in r.findings]
+    if routed.human:
+        listed = "；".join(f"{g} {routed.titles.get(g, '')}" for g in routed.human)
+        return [Job(f"{cid}:engine:handoff", "engine", None, cid, root, f"{stage} 阶段的闸门没有通过，没有角色能修：{listed}",
+                    [f"{g}：{m}" for g, ms in routed.human.items() for m in ms], action="hand_over",
+                    failures=routed.human, titles=routed.titles, findings=findings, results=results)]
+    mine = routed.roles().get(role) or {}
+    rejections = _rejections(status, stage)
+    details = rejections + routed.lines(f"role:{role}") + [f"归人回答，提交时会转给人：{line}" for line in routed.lines("approval")]
+    if stage == "architect":
+        state_, blockers = _review_state(change)
+        details = [f"未解决的阻断意见：{b}（改完用 aipm review respond 逐条回应）" for b in blockers] + details
+        if state_ == "已完成" and not blockers and review.stale(change):
+            details.append("审查之后方案又被修改过：确认改动无误后运行 aipm review request，请 reviewer 复审")
+        reason = again_reason if state_ == "已完成" else first_reason
+    else:
+        reason = again_reason if (status.get("rework") or {}).get(role) else first_reason
+    if mine or rejections:
+        job = agent(role, reason, "plan" if stage == "deploy" else "draft", details=details, sendback=mine or None)
+        job.findings = findings
+        return [job]
+    why = "只剩归人回答的待定问题，引擎提交，转给人" if routed.approval else "这个阶段的闸门都通过了，引擎提交出阶段"
+    return [Job(f"{cid}:engine:submit", "engine", None, cid, root, why, action="submit", findings=findings)]
+
+
 def plan(project: Project, only_change: str | None = None, only_role: str | None = None) -> tuple[list[Job], list[Waiting]]:
     jobs: list[Job] = []
     waiting: list[Waiting] = []
@@ -287,10 +346,19 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
             j, w = plan_change(project, project.change(change_id))
             jobs, waiting = jobs + j, waiting + w
     # 事故和提醒是给人看的，不交给 triager 整理成候选
-    fresh = [s for s in maintain.signals(project) if s["status"] == "new" and s["type"] not in ("incident", "reminder")]
-    if fresh and only_change is None:
+    everything = maintain.signals(project)
+    fresh = [s for s in everything if s["status"] == "new" and s["type"] not in ("incident", "reminder")]
+    asked = [s for s in everything if (s.get("question") or {}).get("role") == "triager" and not s["question"].get("answer")]
+    if asked and only_change is None:  # triager 上报的问题还没回答：不再启动它（审查报告 C5）
+        waiting += [Waiting(None, f"等人回答 triager 上报的问题 {s['id']}：{s['question']['text'][:200]}"
+                                  f"（aipm answer {s['id']} --text \"<回答>\"）") for s in asked]
+    elif fresh and only_change is None:
+        answered = [f"人对你上报的问题 {s['id']} 的回答（你问的：{s['question']['text'][:500]}）——{s['question']['answer']['by']} 答："
+                    f"{s['question']['answer']['text'][:2000]}" for s in everything
+                    if (s.get("question") or {}).get("role") == "triager" and s["question"].get("answer")
+                    and not s["question"]["answer"].get("delivered")]
         jobs.append(Job("project:triager:signals", "agent", "triager", None, project.root, "整理未处理的信号",
-                        [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh]))
+                        [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh] + answered))
     for s in (s for s in maintain.signals(project) if s["status"] == "new" and s["type"] == "incident"):
         waiting.append(Waiting(s["change"], f"事故信号 {s['id']} 未处理，等人：引擎没有自动修复它（原因见 aipm health report）。"
                                             "先回滚，回滚解决不了再开 hotfix"))
@@ -769,6 +837,26 @@ def stats(project: Project, change_id: str | None = None) -> dict:
             all_crs = crs.all_crs(project.change(cid))
             row["change_requests"] = {level: sum(1 for c in all_crs if c["level"] == level) for level in sorted({c["level"] for c in all_crs})}
         by_change.append(row)
+    # 人工介入（审查报告 C5、C6）：角色上报的问题（每个算一次）、引擎交给人的暂停；偶发失败的每次判定
+    questions = [r for r in rows if r["type"] == "question"]
+    flaky_rows = [r for r in rows if r["type"] == "flaky"]
+    seen = {row["change"] for row in by_change}
+    for cid in sorted({r.get("change") for r in questions + flaky_rows if r.get("change")} - seen):
+        by_change.append({"change": cid, "lanes": [], "models": [], **total([]), "review_rounds": 0, "blockers_after_each_review": []})
+    for row in by_change:
+        mine = lambda kind: [r for r in rows if r["type"] == kind and r.get("change") == row["change"]]
+        row["escalations"] = len(mine("question"))
+        row["handoffs"] = len(mine("pause"))
+        row["flaky"] = len(mine("flaky"))
+    for r in questions:
+        attention.append(f"{r['at']} {r.get('change') or '项目'} {(r.get('actor') or {}).get('name') or r.get('role') or ''} 上报了问题 "
+                         f"{r.get('question')}：{r.get('text') or r.get('why')}")
+    for r in flaky_rows:
+        word = {"let_through": "放过", "sent_back": "退回写它的角色", "handed_over": "交给人"}.get(r.get("verdict"), r.get("verdict"))
+        attention.append(f"{r['at']} {r.get('change')} {r.get('gate')} 偶发失败：{r.get('test')}（失败 {r.get('failed')} 次、"
+                         f"通过 {r.get('passed')} 次），{word}")
+    interventions = {"escalations": len(questions), "answers": sum(1 for r in rows if r["type"] == "answer"),
+                     "handoffs": sum(1 for r in rows if r["type"] == "pause")}
     for r in rows:
         who = f"{r.get('change') or '项目'} {r.get('role') or '引擎'}"
         if r["type"] == "pause":
@@ -786,7 +874,8 @@ def stats(project: Project, change_id: str | None = None) -> dict:
     for row in by_change:
         if row["review_rounds"] >= 2:
             attention.append(f"{row['change']} 的技术方案审查了 {row['review_rounds']} 轮，每轮之后未解决的阻断数：{row['blockers_after_each_review']}")
-    return {"by_model_role": by_model_role, "by_change": by_change, "attention": attention, "events": len(rows)}
+    return {"by_model_role": by_model_role, "by_change": by_change, "attention": attention, "events": len(rows),
+            "interventions": interventions, "flaky": len(flaky_rows)}
 
 
 def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] | None:
@@ -805,35 +894,25 @@ def review_deadlock(project: Project, change_id: str) -> tuple[int, list[str]] |
 def escalate_review(project: Project, change_id: str, rounds: int, blockers: list[str]) -> str:
     """审查谈不拢：暂停变更，把未解决的阻断意见交给人裁决。"""
     why = f"技术方案审查了 {rounds} 轮仍有 {len(blockers)} 条未解决的阻断意见"
-    with history.engine(why), project.change(change_id).locked_status() as status:
-        if status["state"] == "in_progress":
-            status["state"], status["blocked_reason"] = "blocked", why
-    log_event(project, "pause", change=change_id, why=why, blockers=blockers)
-    listed = "；".join(blockers[:5])
-    sig = maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
-                          summary=f"{change_id}：{why}：{listed}。用 aipm review show 看意见和回应，裁决用 aipm review resolve（要签名），之后 aipm resume 继续（轮数从头计），"
-                                  f"或 aipm regress 退回上游修改 spec")
-    return sig["id"]
+    return pause(project, change_id, why, gate="A4", quote=blockers, states=("in_progress",),
+                 commands=[f"aipm review show --change {change_id}",
+                           f"aipm review resolve <R-n> --change {change_id} --reason \"<裁决>\"（要签名）",
+                           f"aipm resume --change {change_id} --reason \"<怎么裁决的>\"（审查轮数从头计）",
+                           f"aipm regress --change {change_id} --to design --reason \"<理由>\"（spec 要改时）"])
 
 
-def pause(project: Project, change_id: str, why: str, advice: str) -> str:
-    """引擎自己处理不了：暂停变更，发一条提醒信号给人。返回信号 ID。等审批的变更也暂停：跟上主干失败后，批准了也发布不了。"""
-    log_event(project, "pause", change=change_id, why=why)
-    with history.engine(why), project.change(change_id).locked_status() as status:
-        if status["state"] in ("in_progress", "awaiting_approval", "awaiting_release"):
-            status["state"], status["blocked_reason"] = "blocked", why
-    return maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high",
-                           summary=f"{change_id}：{why}。{advice}")["id"]
+pause = handoff.pause  # 交给人只有这一个函数（handoff.py）：暂停、记下闸门、原话和人能运行的命令、发提醒信号
 
 
 def stall(project: Project, job: Job, count: int) -> str:
     """同一件事连续几次没有进展：停下来交给人，不再反复启动。"""
     why = f"连续 {count} 次没有进展：{job.role or '引擎'}（{job.reason}）"
-    log_event(project, "pause", job, why=why)
     if job.change_id:
-        with history.engine(why), project.change(job.change_id).locked_status() as status:
-            if status["state"] == "in_progress":
-                status["state"], status["blocked_reason"] = "blocked", why
-    sig = maintain.ingest(project, type="reminder", source="engine", change=job.change_id, severity="high",
-                          summary=f"{job.change_id or '项目'}：{why}。看日志后用 aipm resume 继续，或 aipm regress / aipm cancel")
+        last = (load_state(project).get(job.key) or {}).get("last") or {}
+        return pause(project, job.change_id, why, gate=handoff.STALL, quote=[job.reason, *job.details[:5]],
+                     commands=[f"看日志 {last.get('log') or '.aipm/agents/logs/'}",
+                               *handoff.default_commands(job.change_id)], states=("in_progress",))
+    log_event(project, "pause", job, why=why)  # 项目级的事（整理信号）：没有变更可以暂停，提醒人
+    sig = maintain.ingest(project, type="reminder", source="engine", change=None, severity="high",
+                          summary=f"项目：{why}。看日志后用 aipm dispatch --retry {job.key} 重新尝试")
     return sig["id"]

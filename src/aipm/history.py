@@ -165,6 +165,11 @@ def _purpose() -> str | None:
     return stack[-1] if stack else None
 
 
+def recording_gates() -> bool:
+    """现在的闸门运行是不是引擎要据以行动的（有 gate_purpose）。只是看一眼的运行不写任何状态。"""
+    return _purpose() is not None
+
+
 # ---------- 写 ----------
 
 def clip(value, limit: int = CLIP):
@@ -659,5 +664,13 @@ def describe(e: dict) -> str:
                 f"{marks}" + (f"，提交 {e['commit'][:10]}" if e.get("commit") else ""))
     if t in ("update", "cr", "signal", "candidate", "review", "followup"):
         return ("新建 " if e.get("created") else "变化 ") + _compact(e.get("fields"), 300)
+    if t == "question":
+        return f"上报问题 {e.get('question')}" + (f"（{e.get('stage')} 阶段）" if e.get("stage") else "") + f"：{e.get('text')}"
+    if t == "answer":
+        return f"回答 {e.get('question')}：{e.get('text')}"
+    if t == "flaky":
+        word = {"let_through": "放过", "sent_back": "退回写它的角色", "handed_over": "交给人"}.get(e.get("verdict"), e.get("verdict"))
+        return (f"{e.get('gate')} 偶发失败 {e.get('test')}：失败 {e.get('failed')} 次、通过 {e.get('passed')} 次"
+                + (f"，提交 {e['commit'][:10]}" if e.get("commit") else "") + f"，{word}")
     rest = {k: v for k, v in e.items() if k not in ("at", "type", "change", "subject", "actor", "op", "cmd", "v", "why")}
     return f"{t} " + _compact(rest, 300) + tail
