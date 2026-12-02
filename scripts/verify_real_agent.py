@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import shlex
 import shutil
@@ -111,7 +112,12 @@ class Project:
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8").replace("  approvers: []", approvers)
         text = text.replace("  claude_settings: {}", f"  claude_settings: {{}}\n  aipm: {json.dumps(str(logged))}")
+        # 这个脚本核对的是 hook（Claude Code 在工具调用之前问引擎）：hook 的输入由临时目录里的包装脚本记下来，隔离里写不到那里。
+        # 所以不开隔离（去掉 isolation 一节）。会话在隔离里能不能正常工作，用 run_real_change.py（模板默认的 required）核对，
+        # 见 docs/design/isolation.md
+        text = re.sub(r"^isolation:\n(?:[ ]+.*\n)*", "", text, count=1, flags=re.M)
         config.write_text(text, encoding="utf-8")
+        print("注意：这次核对 hook，不开操作系统级的隔离（去掉了 aipm.yaml 的 isolation 一节）。隔离里的会话用 run_real_change.py 核对")
         (self.root / ".gitignore").write_text(".aipm/\n", encoding="utf-8")
         self.sh("git", "add", "-A")
         self.sh("git", "commit", "-q", "-m", "init")

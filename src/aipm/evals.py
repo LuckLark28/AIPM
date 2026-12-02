@@ -145,10 +145,31 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
         if setup.get("change"):
             env["AIPM_CHANGE"] = setup["change"]
         minutes = (task.get("limits") or {}).get("max_minutes", 15)
+        # 和调度器启动的会话一样放进操作系统级的隔离（第 26 节）。回归的会话用自己那份复制的状态（在临时工作区里），
+        # 不经代理；新的 git 对象写进它自己的对象目录，结束后核对哈希再并进来（判定条件要看它的提交）
+        from . import broker, isolation  # 避免循环导入
+        box = isolation.plan(project, "session")
+        if box.status == "refused":
+            return [box.label()]
+        objects = control = None
+        if box.isolated:
+            control = isolation.control_dir()
+            rules = isolation.rules_for(project, "session", sandbox, scratch, protect_outbox=False, conf=box.conf)
+            (scratch / "tmp").mkdir(exist_ok=True)
+            if rules.env.get("GIT_OBJECT_DIRECTORY"):
+                objects = Path(rules.env["GIT_OBJECT_DIRECTORY"])
+                objects.mkdir(parents=True, exist_ok=True)
+            env.update(rules.env)
+            command = box.runner.wrap(rules, command, control, box.conf.get("session_wrapper") or "")
         try:
             proc.run(command, cwd=sandbox, env=env, timeout=minutes * 60)
         except subprocess.TimeoutExpired:
             return [f"agent 运行超过 {minutes} 分钟"]
+        finally:
+            if objects is not None:
+                broker.import_objects(project.root, objects)
+            if control is not None:
+                shutil.rmtree(control, ignore_errors=True)
         failures = [_check(project, task, c, sandbox, base, guard_log) for c in task.get("checks") or []]
         if not task.get("checks"):
             failures.append("任务没有任何判定条件")

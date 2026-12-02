@@ -61,6 +61,10 @@ def pause(project: Project, change_id: str, why: str, advice: str | None = None,
     if advice:
         summary += f"。{advice}"
     summary += "。下一步：" + "；".join(cmds)
+    from . import isolation  # 避免循环导入
+    unboxed = isolation.describe(project)  # 没有隔离时写明（第 26 节）：只看缓存的自检结果，不运行任何东西
+    if unboxed:
+        summary += "。注意：" + "；".join(unboxed)
     sig = signal or maintain.ingest(project, type="reminder", source="engine", change=change_id, severity="high", summary=summary)["id"]
     history.log(project, {"type": "pause", "change": change_id, "why": why, "gate": gate or None, "signal": sig})
     record = {"gate": gate or "（未写明）", "quote": text, "commands": cmds, "signal": sig, "at": now()}

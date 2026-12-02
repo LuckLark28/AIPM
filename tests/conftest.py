@@ -7,6 +7,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -188,6 +189,16 @@ def register_approvers(config: Path, names=("alice", "bob"), key_name: str = "ke
         config.write_text(text.replace("  approvers: []", "  approvers:" + entries, 1), encoding="utf-8")
 
 
+def unisolated(config: Path) -> None:
+    """测试环境里套不了操作系统级的隔离（运行测试的进程本身就在一个系统沙箱里，里面不允许再套一层；也没有 bwrap）。
+    模板默认的 isolation.mode: required 会让每条检查命令都不运行，所以 init 之后去掉 isolation 这一节（按没有这一节的旧项目处理，
+    行为和以前一样），按策略发布不要求隔离（auto_release.require_isolation: false）。
+    隔离本身（规则、关着门失败、自检、代理、第八个条件）在 tests/test_isolation.py 里用假的运行器专门测。"""
+    text = config.read_text(encoding="utf-8")
+    text = re.sub(r"^isolation:\n(?:[ ]+.*\n)*", "", text, count=1, flags=re.M)
+    config.write_text(text.replace("  require_isolation: true", "  require_isolation: false", 1), encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def _signing(monkeypatch):
     key, _ = signing_key()
@@ -198,6 +209,7 @@ def _signing(monkeypatch):
         code = original(args)
         if (Path.cwd() / "aipm.yaml").is_file():
             register_approvers(Path.cwd() / "aipm.yaml")
+            unisolated(Path.cwd() / "aipm.yaml")
         return code
 
     monkeypatch.setattr(cli, "cmd_init", init)

@@ -101,6 +101,38 @@ checks:
   # 发布之前的重新判定每次都真的运行；agent 会话运行之后之前的结果作废。false：每次都真的运行
   reuse: true
 
+# 操作系统级的隔离（docs/design/isolation.md，02-engine.md 第 26 节）。守卫、环境变量白名单、签名挡的是 agent 通过工具做的事；
+# agent 写的代码一旦被执行（检查命令：测试、变异检查、回滚演练……；会话里放行的测试命令），就以同一个系统用户的身份运行。
+# 开启之后，这些代码在隔离里：读不到私钥和凭据、状态分支的检出（.aipm/state）、别的工作区；写不到自己的工作目录和这次运行的
+# 临时目录之外的地方（主检出的 aipm.yaml、lanes.yaml、prompts/、.git 的配置和钩子……）；检查命令默认没有网络。
+# 先运行 aipm doctor isolation：在这里的隔离里真的去试一遍，逐项报告挡住了没有。
+# 没有这一节的旧项目行为不变（不隔离），提示一次
+isolation:
+  # required：隔离用不上（平台没有、被外层禁止、自检不过）就不运行：检查命令的闸门失败、归人，会话不启动。
+  # warn：照常运行，但闸门结果、暂停的说明、合并请求的描述、调度器启动会话前、aipm status 都写明“没有隔离”
+  mode: required
+  # auto：macOS 用 sandbox-exec，Linux 用 bwrap（要装 bubblewrap）；写了 checks.wrapper（会话：session.wrapper）时用它。
+  # 也可以写明 sandbox-exec、bwrap、wrapper（容器或别的办法，自检同样验证它挡不挡得住）
+  mechanism: auto
+  # 另外读不到的私钥和凭据（文件或目录）。默认已经挡住 ~/.ssh、~/.gnupg、~/.aws、~/.azure、~/.config/gcloud、~/.config/gh、
+  # ~/.kube、~/.docker/config.json、~/.netrc、~/.git-credentials，以及 AIPM_SIGNING_KEY、AIPM_BRIDGE_KEY 指向的私钥文件、
+  # 人用 --key 给的私钥文件。检查命令还读不到 Claude Code 的配置目录（模型接口的凭据）
+  secrets: []
+  # 项目的其它敏感路径（读不到）。相对路径从主检出算
+  deny_read: []
+  # 检查命令和会话另外都能写的地方：工具的缓存这类，例如 ["~/.npm", "~/.cache/pip"]。不要写主检出、状态、密钥的位置
+  write: []
+  # 放开网络的检查命令的种类：test、test_report、mutation、quality、rehearsal、export_openapi、check_schema、eval_test、
+  # contract_compat、contract_conform、usage。默认都没有网络（测试要连本机的数据库之类时按种类放开）
+  network: []
+  session:
+    # 会话另外能写的地方。默认能写 Claude Code 的配置目录（CLAUDE_CONFIG_DIR，没设时 ~/.claude 和 ~/.claude.json）。
+    # 建议给会话一个单独的 CLAUDE_CONFIG_DIR：隔离里的代码能改它
+    write: []
+    # isolation.mechanism 是 wrapper 时，会话的启动命令套在这里（占位和 checks.wrapper 一样：{command}、{cwd}、{scratch}、
+    # {env_file}、{rules}——引擎生成的规则，JSON）
+    wrapper: ""
+
 # 引擎自己运行的 git 命令。查询超过这个时间、或出错（不是“不存在”）时，依赖它的闸门判定为失败并写明是哪条查询，
 # 不按“没有”处理，更不当成通过或跳过（大仓库上调大它）
 git:
@@ -264,7 +296,7 @@ approvals:
   approvers: []
 
 # 什么条件下可以不经人确认发布。只覆盖一种情况：引擎在事故回滚之后自动建立的修复（hotfix 通道，见 monitoring.incident_fix）。
-# 下面七个条件全部满足时，引擎在发布确认这一步代替人做决定，由调度器执行发布；任何一条不满足就照常等人确认（aipm approve），
+# 下面七个条件（要求隔离时再加 isolated，见本节末尾）全部满足时，引擎在发布确认这一步代替人做决定，由调度器执行发布；任何一条不满足就照常等人确认（aipm approve），
 # 并运行 monitoring.on_urgent 通知人。条件写在引擎里，这里只能整体开关，不能减掉某一条：
 #   engine_incident       来源是引擎判定的事故：变更是引擎在事故回滚之后自动建立的，变更、事故信号、事故的后续记录、被回滚的发布互相对得上
 #   first_attempt         引擎自己走通、第一次尝试发布：事故没有交给过人；这个变更在 deploy 阶段没有人的确认、驳回、撤回，也没有作废过的确认；
@@ -281,8 +313,12 @@ approvals:
 # 核对不过时引擎把确认作废、回到 deploy 重新确认（之后由人确认）。人随时可以用 aipm reject --reason 撤回一次已确认、还没执行的发布。
 # 本文件只从主检出读，agent 改不了。关掉：incident_hotfix 写 false（或删掉这一节），事故的修复就都等人确认发布。
 # 改了这里（包括 lanes.yaml 里 hotfix 的限制），已经按旧策略确认、还没发布的修复不再算数，要按新策略重新判定或由人确认
+# require_isolation（第八个条件 isolated）：检查命令和会话在通过自检的隔离里运行（isolation.mode: required，两样的自检都通过，
+# 这个修复的每个会话都记为在隔离里）。没有隔离时 agent 写的代码能伪造事故记录、发布和回滚记录，“来源是引擎判定的事故”就靠不住。
+# 没写时按 true。写 false 只用于演练：每次按策略的确认都写明没有要求隔离
 auto_release:
   incident_hotfix: true
+  require_isolation: true
 
 # 调度器（aipm dispatch）用来启动 agent 会话的设置
 agents:
@@ -322,7 +358,7 @@ agents:
   max_tasks_per_session: 5
   # 各角色在 Bash 里还能运行的程序（按词匹配命令的开头，可以用通配符）。没列出的一律不能运行；aipm 和 git 由引擎判定，不用列。
   # 注意：放开测试命令就等于让 agent 运行它自己写的代码（测试、被测的实现），那些代码做什么 hook 管不到。
-  # 需要更强的隔离，打开 Claude Code 自己的沙箱（下面的 claude_settings），或把会话放进容器
+  # 需要更强的隔离：上面的 isolation 一节（操作系统级的隔离，会话和检查命令都在里面运行，aipm doctor isolation 自检）
   bash:
     dev: []                      # 例如 ["python -m pytest", "npm test", "npx eslint"]
     test: []                     # test、e2e 运行测试只能看到自己的工作区：那里没有实现，测试会失败，这是预期的
@@ -334,7 +370,7 @@ agents:
   # 用 API 密钥登录 Claude Code 时要列出 ANTHROPIC_API_KEY；公司网络要代理时列出 HTTPS_PROXY 等
   env: []
   # 合并进引擎生成的 Claude Code 设置文件（AIPM_CLAUDE_SETTINGS）的项目设置。引擎的三个 hook 总在，项目的 hook 加在后面。
-  # 需要操作系统级的隔离时打开 Claude Code 的沙箱（未在本项目实测，字段以 Claude Code 的文档为准），例如：
+  # 操作系统级的隔离用上面的 isolation 一节。另外也可以打开 Claude Code 自己的沙箱（未在本项目实测，字段以 Claude Code 的文档为准），例如：
   #   sandbox: {enabled: true, allowUnsandboxedCommands: false, network: {allowedDomains: []}}
   #   permissions: {blockReadsOutsideWorkingDirectories: true}
   claude_settings: {}

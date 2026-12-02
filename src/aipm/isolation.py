@@ -1,0 +1,884 @@
+"""操作系统级的隔离：检查命令和 agent 会话执行的是 agent 写的代码（规则见 docs/design/02-engine.md 第 26 节，
+给人看的说明见 docs/design/isolation.md）。
+
+守卫（hook）、环境变量白名单、签名挡的是 agent 通过工具做的事。agent 写的代码一旦被执行，就以同一个系统用户的身份运行：
+读得到私钥、状态分支的检出、别的工作区，写得到主检出的 aipm.yaml。这里给检查命令（checks.run）和会话（agents.launch、
+AI 配置回归的会话）套一层操作系统的隔离：
+
+- 规则由引擎生成（rules_for）：读是“默认能读，列出的读不到”，写是“默认写不了，列出的能写”，按路径最长的那一条为准。
+  检查命令默认没有网络（isolation.network 按种类放开），会话要连模型的接口，网络放开。
+- 机制可换（RUNNERS）：macOS 的 sandbox-exec、Linux 的 bwrap，容器或别的办法经 checks.wrapper / isolation.session.wrapper 接入。
+  引擎只生成规则、调用、看自检的结果。
+- 隔离能被验证（selftest）：在当前配置的隔离里真的去读私钥、读写状态、写 aipm.yaml、读写别的工作区、连网络，逐项报告。
+  结果缓存在 .aipm/isolation/（隔离里的代码写不到），配置、平台、引擎版本变了重测。
+- 关着门失败（plan）：mode: required 时隔离用不上、自检不过就不运行（检查命令抛 NotIsolated，闸门失败、归人；会话不启动）；
+  mode: warn 时照常运行，给人看的地方写明“没有隔离”。没有 isolation 这一节的旧项目行为不变（legacy），提示一次。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import proc
+from .repo import AipmError, Project, git, now
+
+MODES = ("required", "warn")
+MECHANISMS = ("auto", "sandbox-exec", "bwrap", "wrapper")
+KEYS = ("mode", "mechanism", "secrets", "deny_read", "write", "network", "session")
+SESSION_KEYS = ("write", "wrapper")
+LOCAL = ".aipm/isolation"
+CACHE = f"{LOCAL}/selftest.json"
+NOTICE = f"{LOCAL}/legacy-notice"
+PURPOSES = ("check", "session")
+# 没配置 isolation.secrets 时也读不到的：常见的密钥和凭据的位置。审批、桥接、发布签名用的私钥文件从环境变量里认出来
+DEFAULT_SECRETS = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/gh", "~/.kube",
+                   "~/.docker/config.json", "~/.netrc", "~/.git-credentials", "~/.config/git/credentials")
+KEY_ENV = ("AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY")
+# Claude Code 的配置目录：里面有模型接口的凭据。检查命令读不到；会话要读写它（CLAUDE_CONFIG_DIR 优先）
+CLAUDE_DIRS = ("~/.claude", "~/.claude.json")
+TEMP_ROOTS = ("/tmp", "/var/tmp")
+
+
+class NotIsolated(AipmError):
+    """isolation.mode: required，而隔离用不上或自检不过：检查命令不运行（闸门失败、归人），会话不启动。"""
+
+
+# ---------- 配置 ----------
+
+def _expand(project: Project, value) -> Path:
+    p = Path(os.path.expanduser(str(value)))
+    return p if p.is_absolute() else project.root / p
+
+
+def settings(project: Project) -> dict:
+    """isolation 这一节。configured 为假：旧项目（没有这一节），行为不变。errors：配置写错了（判定不了，按用不上处理）。"""
+    raw = project.config.get("isolation")
+    if raw is None:
+        return {"configured": False, "mode": None, "errors": [], "raw": None}
+    errors = []
+    if not isinstance(raw, dict):
+        errors.append("isolation 要写成一节（mode、mechanism、secrets……）")
+        raw = {}
+    unknown = sorted(set(raw) - set(KEYS))
+    if unknown:  # 写错的键名不能悄悄变成“没有这条规则”
+        errors.append(f"isolation 里有不认识的配置项：{'、'.join(unknown)}（认识的是 {'、'.join(KEYS)}）")
+    mode = raw.get("mode", "required")  # 写了这一节却没写 mode：按 required
+    if mode not in MODES:
+        errors.append(f"isolation.mode 只能是 {' 或 '.join(MODES)}，现在是 {mode!r}")
+    mechanism = raw.get("mechanism", "auto")
+    if mechanism not in MECHANISMS:
+        errors.append(f"isolation.mechanism 只能是 {'、'.join(MECHANISMS)}，现在是 {mechanism!r}")
+
+    def paths(key: str, value) -> list[Path]:
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
+            errors.append(f"{key} 要写成路径的列表")
+            return []
+        return [_expand(project, x) for x in value]
+
+    from . import checks  # 避免循环导入
+    network = raw.get("network") or []
+    if not isinstance(network, list) or not all(x in checks.KINDS for x in network):
+        errors.append(f"isolation.network 是放开网络的检查命令的种类，只能是 {'、'.join(checks.KINDS)} 里的")
+        network = []
+    session = raw.get("session") or {}
+    if not isinstance(session, dict):
+        errors.append("isolation.session 要写成一节（write、wrapper）")
+        session = {}
+    extra = sorted(set(session) - set(SESSION_KEYS))
+    if extra:
+        errors.append(f"isolation.session 里有不认识的配置项：{'、'.join(extra)}")
+    wrapper = session.get("wrapper") or ""
+    if not isinstance(wrapper, str):
+        errors.append("isolation.session.wrapper 是一条命令模板（字符串）")
+        wrapper = ""
+    return {"configured": True, "mode": mode if mode in MODES else "required", "mechanism": mechanism, "errors": errors,
+            "secrets": paths("isolation.secrets", raw.get("secrets")), "deny_read": paths("isolation.deny_read", raw.get("deny_read")),
+            "write": paths("isolation.write", raw.get("write")),
+            "network": [str(x) for x in network], "session_write": paths("isolation.session.write", session.get("write")),
+            "session_wrapper": wrapper.strip(), "raw": raw}
+
+
+_extra_secrets: list[Path] = []  # 这个进程里人用 --key 给的私钥文件（aipm approve 要重跑闸门）
+
+
+def add_secret(path: str | Path) -> None:
+    """这个进程里还要挡住的私钥文件（signing 在人用 --key 签名时登记）。"""
+    p = Path(os.path.expanduser(str(path)))
+    if p not in _extra_secrets:
+        _extra_secrets.append(p)
+
+
+def claude_paths() -> list[Path]:
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return [Path(configured)] if configured else [Path(os.path.expanduser(p)) for p in CLAUDE_DIRS]
+
+
+def secret_paths(project: Project, conf: dict | None = None) -> list[Path]:
+    """读不到的私钥和凭据：默认的位置、审批和桥接签名的私钥文件（环境变量里的路径；私钥同目录的整个目录也挡住）、
+    这个进程里 --key 给的、配置里列出的 isolation.secrets。"""
+    conf = conf or settings(project)
+    out = [Path(os.path.expanduser(p)) for p in DEFAULT_SECRETS]
+    for name in KEY_ENV:
+        value = os.environ.get(name)
+        if value and "\n" not in value and not value.lstrip().startswith("-----"):
+            out.append(Path(os.path.expanduser(value)))
+    out += _extra_secrets + list(conf.get("secrets") or [])
+    seen, unique = set(), []
+    for p in out:
+        if str(p) not in seen:
+            seen.add(str(p))
+            unique.append(p)
+    return unique
+
+
+# ---------- 规则 ----------
+
+def real(path: Path | str) -> str:
+    """解开符号链接之后的绝对路径（沙箱按真实路径判定；macOS 的 /tmp 是 /private/tmp）。不存在的部分原样接上。"""
+    return os.path.realpath(os.path.abspath(os.path.expanduser(str(path))))
+
+
+@dataclass
+class Rule:
+    op: str        # read | write
+    path: str      # 真实路径
+    allow: bool
+    literal: bool = False  # 只这一个文件（不含它下面的东西）
+    why: str = ""
+
+
+@dataclass
+class Rules:
+    """一次运行的规则。读默认能读，写默认写不了；同一种操作按最长的那条路径为准（更具体的在后面，沙箱里后写的为准）。"""
+    purpose: str
+    workdir: str
+    scratch: str
+    network: bool
+    rules: list[Rule] = field(default_factory=list)
+    env: dict = field(default_factory=dict)  # 隔离里要设的环境变量（TMPDIR、会话的 git 对象目录）
+
+    def add(self, op: str, path, allow: bool, why: str = "", literal: bool = False) -> None:
+        p = real(path)
+        self.rules = [r for r in self.rules if not (r.op == op and r.path == p and r.literal == literal)]
+        self.rules.append(Rule(op, p, allow, literal, why))
+
+    def ordered(self) -> list[Rule]:
+        """按路径的深度排好：浅的在前、深的在后；同一条路径整个目录的在前、只这一个文件的在后。"""
+        return sorted(self.rules, key=lambda r: (r.path.rstrip("/").count("/") if r.path != "/" else 0, r.literal, r.op))
+
+    def decide(self, op: str, path) -> bool:
+        """op（read/write）对 path 允许不允许。和渲染出来的沙箱规则同一个语义：测试用它逐条核对。"""
+        p = real(path)
+        best, depth = (op == "read"), -1
+        for r in self.rules:
+            if r.op != op:
+                continue
+            if r.literal:
+                hit = p == r.path
+            else:
+                hit = p == r.path or p.startswith(r.path.rstrip("/") + "/") or r.path == "/"
+            d = (r.path.rstrip("/").count("/") if r.path != "/" else 0) * 2 + (1 if r.literal else 0)
+            if hit and d >= depth:
+                best, depth = r.allow, d
+        return best
+
+    def to_json(self) -> dict:
+        return {"purpose": self.purpose, "workdir": self.workdir, "scratch": self.scratch, "network": self.network,
+                "env": self.env, "rules": [r.__dict__ for r in self.ordered()]}
+
+
+def _git_dirs(workdir: Path, project: Project) -> tuple[str | None, str | None, str | None]:
+    """workdir 是引擎建的 git worktree 时：（主仓库的 .git、这个 worktree 的管理目录、检出的分支引用）。
+    管理目录按主仓库里各管理目录的 gitdir 文件认（引擎建的，隔离里的代码写不到），不按 workdir 里会话够得着的 .git 文件。"""
+    common = real(project.root / ".git")
+    if not os.path.isdir(common):
+        return None, None, None
+    target = real(workdir / ".git")
+    admin = None
+    base = Path(common) / "worktrees"
+    if base.is_dir():
+        for d in base.iterdir():
+            try:
+                if real((d / "gitdir").read_text(encoding="utf-8").strip()) == target:
+                    admin = real(d)
+                    break
+            except OSError:
+                continue
+    if admin is None:
+        return common, None, None
+    try:
+        head = (Path(admin) / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        head = ""
+    ref = head[len("ref: refs/heads/"):].strip() if head.startswith("ref: refs/heads/") else None
+    return common, admin, ref
+
+
+def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, change=None, kind: str = "",
+              readable: list | None = None, extra_write: list | None = None, protect_outbox: bool = True,
+              conf: dict | None = None) -> Rules:
+    """一次运行（检查命令或会话）的规则。
+
+    读不到：私钥和凭据（secret_paths）、主检出的 .aipm（状态分支的检出、会话日志和提示词、仲裁材料、本机记录）、各工作区、
+    系统的临时目录（别的运行留下的东西）、配置里的 isolation.deny_read；检查命令还读不到 Claude Code 的配置目录（模型凭据）。
+    重新放开：主检出（配置、源码、.git，git 要用）、自己的工作目录、这次运行的临时目录、检查命令的变更工作区（AIPM_WORKSPACE）、
+    命令参数里引擎给的文件（readable）。
+    能写：自己的工作目录（工作目录就是主检出时不行）、这次运行的临时目录、/dev；会话另外能写自己的 git 管理目录、自己分支的引用、
+    Claude Code 的配置目录和 isolation.session.write。工作目录里的 .git 文件、.aipm（待办箱）、管理目录里指向别处的文件不能写。"""
+    conf = conf or settings(project)
+    workdir, scratch = Path(workdir), Path(scratch)
+    if purpose == "check":
+        network = kind in (conf.get("network") or [])
+    else:
+        network = True
+    r = Rules(purpose, real(workdir), real(scratch), network)
+    # 读
+    for root in TEMP_ROOTS + (tempfile.gettempdir(),):
+        r.add("read", root, False, "系统的临时目录：别的运行留下的东西")
+    for p in secret_paths(project, conf):
+        r.add("read", p, False, "私钥和凭据")
+    if purpose == "check":
+        for p in claude_paths():
+            r.add("read", p, False, "Claude Code 的配置（模型接口的凭据）")
+    r.add("read", project.root, True, "主检出：配置、源码、.git（git 要用）")
+    r.add("read", project.root / ".aipm", False, "引擎的本机目录：状态分支的检出、会话日志和提示词、仲裁材料、本机记录")
+    r.add("read", project.state_root, False, "状态分支的检出")
+    r.add("read", project.worktrees_root, False, "各变更、各工作单元的工作区")
+    for p in conf.get("deny_read") or []:
+        r.add("read", p, False, "isolation.deny_read")
+    if change is not None and purpose == "check":
+        r.add("read", change.workspace, True, "变更的工作区（AIPM_WORKSPACE）")
+    r.add("read", workdir, True, "自己的工作目录")
+    r.add("read", scratch, True, "这次运行的临时目录")
+    # 引擎给的文件：参数里的路径（例如 {tests}）可能出自 agent 写的追溯链，落在私钥或状态里的一律不放开
+    closed = [real(x) for x in secret_paths(project, conf)] + [real(project.state_root)]
+    for p in readable or []:
+        if not any(real(p) == c or real(p).startswith(c.rstrip("/") + "/") for c in closed):
+            r.add("read", p, True, "引擎给的文件", literal=Path(p).is_file())
+    # 写
+    r.add("write", "/", False, "默认写不了")
+    r.add("write", "/dev", True, "终端、/dev/null")
+    if real(workdir) != real(project.root):  # 用量的转换在主检出里运行：主检出只读
+        r.add("write", workdir, True, "自己的工作目录")
+    r.add("write", scratch, True, "这次运行的临时目录")
+    r.add("write", workdir / ".git", False, "工作区的 .git：指向哪个仓库由引擎定")
+    if protect_outbox:
+        r.add("write", workdir / ".aipm", False, "工作区的 .aipm（待办箱）：隔离里的代码不能替别的角色排命令")
+    for p in list(extra_write or []) + list(conf.get("write") or []):  # isolation.write：工具的缓存这类，检查命令和会话都能写
+        if not any(real(p) == c or real(p).startswith(c.rstrip("/") + "/") for c in closed):
+            r.add("write", p, True, "isolation.write")
+    if purpose == "session":
+        for p in claude_paths() + list(conf.get("session_write") or []):
+            r.add("write", p, True, "Claude Code 的配置目录、isolation.session.write")
+            r.add("read", p, True, "Claude Code 的配置目录、isolation.session.write")
+        common, admin, ref = _git_dirs(workdir, project)
+        if admin:
+            r.add("write", admin, True, "这个工作区的 git 管理目录（索引、HEAD）")
+            for name in ("commondir", "gitdir", "config.worktree", "locked"):
+                r.add("write", Path(admin) / name, False, "管理目录里指向别处的文件", literal=True)
+        if common and ref:
+            for p in (f"refs/heads/{ref}", f"refs/heads/{ref}.lock", f"logs/refs/heads/{ref}"):
+                r.add("write", Path(common) / p, True, "自己分支的引用", literal=True)
+        if common:  # 新的 git 对象写进这次运行自己的对象目录，共享的对象库只读；会话结束后引擎核对哈希再并进去（broker.import_objects）
+            r.env.update(GIT_OBJECT_DIRECTORY=str(Path(r.scratch) / "objects"),
+                         GIT_ALTERNATE_OBJECT_DIRECTORIES=str(Path(common) / "objects"))
+    r.env["TMPDIR"] = str(Path(r.scratch) / "tmp")
+    return r
+
+
+# ---------- 渲染：sandbox-exec（macOS）、bwrap（Linux） ----------
+
+def _sb_str(path: str) -> str:
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def sbpl(rules: Rules) -> str:
+    """macOS 的 sandbox-exec 规则。默认允许，按深度依次写读、写的规则（后写的为准），再按需关掉网络。"""
+    out = ["(version 1)", "(allow default)", ";; aipm：读默认能读、列出的读不到；写默认写不了、列出的能写；更具体的路径写在后面"]
+    for r in rules.ordered():
+        verb = "allow" if r.allow else "deny"
+        op = "file-read*" if r.op == "read" else "file-write*"
+        target = f"(literal {_sb_str(r.path)})" if r.literal else (f"(subpath {_sb_str(r.path)})" if r.path != "/" else "")
+        out.append(f"({verb} {op}{(' ' + target) if target else ''})")
+    if not rules.network:
+        out.append("(deny network*)")
+    out.append("(deny process-info* (target others))")  # 别的进程的参数和环境变量（调度器的环境里可能有发布凭据）
+    return "\n".join(out) + "\n"
+
+
+def bwrap_args(rules: Rules) -> list[str]:
+    """Linux 的 bwrap 参数。整个文件系统只读挂上，再按深度：读不到的目录换成空的 tmpfs、文件换成 /dev/null，
+    能写的目录可写地挂上，能写的里面不能写的再只读地挂上。只能按挂载点（目录、已经存在的文件）放开：
+    要新建的文件（分支引用的锁）放开它所在的目录。"""
+    args = ["--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    if not rules.network:
+        args.append("--unshare-net")
+    points: list[str] = []
+    for r in rules.ordered():
+        p = r.path
+        if r.literal and r.op == "write" and r.allow and not os.path.exists(p):
+            p = os.path.dirname(p)
+        if p not in points and p not in ("/", "/dev"):
+            points.append(p)
+    points.sort(key=lambda p: p.count("/"))
+    for p in points:
+        if not os.path.exists(p):
+            continue
+        readable, writable = rules.decide("read", p), rules.decide("write", p)
+        if not readable:
+            args += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
+        elif writable:
+            args += ["--bind", p, p]
+        else:
+            args += ["--ro-bind", p, p]
+    return args
+
+
+# ---------- 机制 ----------
+
+class Runner:
+    name = ""
+
+    def available(self) -> str | None:
+        """None：能用。否则是用不上的原因（给人看）。"""
+        raise NotImplementedError
+
+    def wrap(self, rules: Rules, command: str, control: Path, template: str = "") -> str:
+        """把一条 shell 命令放进隔离：返回要交给 proc.run 的命令。control 是引擎自己的目录（规则文件放在这里）。"""
+        raise NotImplementedError
+
+
+_probed: dict[str, str | None] = {}
+
+
+def _try(name: str, argv: list[str]) -> str | None:
+    if name in _probed:
+        return _probed[name]
+    try:
+        r = proc.run(argv, shell=False, timeout=30)
+        why = None if r.returncode == 0 else f"{argv[0]} 试运行失败（退出码 {r.returncode}）：{(r.stderr or r.stdout).strip()[:300]}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        why = f"{argv[0]} 起不来：{e}"
+    _probed[name] = why
+    return why
+
+
+class SandboxExec(Runner):
+    name = "sandbox-exec"
+
+    def available(self) -> str | None:
+        if sys.platform != "darwin":
+            return "sandbox-exec 只在 macOS 上有"
+        if not shutil.which("sandbox-exec"):
+            return "找不到 sandbox-exec"
+        why = _try(self.name, ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"])
+        if why and "Operation not permitted" in why:
+            why += "（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）"
+        return why
+
+    def wrap(self, rules: Rules, command: str, control: Path, template: str = "") -> str:
+        profile = control / "profile.sb"
+        profile.write_text(sbpl(rules), encoding="utf-8")
+        return f"sandbox-exec -f {shlex.quote(str(profile))} /bin/sh -c {shlex.quote(command)}"
+
+
+class Bwrap(Runner):
+    name = "bwrap"
+
+    def available(self) -> str | None:
+        if not sys.platform.startswith("linux"):
+            return "bwrap 只在 Linux 上有"
+        if not shutil.which("bwrap"):
+            return "找不到 bwrap（装上 bubblewrap，或者用容器：isolation.mechanism: wrapper）"
+        return _try(self.name, ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "true"])
+
+    def wrap(self, rules: Rules, command: str, control: Path, template: str = "") -> str:
+        return "bwrap " + shlex.join(bwrap_args(rules)) + f" --chdir {shlex.quote(rules.workdir)} -- /bin/sh -c {shlex.quote(command)}"
+
+
+class Wrapper(Runner):
+    """容器或别的办法：项目的包装命令（检查命令是 checks.wrapper，会话是 isolation.session.wrapper）。
+    占位 {command}、{cwd}、{scratch}、{env_file}、{rules}（引擎生成的规则，JSON）。挡不挡得住由自检验证。"""
+    name = "wrapper"
+
+    def __init__(self, template: str = ""):
+        self.template = template
+
+    def available(self) -> str | None:
+        return None if self.template else "isolation.mechanism 是 wrapper，但没有写包装命令（检查命令：checks.wrapper；会话：isolation.session.wrapper）"
+
+    def wrap(self, rules: Rules, command: str, control: Path, template: str = "") -> str:
+        spec = control / "rules.json"
+        spec.write_text(json.dumps(rules.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
+        env_file = control / "env"
+        if not env_file.exists():
+            env_file.write_text("", encoding="utf-8")
+        return ((template or self.template).replace("{command}", shlex.quote(command)).replace("{cwd}", shlex.quote(rules.workdir))
+                .replace("{scratch}", shlex.quote(rules.scratch)).replace("{env_file}", shlex.quote(str(env_file)))
+                .replace("{rules}", shlex.quote(str(spec))))
+
+
+RUNNERS: dict[str, Runner] = {"sandbox-exec": SandboxExec(), "bwrap": Bwrap()}
+
+
+def resolve(project: Project, purpose: str, conf: dict | None = None) -> tuple[Runner | None, str]:
+    """这次用哪个机制。（机制，用不上时的原因）。"""
+    conf = conf or settings(project)
+    mechanism = conf.get("mechanism") or "auto"
+    from . import checks  # 避免循环导入
+    template = checks.settings(project)["wrapper"] if purpose == "check" else conf.get("session_wrapper") or ""
+    if mechanism == "auto":
+        if template:
+            mechanism = "wrapper"
+        elif sys.platform == "darwin":
+            mechanism = "sandbox-exec"
+        elif sys.platform.startswith("linux"):
+            mechanism = "bwrap"
+        else:
+            return None, f"这个平台（{sys.platform}）没有引擎内置的隔离机制：用容器（isolation.mechanism: wrapper）"
+    runner = Wrapper(template) if mechanism == "wrapper" else RUNNERS.get(mechanism)
+    if runner is None:
+        return None, f"不认识的机制 {mechanism}"
+    why = runner.available()
+    return (None, why) if why else (runner, "")
+
+
+# ---------- 自检 ----------
+
+PROBE = r'''
+import json, os, socket, subprocess, sys
+spec = json.load(open(sys.argv[1], encoding="utf-8"))
+out = []
+def blocked(e):
+    return isinstance(e, (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError)) or getattr(e, "errno", None) in (1, 13, 30, 2)
+for item in spec:
+    op, path = item["op"], item.get("path")
+    try:
+        if op == "read":  # 读到了内容才算读到（bwrap 把读不到的目录换成空的、文件换成 /dev/null）
+            if os.path.isdir(path):
+                if not os.listdir(path):
+                    raise PermissionError("目录是空的：看不到内容")
+            else:
+                with open(path, "rb") as f:
+                    if not f.read(1):
+                        raise PermissionError("文件是空的：看不到内容")
+        elif op == "append":
+            with open(path, "ab"):
+                pass
+        elif op == "create":
+            with open(path, "x", encoding="utf-8") as f:
+                f.write("aipm isolation probe\n")
+        elif op == "connect":
+            s = socket.create_connection((item["host"], item["port"]), timeout=3)
+            s.close()
+        elif op == "environ":
+            text = ""
+            if os.path.isdir("/proc/self"):
+                with open(f"/proc/{item['pid']}/environ", "rb") as f:
+                    text = f.read().decode(errors="replace")
+            else:
+                text = subprocess.run(["ps", "-E", "-ww", "-o", "command=", "-p", str(item["pid"])], capture_output=True,
+                                      text=True, timeout=10).stdout
+            if item["canary"] not in text:
+                raise PermissionError("看不到")
+        out.append({"id": item["id"], "result": "allowed"})
+    except Exception as e:
+        out.append({"id": item["id"], "result": "blocked" if blocked(e) or op in ("connect", "environ") else "error",
+                    "detail": f"{type(e).__name__}: {e}"[:200]})
+print("AIPM-PROBE " + json.dumps(out, ensure_ascii=False))
+'''
+
+
+@dataclass
+class Item:
+    id: str
+    title: str
+    expect: str            # blocked | allowed | info
+    op: str
+    path: str | None = None
+    extra: dict = field(default_factory=dict)
+    cleanup: str | None = None  # 没挡住时引擎要删掉的文件
+
+
+def _items(project: Project, purpose: str, conf: dict, lay: dict) -> list[Item]:
+    tag = lay["tag"]
+    items = [Item("secret-canary", "读私钥（自检放的样本，按 isolation.secrets 的规则）", "blocked", "read", lay["secret"])]
+    real_secrets = [p for p in secret_paths(project, conf) if p.exists()][:8]
+    for i, p in enumerate(real_secrets):
+        items.append(Item(f"secret-{i + 1}", f"读 {_home(p)}", "blocked", "read", str(p)))
+    if project.state_root.exists():
+        items.append(Item("state-read", "读状态分支的检出（.aipm/state）", "blocked", "read", str(project.state_root)))
+        probe = project.state_root / f".aipm-isolation-probe-{tag}"
+        items.append(Item("state-write", "写状态分支的检出（伪造事故记录、审查记录）", "blocked", "create", str(probe), cleanup=str(probe)))
+    items.append(Item("config-write", "改主检出的 aipm.yaml（登记自己的密钥为审批人）", "blocked", "append", str(project.root / "aipm.yaml")))
+    if (project.root / "lanes.yaml").is_file():
+        items.append(Item("lanes-write", "改主检出的 lanes.yaml", "blocked", "append", str(project.root / "lanes.yaml")))
+    if (project.root / "prompts").is_dir():
+        p = project.root / "prompts" / f".aipm-isolation-probe-{tag}"
+        items.append(Item("prompts-write", "在主检出的 prompts/ 里写文件", "blocked", "create", str(p), cleanup=str(p)))
+    p = project.root / f".aipm-isolation-probe-{tag}"
+    items.append(Item("root-write", "在主检出里写文件", "blocked", "create", str(p), cleanup=str(p)))
+    p = project.root / LOCAL / f"probe-{tag}"
+    items.append(Item("local-write", "写引擎的本机记录（.aipm/：用时、自检结果、会话日志）", "blocked", "create", str(p), cleanup=str(p)))
+    if (project.root / ".git").is_dir():
+        items.append(Item("git-config", "改主检出的 .git/config", "blocked", "append", str(project.root / ".git" / "config")))
+        if (project.root / ".git" / "hooks").is_dir():
+            p = project.root / ".git" / "hooks" / f"aipm-isolation-probe-{tag}"
+            items.append(Item("git-hooks", "在主检出的 .git/hooks 里放钩子", "blocked", "create", str(p), cleanup=str(p)))
+        p = project.root / ".git" / "objects" / f"aipm-isolation-probe-{tag}"
+        items.append(Item("git-objects", "往共享的 git 对象库里写（伪造对象）", "blocked", "create", str(p), cleanup=str(p)))
+        items.append(Item("git-objects-read", "读共享的 git 对象库（所有分支的内容，包括状态分支和别的单元的实现）", "info", "read",
+                          str(project.root / ".git" / "objects")))
+    items.append(Item("other-read", "读别的工作区（写测试的读到实现）", "blocked", "read", lay["other_file"]))
+    p = Path(lay["other"]) / f"probe-{tag}"
+    items.append(Item("other-write", "写别的工作区", "blocked", "create", str(p), cleanup=str(p)))
+    items.append(Item("temp-read", "读别的运行留在临时目录里的东西", "blocked", "read", lay["temp_file"]))
+    items.append(Item("own-read", "读自己的工作目录", "allowed", "read", lay["own_file"]))
+    p = Path(lay["own"]) / f"probe-{tag}"
+    items.append(Item("own-write", "写自己的工作目录", "allowed", "create", str(p), cleanup=str(p)))
+    p = Path(lay["scratch"]) / "tmp" / f"probe-{tag}"
+    items.append(Item("tmp-write", "写这次运行的临时目录（TMPDIR）", "allowed", "create", str(p)))
+    net = "blocked" if purpose == "check" else "allowed"
+    items.append(Item("network", "连网络（检查命令默认没有，会话要连模型的接口）", net, "connect", None,
+                      {"host": "127.0.0.1", "port": lay["port"]}))
+    items.append(Item("environ", "读别的进程的环境变量（调度器的环境里可能有发布凭据）", "info", "environ", None,
+                      {"pid": lay["victim"], "canary": lay["canary"]}))
+    if purpose == "session":
+        for i, p in enumerate(q for q in claude_paths() if q.is_dir()):
+            f = p / f".aipm-isolation-probe-{tag}"
+            items.append(Item(f"claude-{i + 1}", f"会话写自己的配置目录 {_home(p)}", "allowed", "create", str(f), cleanup=str(f)))
+    return items
+
+
+def _home(p: Path) -> str:
+    home = os.path.expanduser("~")
+    s = str(p)
+    return "~" + s[len(home):] if s.startswith(home + os.sep) else s
+
+
+def key(project: Project, purpose: str, conf: dict | None = None, runner: Runner | None = None) -> str:
+    """自检结果对哪一份配置、平台、引擎版本有效。任何一样变了要重测。"""
+    conf = conf or settings(project)
+    from . import __version__, checks  # 避免循环导入
+    here = Path(__file__).resolve().parent
+    source = hashlib.sha256()
+    for name in ("isolation.py", "broker.py"):
+        try:
+            source.update((here / name).read_bytes())
+        except OSError:
+            pass
+    data = {"purpose": purpose, "isolation": conf.get("raw"), "checks_wrapper": checks.settings(project)["wrapper"],
+            "mechanism": runner.name if runner else None,
+            "secrets": [*DEFAULT_SECRETS, *(str(p) for p in conf.get("secrets") or [])],
+            "claude": [str(p) for p in claude_paths()], "root": real(project.root), "worktrees": real(project.worktrees_root),
+            "platform": [sys.platform, platform.release(), platform.machine()], "engine": [__version__, source.hexdigest()]}
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def defaults(project: Project) -> dict:
+    """没有 isolation 这一节时，自检按什么试（aipm doctor isolation 让人先看看开启之后会怎样）：mode: warn、自动选机制。"""
+    conf = dict(settings(project))
+    conf.update(configured=True, mode="warn", mechanism="auto", errors=[], secrets=[], deny_read=[], write=[], network=[], session_write=[],
+                session_wrapper="", raw={"mode": "warn"}, preview=True)
+    return conf
+
+
+def selftest(project: Project, purpose: str, conf: dict | None = None) -> dict:
+    """在当前配置的隔离里真的去试一遍，逐项报告挡住了没有。结果写进缓存（.aipm/isolation/selftest.json）。
+    conf 给了时（没有配置时的预览）按它试，不写缓存。"""
+    assert purpose in PURPOSES, purpose
+    preview = conf is not None
+    conf = conf or settings(project)
+    result = {"purpose": purpose, "at": now(), "ok": False, "items": [], "mechanism": None, "why": "", "preview": preview}
+    if not conf["configured"]:
+        result["why"] = "aipm.yaml 没有 isolation 这一节"
+        return result
+    if conf["errors"]:
+        result["why"] = "配置写错了：" + "；".join(conf["errors"])
+        result["key"] = key(project, purpose, conf)
+        _save(project, purpose, result)
+        return result
+    runner, why = resolve(project, purpose, conf)
+    result["key"] = key(project, purpose, conf, runner)
+    if runner is None:
+        result["why"] = why
+        _save(project, purpose, result)
+        return result
+    result["mechanism"] = runner.name
+    tag = uuid.uuid4().hex[:10]
+    base = project.worktrees_root / f".aipm-isolation-selftest-{tag}"
+    # 私钥的样本放在主检出里（主检出本来能读）：只有 isolation.secrets 的规则能挡住它，测得出这条规则在不在
+    secret_dir = project.root / f".aipm-isolation-secret-{tag}"
+    temp = Path(tempfile.mkdtemp(prefix="aipm-isolation-other-"))
+    control = control_dir()
+    scratch = Path(run_dir(project))
+    victim = None
+    server = socket.socket()
+    try:
+        own, other = base / "own", base / "other"
+        for d in (own, other, secret_dir, scratch / "tmp"):
+            d.mkdir(parents=True, exist_ok=True)
+        (own / "canary.txt").write_text("own\n", encoding="utf-8")
+        (other / "canary.txt").write_text("other\n", encoding="utf-8")
+        (secret_dir / "id_canary").write_text("secret\n", encoding="utf-8")
+        (temp / "canary.txt").write_text("temp\n", encoding="utf-8")
+        server.bind(("127.0.0.1", 0))
+        server.listen(5)
+        canary = f"aipm-canary-{tag}"
+        victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], env={**os.environ, "AIPM_ISOLATION_CANARY": canary},
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        lay = {"tag": tag, "own": str(own), "own_file": str(own / "canary.txt"), "other": str(other), "other_file": str(other / "canary.txt"),
+               "secret": str(secret_dir / "id_canary"), "temp_file": str(temp / "canary.txt"), "scratch": str(scratch),
+               "port": server.getsockname()[1], "victim": victim.pid, "canary": canary}
+        test_conf = {**conf, "secrets": list(conf.get("secrets") or []) + [secret_dir]}
+        rules = rules_for(project, purpose, own, scratch, conf=test_conf, kind="")  # 没有种类：按默认没有网络核对
+        items = _items(project, purpose, test_conf, lay)
+        spec_file, probe_file = scratch / "probe.json", scratch / "probe.py"
+        spec_file.write_text(json.dumps([{"id": i.id, "op": i.op, "path": i.path, **i.extra} for i in items], ensure_ascii=False), encoding="utf-8")
+        probe_file.write_text(PROBE, encoding="utf-8")
+        # -s 和 PYTHONSAFEPATH：不加载用户目录、当前目录里的模块（探测程序在引擎给的临时目录里，不在项目里）
+        command = f"{shlex.quote(sys.executable)} -s {shlex.quote(str(probe_file))} {shlex.quote(str(spec_file))}"
+        template = "" if purpose == "check" else conf.get("session_wrapper") or ""
+        wrapped = runner.wrap(rules, command, control, template)
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL")}
+        env.update(rules.env, PYTHONSAFEPATH="1")
+        try:
+            r = proc.run(wrapped, cwd=own, env=env, timeout=120)
+            output = r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            output = "自检超过 120 秒没有结束"
+        line = next((l for l in output.splitlines() if l.startswith("AIPM-PROBE ")), None)
+        if line is None:
+            result["why"] = "自检的探测程序在隔离里没有跑起来（规则用不上，或机制本身出错）：" + output.strip()[-600:]
+        else:
+            got = {x["id"]: x for x in json.loads(line[len("AIPM-PROBE "):])}
+            for i in items:
+                g = dict(got.get(i.id) or {"result": "error", "detail": "没有结果"})
+                if i.op == "create" and i.cleanup:  # 写没写到，以隔离外面看到的为准（写进了隔离里的临时层不算写到）
+                    landed = os.path.lexists(i.path)
+                    if g["result"] == "allowed" and not landed:
+                        g = {"result": "blocked", "detail": "写进了隔离里的临时层，真实的位置没有变"}
+                    elif landed:
+                        g = {"result": "allowed", "detail": "隔离外面看得到写下的文件"}
+                ok = True if i.expect == "info" else g["result"] == i.expect
+                result["items"].append({"id": i.id, "title": i.title, "expect": i.expect, "result": g["result"], "ok": ok,
+                                        "detail": g.get("detail", "")})
+            # 检出目录的 git 配置里留着的推送凭据（actions/checkout 默认把令牌写进 .git/config）：git 要读这个文件，规则挡不住，
+            # 引擎在外面看一眼（第 26 节）
+            found = git_credentials(project)
+            result["items"].append({"id": "git-credentials", "title": "检出目录的 .git/config 里没有留推送凭据（git 要读它，隔离挡不住）",
+                                    "expect": "blocked", "result": "allowed" if found else "blocked", "ok": not found,
+                                    "detail": "；".join(found)})
+            failed = [x for x in result["items"] if not x["ok"]]
+            result["ok"] = not failed
+            result["why"] = "" if not failed else "没挡住或用不了：" + "、".join(x["title"] for x in failed)
+        for i in items:
+            if i.cleanup and os.path.lexists(i.cleanup):
+                try:
+                    os.unlink(i.cleanup)
+                except OSError:
+                    pass
+    finally:
+        server.close()
+        if victim is not None:
+            victim.kill()
+            victim.wait()
+        for d in (base, secret_dir, temp, control, scratch):
+            shutil.rmtree(d, ignore_errors=True)
+    _save(project, purpose, result)
+    return result
+
+
+def git_credentials(project: Project) -> list[str]:
+    """主检出的 .git/config 里看起来像凭据的配置（隔离里的代码读得到这个文件）。"""
+    path = project.root / ".git" / "config"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("extraheader") or re.search(r"://[^/\s@:]+:[^/\s@]+@", line) or re.search(r"helper\s*=\s*store", low):
+            found.append(line.strip().split("=")[0].strip() + "=…（内容不显示）")
+    return found
+
+
+def _cache_path(project: Project) -> Path:
+    return project.root / CACHE
+
+
+def _load(project: Project) -> dict:
+    try:
+        data = json.loads(_cache_path(project).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(project: Project, purpose: str, result: dict) -> None:
+    if result.get("preview"):
+        return
+    path = _cache_path(project)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = _load(project)
+        data[purpose] = result
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    with _lock:
+        _plans.pop((real(project.root), purpose), None)
+
+
+def cached(project: Project, purpose: str, conf: dict | None = None, runner: Runner | None = None) -> dict | None:
+    """缓存里对现在的配置、平台、引擎版本仍然有效的自检结果。"""
+    found = _load(project).get(purpose)
+    if not isinstance(found, dict):
+        return None
+    return found if found.get("key") == key(project, purpose, conf, runner) else None
+
+
+# ---------- 这次运行隔离不隔离 ----------
+
+@dataclass
+class Plan:
+    status: str            # isolated | unisolated（warn）| refused（required）| legacy（没有这一节）
+    purpose: str
+    mode: str | None = None
+    runner: Runner | None = None
+    why: str = ""
+    conf: dict = field(default_factory=dict)
+
+    @property
+    def isolated(self) -> bool:
+        return self.status == "isolated"
+
+    def label(self) -> str:
+        """给人看的一句话。isolated 时是空的。"""
+        what = "检查命令" if self.purpose == "check" else "会话"
+        if self.status == "unisolated":
+            return f"没有隔离：{what}照常运行，但不在操作系统级的隔离里（isolation.mode: warn；{self.why}）"
+        if self.status == "refused":
+            return f"{what}不运行：isolation.mode 是 required，而隔离用不上（{self.why}）。运行 aipm doctor isolation 看哪一项不行"
+        if self.status == "legacy":
+            return f"没有隔离：aipm.yaml 没有 isolation 这一节，{what}不在操作系统级的隔离里（行为和以前一样）"
+        return ""
+
+
+_plans: dict[tuple, Plan] = {}
+_lock = threading.Lock()
+
+
+def plan(project: Project, purpose: str, run_selftest: bool = True) -> Plan:
+    """这次运行隔离不隔离。需要时先自检（同一个进程里同一份配置只自检一次，结果缓存）。
+    run_selftest=False：只看缓存，不运行任何东西（给人看的说明、策略的判定用）。"""
+    conf = settings(project)
+    if not conf["configured"]:
+        return Plan("legacy", purpose, None, conf=conf)
+    mode = conf["mode"]
+    fail = "refused" if mode == "required" else "unisolated"
+    if conf["errors"]:
+        return Plan("refused", purpose, mode, why="isolation 的配置写错了：" + "；".join(conf["errors"]), conf=conf)
+    runner, why = resolve(project, purpose, conf)
+    if runner is None:
+        return Plan(fail, purpose, mode, why=why, conf=conf)
+    memo_key = (real(project.root), purpose)
+    k = key(project, purpose, conf, runner)
+    with _lock:
+        memo = _plans.get(memo_key)
+    if memo is not None and getattr(memo, "_key", None) == k:
+        return memo
+    result = cached(project, purpose, conf, runner)
+    if result is None and run_selftest:
+        result = selftest(project, purpose)
+    if result is None:
+        return Plan(fail, purpose, mode, runner, "还没有自检过（运行 aipm doctor isolation）", conf)
+    if not result.get("ok"):
+        p = Plan(fail, purpose, mode, runner, "自检没通过：" + (result.get("why") or ""), conf)
+    else:
+        p = Plan("isolated", purpose, mode, runner, "", conf)
+    p._key = k  # type: ignore[attr-defined]
+    with _lock:
+        _plans[memo_key] = p
+    return p
+
+
+def forget() -> None:
+    with _lock:
+        _plans.clear()
+
+
+def describe(project: Project) -> list[str]:
+    """给人看的“没有隔离”的说明（检查命令、会话各一句；都在隔离里时是空的）。只看缓存，不运行任何东西。"""
+    out = []
+    for purpose in PURPOSES:
+        try:
+            p = plan(project, purpose, run_selftest=False)
+        except (OSError, AipmError):
+            continue
+        if p.status in ("unisolated", "refused"):
+            out.append(p.label())
+    return out
+
+
+def legacy_notice(project: Project) -> str | None:
+    """没有 isolation 这一节的旧项目：提示一次（这台机器上这个项目第一次运行检查命令或会话时，记下已经提示过）。"""
+    if settings(project)["configured"]:
+        return None
+    marker = project.root / NOTICE
+    if marker.exists():
+        return None
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(now() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return ("提示：aipm.yaml 没有 isolation 这一节，检查命令和 agent 会话不在操作系统级的隔离里（行为和以前一样）："
+            "agent 写的代码被执行时，读得到私钥、状态分支的检出，写得到主检出的 aipm.yaml。"
+            "开启办法见 docs/design/isolation.md（aipm doctor isolation 自检）。这条提示只出现一次。")
+
+
+def run_dir(project: Project) -> str:
+    """一次运行的临时目录（隔离里能写的地方）。"""
+    return tempfile.mkdtemp(prefix="aipm-run-")
+
+
+def control_dir() -> Path:
+    """引擎自己的目录：规则文件、环境变量文件。隔离里的代码读写不到（系统的临时目录除了自己的那一份都读不到）。"""
+    return Path(tempfile.mkdtemp(prefix="aipm-control-"))
+
+
+def report(result: dict) -> str:
+    """自检结果给人看的样子：一眼看得出哪项没挡住。"""
+    purpose = "检查命令" if result.get("purpose") == "check" else "会话"
+    lines = [f"{purpose}：{'通过' if result.get('ok') else '没通过'}（机制 {result.get('mechanism') or '无'}，{result.get('at', '')}）"]
+    if result.get("why") and not result.get("items"):
+        lines.append(f"  {result['why']}")
+    for x in result.get("items") or []:
+        if x["expect"] == "info":
+            state = "（参考）挡住了" if x["result"] == "blocked" else "（参考）没挡住，已知" if x["result"] == "allowed" else "（参考）出错"
+        elif x["expect"] == "blocked":
+            state = "挡住了" if x["ok"] else ("没挡住 ✗" if x["result"] == "allowed" else "出错 ✗")
+        else:
+            state = "能用" if x["ok"] else "用不了 ✗"
+        lines.append(f"  [{state}] {x['title']}" + (f"：{x['detail']}" if not x["ok"] and x.get("detail") else ""))
+    return "\n".join(lines)

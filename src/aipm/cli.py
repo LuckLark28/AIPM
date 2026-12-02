@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import develop, docs, gates, guard, lanes, md, permissions, quality, review, signing, units
+from . import broker, develop, docs, gates, guard, isolation, lanes, md, permissions, quality, review, signing, units
 from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -378,7 +378,13 @@ def cmd_status(args) -> int:
         line += "".join(f"\n          审批核对不过：{p}" for p in problems if "不算数" not in p)
         line += review_lines(c, s)
         lines.append(line)
-    emit(args, {"changes": rows}, "\n".join(lines) if lines else "还没有任何变更。")
+    # 操作系统级的隔离（第 26 节）：没有隔离时写明（只看缓存的自检结果，不运行任何东西）
+    unboxed = isolation.describe(project)
+    notice = None if args.json else isolation.legacy_notice(project)
+    data = {"changes": rows, **({"isolation": unboxed} if unboxed else {})}
+    text = "\n".join(lines) if lines else "还没有任何变更。"
+    text += "".join(f"\n注意：{x}" for x in unboxed) + (f"\n{notice}" if notice else "")
+    emit(args, data, text)
     return 0
 
 
@@ -478,8 +484,11 @@ def _policy_decision(change: Change, status: dict, results: list[gates.Result]) 
             [f"{'、'.join(skipped)} 没有判定：前面不需要运行任何东西的条件没有满足，不运行闸门和测试"] if skipped else [])
     policy.record(change, status, conditions, workspace.head(change))
     status["approval_reasons"] = []
+    loose = ([] if policy.requires_isolation(change.project) else
+             ["注意：auto_release.require_isolation 是 false，这次按策略的发布没有要求检查命令和会话在隔离里运行"
+              "（只用于演练；没有隔离时事故的记录可能被 agent 写的代码伪造）"])
     return [f"deploy 阶段闸门通过；事故修复，按 auto_release 策略的 {len(conditions)} 个条件全部满足，引擎确认发布"
-            f"（不是人的批准，依据记在审批记录里）", *_advance(change, status), "调度器下一轮执行发布"], []
+            f"（不是人的批准，依据记在审批记录里）", *loose, *_advance(change, status), "调度器下一轮执行发布"], []
 
 
 def _record(change: Change, status: dict, stage: str, decision: str, comment: str, args, signer=None) -> str:
@@ -842,6 +851,32 @@ def cmd_archive(args) -> int:
     lines.append("aipm history、health report 照样读得到归档了的记录；aipm verify 照样核对只追加")
     emit(args, {"before": before, "archived": done}, "\n".join(lines))
     return 0
+
+
+def cmd_doctor_isolation(args) -> int:
+    """操作系统级的隔离的自检（第 26 节）：在当前配置的隔离里真的去读私钥、读写状态、写 aipm.yaml、读写别的工作区、连网络，
+    逐项报告挡住了没有。结果写进 .aipm/isolation/selftest.json，mode: required 时它决定放不放行。角色会话不能运行。"""
+    if os.environ.get("AIPM_ROLE"):
+        raise AipmError(f"当前会话的角色是 {os.environ['AIPM_ROLE']}。aipm doctor isolation 是人的命令，agent 会话不能运行。")
+    project = Project(find_project_root())
+    conf = isolation.settings(project)
+    preview = None if conf["configured"] else isolation.defaults(project)
+    purposes = [args.purpose] if args.purpose else list(isolation.PURPOSES)
+    results = [isolation.selftest(project, p, preview) for p in purposes]
+    isolation.forget()
+    head = []
+    if preview is not None:
+        head.append("aipm.yaml 没有 isolation 这一节：检查命令和会话现在都不在隔离里（行为和以前一样）。"
+                    "下面按开启之后的默认规则（mode: warn、自动选机制）试了一遍，结果不写缓存。开启办法见 docs/design/isolation.md")
+    else:
+        head.append(f"isolation.mode: {conf['mode']}，mechanism: {conf['mechanism']}")
+    ok = all(r["ok"] for r in results)
+    tail = ("结论：通过，" + ("检查命令和会话会在隔离里运行" if preview is None else "开启之后能在隔离里运行")) if ok else (
+        "结论：没通过。" + ("mode: required 时检查命令的闸门失败、归人，会话不启动；mode: warn 时照常运行，各处写明“没有隔离”"
+                         if preview is None else "开启之后按 mode 处理"))
+    emit(args, {"configured": preview is None, "mode": conf.get("mode"), "ok": ok, "results": results},
+         "\n".join(head + [isolation.report(r) for r in results] + [tail]))
+    return 0 if ok else 1
 
 
 def cmd_upgrade(args) -> int:
@@ -2283,6 +2318,7 @@ def _dispatch(args, project: Project) -> int:
         return done
 
     rounds, lines = [], []
+    refused_sessions = False
     for number in range(1, (args.rounds or 1) + 1):
         lines.append(f"第 {number} 轮：")
         if not args.dry_run:  # 工作区丢了的找回来，关闭了的清理掉
@@ -2388,6 +2424,19 @@ def _dispatch(args, project: Project) -> int:
             lines += [f"    不在了：{x}" for x in guarded["lost"]]
             lines += [f"    仍然在：{x}" for x in guarded["kept"]]
             entry["unguarded"] = guarded["why"]
+        if sessions:  # 操作系统级的隔离（第 26 节）：required 而用不上时不启动；warn 时照常启动，写明没有隔离
+            box = isolation.plan(project, "session")
+            notice = isolation.legacy_notice(project) if box.status == "legacy" and not args.json else None  # 文字输出里才算提示过
+            if notice:
+                lines.append(f"  {notice}")
+            if box.status == "refused":
+                lines.append(f"  {box.label()}")
+                entry["isolation"] = {"status": box.status, "why": box.why}
+                entry["results"] += [{"key": j.key, "skipped": box.label(), "isolation": "refused"} for j in sessions]
+                refused_sessions, sessions = True, []
+            elif box.status == "unisolated":
+                lines.append(f"  注意：{box.label()}。会话里的代码读得到私钥、状态分支的检出，写得到主检出（docs/design/isolation.md）")
+                entry["isolation"] = {"status": box.status, "why": box.why}
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
             results = list(pool.map(lambda j: agents.launch(project, j), sessions))
         if sessions:  # 会话可能改了被 git 忽略的文件（提交和干净与否看不出来）：之前的检查结果不再复用（审查报告 G5）
@@ -2420,7 +2469,7 @@ def _dispatch(args, project: Project) -> int:
     final = agents.load_state(project)
     emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "unmetered": final.get("_unmetered") or {},
                 "quota": final.get("_quota") or {}, "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
-    return 0
+    return EXIT_NO if refused_sessions else 0  # 会话因为隔离用不上没有启动：结果否定，定时任务能告警
 
 
 def _mark_answers_delivered(project: Project) -> None:
@@ -3001,6 +3050,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keep-days", type=float, help="保留最近几天的不归档（默认 aipm.yaml 的 archive.keep_days，35）")
     s.set_defaults(func=cmd_archive)
 
+    dr = sub.add_parser("doctor", help="自检").add_subparsers(dest="doctor_command", required=True)
+    s = dr.add_parser("isolation", parents=[common], help="操作系统级的隔离的自检：在当前配置的隔离里真的去试，逐项报告挡住了没有（人运行；角色会话不能运行）")
+    s.add_argument("--purpose", choices=["check", "session"], help="只试检查命令或会话；不给时两样都试")
+    s.set_defaults(func=cmd_doctor_isolation)
+
     s = sub.add_parser("upgrade", parents=[common], help="新版本的引擎和这个项目差了什么：缺的配置项、改了的模板（新模板放进 .aipm/upgrade/ 让人合并），进行中的变更要重做哪一步")
     s.add_argument("--gates", action="store_true", help="对每个进行中的变更运行它现在这个阶段的闸门（只看，不记录、不推进；会运行检查命令）")
     s.set_defaults(func=cmd_upgrade)
@@ -3054,11 +3108,15 @@ def _own_change_only(args) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if os.environ.get(broker.ENV):  # 会话在隔离里：命令交给隔离外面的代理，以这个会话的身份执行（第 26 节）
+        return broker.client(argv)
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as e:  # 参数不对：调度器代执行待办箱里的命令时，不能让它把调度器也退出了
         return e.code if isinstance(e.code, int) else 2
     session, code, error = None, 2, None
+    if getattr(args, "key", None):  # 人用 --key 给的私钥：这条命令里运行的检查命令（approve 要重跑闸门）读不到它（第 26 节）
+        isolation.add_secret(args.key)
     checks.forget()  # 检查结果只在一条命令里复用（一条命令通常就是一个进程；测试和调度器代执行待办箱时会在同一个进程里调用）
     with history.command(argv) as context:  # 流转记录里的“谁”和“哪条命令”
         try:

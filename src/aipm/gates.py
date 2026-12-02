@@ -797,7 +797,7 @@ TITLES = {"G0": "status.yaml 和 trace.yaml 结构合法", "G1": "已批准的�
 
 def _timed(change: Change, stage: str, gid: str, fn, c: "Context") -> Result:
     """运行一个闸门：量用时，标明有没有复用的结果；git 查询超时或出错时结果是失败（不是通过，也不是跳过），说明写明是哪条查询。"""
-    from . import checks  # 避免循环导入
+    from . import checks, isolation  # 避免循环导入
 
     before, clock = len(checks.runs()), time.monotonic()
     try:
@@ -805,8 +805,13 @@ def _timed(change: Change, stage: str, gid: str, fn, c: "Context") -> Result:
     except GitFailure as e:
         msg = f"判定不了，按失败处理：{e}"
         r = Result(gid, getattr(fn, "title", None) or TITLES.get(gid, gid), "fail", [msg], owned={UNDETERMINED: [msg]})
+    except isolation.NotIsolated as e:  # 隔离用不上（mode: required）：检查命令没有运行，失败、归人，不退回成不隔离地运行（第 26 节）
+        msg = f"检查命令没有运行，按失败处理：{e}"
+        r = Result(gid, getattr(fn, "title", None) or TITLES.get(gid, gid), "fail", [msg], owned={UNDETERMINED: [msg]})
     r.seconds = round(time.monotonic() - clock, 3)
     r.reused = any(x["reused"] for x in checks.runs()[before:])
+    if any(x.get("isolation") == "unisolated" for x in checks.runs()[before:]):  # mode: warn 而隔离用不上：如实写明
+        r.messages.append("没有隔离：这一项的检查命令照常运行了，但不在操作系统级的隔离里（isolation.mode: warn）")
     checks.timing(change.project, {"at": now(), "kind": "gate", "gate": r.id, "stage": stage, "change": change.id,
                                    "seconds": r.seconds, "status": r.status, "reused": r.reused,
                                    "purpose": _purpose_name()})

@@ -163,6 +163,11 @@ def describe(change: Change, head: str, results: list) -> tuple[str, str]:
             lines += ["", f"### {docs.display(change.project, 'intent.md', sid)}", ""]
             for name, text in parts:
                 lines += [f"`{name}`：", "", text[:3000], ""]
+    from . import isolation  # 避免循环导入
+    unboxed = isolation.describe(change.project)  # 没有隔离时写明（第 26 节）：闸门的结果出自没有隔离的检查命令
+    if unboxed:
+        lines += ["", "### 没有隔离", "", *[f"- {x}" for x in unboxed],
+                  "- 检查命令和会话执行的是 agent 写的代码，没有隔离时它们读得到私钥、状态分支的检出，写得到主检出的配置"]
     lines += ["", f"### 闸门（在 `{head[:10]}` 上）", ""]
     for r in results:
         mark = {"pass": "通过", "fail": "失败", "skip": "跳过"}[r.status]

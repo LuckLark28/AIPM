@@ -56,6 +56,7 @@ class Ran:
     reused: bool = False
     timed_out: bool = False
     where: str = ""
+    isolation: str = ""  # isolated、unisolated（mode: warn，隔离用不上）、legacy（没有 isolation 这一节）
 
     @property
     def ok(self) -> bool:
@@ -145,8 +146,14 @@ def run(project: Project, kind: str, template: str, *, cwd: Path, change: Change
 
     reuse=False：一定真的运行（重跑区分偶发、“必须失败”的核对）。fresh() 里同样。"""
     assert kind in KINDS, kind
+    from . import isolation  # 避免循环导入
     conf = settings(project)
+    # 操作系统级的隔离（第 26 节）：mode: required 而隔离用不上、自检不过时不运行，闸门失败、归人（不退回成不隔离地运行）
+    plan = isolation.plan(project, "check")
+    if plan.status == "refused":
+        raise isolation.NotIsolated(plan.label())
     scratch = Path(tempfile.mkdtemp(prefix="aipm-check-"))
+    control = isolation.control_dir() if plan.isolated else None
     try:
         report_path = scratch / "report.xml"
         command = template
@@ -165,7 +172,8 @@ def run(project: Project, kind: str, template: str, *, cwd: Path, change: Change
             if head:
                 stable = {k: v for k, v in variables.items() if k != "AIPM_TEST_REPORT"}
                 # 环境配置：包装命令、checks.env 的名单（列了却没设置的变量也算配置变了）、实际传下去的变量
-                key = (str(Path(cwd).resolve()), head, kind, shown, conf["wrapper"], tuple(conf["env"]), tuple(sorted(stable.items())))
+                key = (str(Path(cwd).resolve()), head, kind, shown, conf["wrapper"], tuple(conf["env"]), tuple(sorted(stable.items())),
+                       plan.status, plan.runner.name if plan.runner else "")
         with _lock:
             hit = _memo.results.get(key) if key and reuse and not _memo.fresh else None
         if hit is not None:
@@ -175,18 +183,31 @@ def run(project: Project, kind: str, template: str, *, cwd: Path, change: Change
             _note(project, change, ran)
             return ran
         actual = command
-        if conf["wrapper"]:
+        rules = None
+        if plan.isolated:
+            # 命令参数里引擎给的文件（{lines}、契约的 {old}/{new}、用量的 {output}）要读得到
+            given = [t for v in (subs or {}).values() for t in _words(v) if os.path.isabs(t) and os.path.exists(t)]
+            rules = isolation.rules_for(project, "check", Path(cwd), scratch, change=change, kind=kind, readable=given, conf=plan.conf)
+            (scratch / "tmp").mkdir(exist_ok=True)
+            variables.update(rules.env)
+        if conf["wrapper"] or (plan.isolated and plan.runner.name == "wrapper"):
             env_file = scratch / "env"
             env_file.write_text("".join(f"{k}={v}\n" for k, v in variables.items() if "\n" not in v), encoding="utf-8")
+            spec = scratch / "rules.json"
+            if rules is not None:
+                spec.write_text(json.dumps(rules.to_json(), ensure_ascii=False), encoding="utf-8")
             actual = (conf["wrapper"].replace("{command}", shlex.quote(command)).replace("{cwd}", shlex.quote(str(cwd)))
-                      .replace("{scratch}", shlex.quote(str(scratch))).replace("{env_file}", shlex.quote(str(env_file))))
+                      .replace("{scratch}", shlex.quote(str(scratch))).replace("{env_file}", shlex.quote(str(env_file)))
+                      .replace("{rules}", shlex.quote(str(spec))))
+        if plan.isolated and plan.runner.name != "wrapper":
+            actual = plan.runner.wrap(rules, actual, control)
         clock = time.monotonic()
         try:
             r = proc.run(actual, cwd=cwd, env=variables, timeout=timeout)
-            ran = Ran(kind, command, r.returncode, r.stdout, r.stderr, where=where)
+            ran = Ran(kind, command, r.returncode, r.stdout, r.stderr, where=where, isolation=plan.status)
         except subprocess.TimeoutExpired as e:
             out = e.output.decode(errors="replace") if isinstance(e.output, bytes) else (e.output or "")
-            ran = Ran(kind, command, None, out, "", timed_out=True, where=where)
+            ran = Ran(kind, command, None, out, "", timed_out=True, where=where, isolation=plan.status)
         ran.seconds = round(time.monotonic() - clock, 3)
         if report and report_path.is_file():
             ran.report = report_path.read_text(encoding="utf-8", errors="replace")
@@ -197,11 +218,20 @@ def run(project: Project, kind: str, template: str, *, cwd: Path, change: Change
         return ran
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        if control is not None:
+            shutil.rmtree(control, ignore_errors=True)
+
+
+def _words(value: str) -> list[str]:
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return []
 
 
 def _note(project: Project, change: Change | None, ran: Ran) -> None:
     row = {"at": now(), "kind": "check", "check": ran.kind, "change": change.id if change else None, "seconds": ran.seconds,
-           "reused": ran.reused, "code": ran.returncode, "timed_out": ran.timed_out, "where": ran.where}
+           "reused": ran.reused, "code": ran.returncode, "timed_out": ran.timed_out, "where": ran.where, "isolation": ran.isolation}
     with _lock:
         _memo.log.append(row)
     timing(project, row)

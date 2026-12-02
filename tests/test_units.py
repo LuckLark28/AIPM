@@ -544,3 +544,20 @@ def test_a_verification_session_naming_an_implementation_unit_gains_nothing(merg
     for w in (honest, lying):
         assert guard.decide_bash(w, f"git show {api_tip}:{FILES['T-01']}"), w.unit
         assert guard.decide_bash(w, f"git log {api_tip}"), w.unit
+
+
+def test_another_units_progress_is_not_this_units_progress(split, monkeypatch):
+    """并行的几个单元共用一份 status.yaml：别的单元把自己的任务标成完成，不算这个单元的进展（不然什么都没做的会话
+    只要和有进展的会话并行，就一直算“有进展”，轮不到交给人，而且结果取决于谁先结束）。"""
+    ws = split
+    project = Project(ws.root)
+    job = lambda unit, role: agents.Job(f"{CHG}:{unit}:tasks", "agent", role, CHG, ws.wt(unit), "x", unit=unit)
+    web, api = job("web", "dev"), job("api", "dev")
+    before_web, before_api = agents.fingerprint(project, web), agents.fingerprint(project, api)
+    as_unit(ws, monkeypatch, "api")
+    assert ws.run("task", "start", "T-01")[0] == 0
+    assert agents.fingerprint(project, web) == before_web      # api 的任务动了：web 没有进展
+    assert agents.fingerprint(project, api) != before_api      # api 自己有进展
+    as_unit(ws, monkeypatch, "web")
+    assert ws.run("task", "start", "T-02")[0] == 0
+    assert agents.fingerprint(project, web) != before_web      # web 自己的任务动了才算

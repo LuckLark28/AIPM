@@ -31,6 +31,10 @@ CONDITIONS = [
                                "releaser 写的新命令、改过的脚本没有人看过，不能不经人确认就由引擎执行"),
 ]
 IDS = [c for c, _ in CONDITIONS]
+# 第八个条件（第 26 节）：不经人确认的发布要建立在隔离之上。没有隔离时，agent 写的代码能伪造状态（事故记录、发布和回滚记录），
+# “来源是引擎判定的事故”这一条就靠不住。auto_release.require_isolation 没写时按 true；写 false 只用于演练，每次判定都写明
+ISOLATED = ("isolated", "检查命令和会话在通过自检的操作系统级隔离里运行：isolation.mode 是 required，检查命令和会话的自检都通过"
+                        "（对现在的配置、平台、引擎版本有效），这个修复变更的每个会话都记为在隔离里运行")
 SKIPPED = "前面不需要运行任何东西的条件没有满足，没有判定（不运行闸门和测试）"
 ARTIFACTS = ("deploy-plan.yaml", "release")
 
@@ -49,11 +53,42 @@ def applies(change: Change) -> bool:
     return change.status["lane"] == "hotfix" and bool(change.status.get("incident"))
 
 
+def requires_isolation(project: Project) -> bool:
+    """按策略发布要不要建立在隔离之上。没写时要（新旧项目都一样）；只有明确写 require_isolation: false 才不要。"""
+    return settings(project).get("require_isolation", True) is not False
+
+
+def ids(project: Project) -> list[str]:
+    """这个项目的策略要判定的条件：原有的七个，要求隔离时加上 isolated。原有的七个一条都减不掉。"""
+    return IDS + ([ISOLATED[0]] if requires_isolation(project) else [])
+
+
 def snapshot(project: Project) -> dict:
-    """决定所依据的策略：开关、条件（写在引擎里，配置减不掉）、hotfix 通道的限制。"""
+    """决定所依据的策略：开关、条件（写在引擎里，配置减不掉）、hotfix 通道的限制、要不要隔离。"""
     lanes = project.lanes
-    return {"version": 1, "incident_hotfix": enabled(project), "conditions": IDS,
-            "hotfix_limits": (lanes.get("hotfix") or {}).get("limits") or {}}
+    return {"version": 1, "incident_hotfix": enabled(project), "conditions": ids(project),
+            "hotfix_limits": (lanes.get("hotfix") or {}).get("limits") or {}, "require_isolation": requires_isolation(project)}
+
+
+def isolation_problems(change: Change) -> list[str]:
+    """isolated：不运行任何东西，只看配置、缓存的自检结果和这个变更的会话记录。"""
+    from . import agents, isolation  # 避免循环导入
+
+    project = change.project
+    conf = isolation.settings(project)
+    if not conf["configured"]:
+        return ["aipm.yaml 没有 isolation 这一节：检查命令和会话不在隔离里，agent 写的代码能伪造状态"]
+    out = []
+    if conf["mode"] != "required":
+        out.append(f"isolation.mode 是 {conf['mode']}：隔离用不上时会照常不隔离地运行，事故的记录可能被伪造过")
+    for purpose in isolation.PURPOSES:
+        plan = isolation.plan(project, purpose, run_selftest=False)
+        if not plan.isolated:
+            out.append(f"{'检查命令' if purpose == 'check' else '会话'}：{plan.label() or plan.why}")
+    loose = [e for e in agents.events(project, change.id) if e.get("type") == "session" and e.get("isolation") != "isolated"]
+    if loose:
+        out.append(f"这个修复变更有 {len(loose)} 个会话没有记为在隔离里运行（第一个：{loose[0].get('role')}，{loose[0].get('at')}）")
+    return out
 
 
 def digest(snap) -> str:
@@ -209,9 +244,12 @@ def evaluate(change: Change, results=None, commit: str | None = None, rec: dict 
              "first_attempt": _cond("first_attempt", attempt_problems(change, rec), "没有人介入过，第一次尝试发布"),
              "same_release_procedure": _cond("same_release_procedure", procedure_problems(change, commit) if commit else ["找不到要发布的提交"],
                                              "发布方案里引擎会执行的内容和引用的脚本，和事故里那次发布的相同")}
+    wanted = ids(change.project)
+    if ISOLATED[0] in wanted:
+        conds["isolated"] = _cond("isolated", isolation_problems(change), "检查命令和会话都在通过自检的隔离里运行")
     if not all(c["ok"] for c in conds.values()):
         skipped = {"id": "", "ok": False, "detail": SKIPPED}
-        return [conds.get(i) or {**skipped, "id": i} for i in IDS]
+        return [conds.get(i) or {**skipped, "id": i} for i in wanted]
     if results is None:
         results = gates.run(change, "deploy")
     rep, messages = incident.reproduction(change)
@@ -239,7 +277,7 @@ def evaluate(change: Change, results=None, commit: str | None = None, rec: dict 
     if not (status.get("incident") or {}).get("rollback", {}).get("ok"):
         rollback.append("这次事故里引擎没有成功回滚过")
     conds["rollback_ready"] = _cond("rollback_ready", rollback, "回滚命令和脚本齐全，事故里已经成功回滚过一次")
-    return [conds[i] for i in IDS]
+    return [conds[i] for i in wanted]
 
 
 def record(change: Change, status: dict, conditions: list[dict], commit: str) -> None:
@@ -269,10 +307,12 @@ def record_problem(change: Change, rec: dict, records: list[dict]) -> str | None
     snap = policy.get("snapshot")
     if not isinstance(snap, dict) or digest(snap) != policy.get("hash"):
         return "记录里的策略和它的摘要对不上"
-    if snap.get("incident_hotfix") is not True or snap.get("conditions") != IDS:
+    # 条件：原有的七个一条不少；记录说要求隔离（第 26 节之后的默认）时还要有 isolated。没有 require_isolation 的是之前的记录
+    wanted = IDS + ([ISOLATED[0]] if snap.get("require_isolation", False) is not False else [])
+    if snap.get("incident_hotfix") is not True or snap.get("conditions") != wanted:
         return "记录里的策略没有开启自动发布，或条件不全"
     conds = policy.get("conditions") or []
-    if [c.get("id") for c in conds] != IDS or not all(c.get("ok") is True for c in conds):
+    if [c.get("id") for c in conds] != wanted or not all(c.get("ok") is True for c in conds):
         return "记录里的条件不全，或有没满足的条件"
     # 策略后来改了不让记录失效（它是按当时的策略做的决定）；还没发布的，发布之前 recheck 按现在的策略重新判定
     problems = origin_problems(change)

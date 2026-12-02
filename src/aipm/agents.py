@@ -25,8 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, guard, handoff, history, maintain, owners, proc, review, units, workspace
-from .repo import AipmError, Change, Project, append_line, find_work_root, git, now, read_jsonl, resource_root, schema_errors, write_text
+from . import develop, gates, guard, handoff, history, isolation, maintain, owners, proc, review, units, workspace
+from .repo import AipmError, Change, Project, append_line, find_work_root, git, load_yaml, now, read_jsonl, resource_root, schema_errors, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
 OUTBOX = ".aipm/outbox.jsonl"  # 相对会话自己的目录。会话写不了主检出时，改变状态的命令先记在这里
@@ -479,9 +479,13 @@ def fingerprint(project: Project, job: Job) -> str:
         ws = project.change(job.change_id).workspace
         roots += [ws / "contracts", ws / "scripts", ws / "changes" / job.change_id, state / "changes" / job.change_id]
         places.add(ws)
+    # 同一个变更的几个工作单元并行工作时共用一份 status.yaml：别的单元把自己的任务标成完成，不能算这个单元的进展。
+    # 否则一个什么都没做的会话，只要和它并行的会话有进展，就一直被记成“有进展”，轮不到交给人（结果还取决于谁先结束）
+    own_status = state / "changes" / job.change_id / "status.yaml" if job.change_id and job.unit else None
     for base in roots:
         for path in sorted(p for p in base.rglob("*") if p.is_file()) if base.is_dir() else []:
-            digest.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+            body = _own_view(project, job, path) if path == own_status else path.read_bytes()
+            digest.update(path.as_posix().encode() + b"\0" + body + b"\0")
     outbox = job.cwd / OUTBOX
     if outbox.is_file():
         digest.update(outbox.read_bytes())
@@ -490,6 +494,21 @@ def fingerprint(project: Project, job: Job) -> str:
             digest.update((git(where, "rev-parse", "HEAD") or "").encode() + b"\0")
             digest.update((git(where, "status", "--porcelain") or "").encode() + b"\0")
     return digest.hexdigest()
+
+
+def _own_view(project: Project, job: Job, path: Path) -> bytes:
+    """status.yaml 里和这个工作单元有关的部分：去掉别的单元的任务状态。读不了时按原样（宁可多算一次进展，不让指纹出错）。"""
+    try:
+        change = project.change(job.change_id)
+        status = load_yaml(path)
+        mine = {t["id"] for t in units.tasks(change.trace, job.unit)}
+        if not isinstance(status, dict) or not isinstance(status.get("tasks"), dict):
+            return path.read_bytes()
+        view = {**status, "tasks": {k: v for k, v in status["tasks"].items() if k in mine}}
+        view.pop("updated_at", None)  # 每次保存都变：别的单元一保存它就变了
+        return json.dumps(view, ensure_ascii=False, sort_keys=True, default=str).encode()
+    except Exception:  # noqa: BLE001
+        return path.read_bytes()
 
 
 # 会话的环境变量只给白名单里的：调度器所在的环境里可能有密钥、云厂商和 CI 的凭据、SSH agent 的套接字
@@ -584,6 +603,13 @@ def launch(project: Project, job: Job) -> dict:
         env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
         if job.change_id:
             env["AIPM_CHANGE"] = job.change_id
+        # 操作系统级的隔离（第 26 节）：required 而用不上时不启动；隔离时会话里的 aipm 经代理执行
+        plan = isolation.plan(project, "session")
+        if plan.status == "refused":
+            return {"key": job.key, "skipped": plan.label(), "isolation": "refused"}
+        session_box = _isolate(project, job, plan, env, prompt_file) if plan.isolated else None
+        if session_box is not None:
+            command = session_box["command"]
         minutes = conf.get("max_minutes", 30)
         before = fingerprint(project, job)
         started, clock = now(), time.time()
@@ -593,6 +619,15 @@ def launch(project: Project, job: Job) -> dict:
             code, output = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
             code, output = None, f"{e.stdout or ''}{e.stderr or ''}\n会话超过 {minutes} 分钟，已终止（连同它启动的进程）。"
+        finally:
+            if session_box is not None:  # 停下代理，把会话提交的对象核对后并进共享的对象库
+                session_box["broker"].stop()
+                shutil.rmtree(session_box["control"], ignore_errors=True)
+        rejected = session_box["broker"].rejected if session_box is not None else []
+        if session_box is not None:
+            shutil.rmtree(session_box["scratch"], ignore_errors=True)
+        if rejected:
+            output += "\n[隔离：会话写下的这些 git 对象哈希对不上，没有并进共享的对象库：" + "；".join(rejected[:10]) + "]\n"
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
         output = output if isinstance(output, str) else str(output)
         usage = read_usage(project, output)  # 用量的格式可以换（审查报告 G8）：读不出来时如实标明，不当成 0
@@ -614,9 +649,28 @@ def launch(project: Project, job: Job) -> dict:
             "session_cost_usd": (billed if reported is None else reported) if resumable else None,
             "usage": "unreadable" if unread else "read", "usage_problem": unread,
             "cost_assumed_usd": usage.get("assumed_usd") if unread else None,
-            "guarded": protections(project)["hooked"],
+            "guarded": protections(project)["hooked"], "isolation": plan.status,
             "model_configured": model, "effort": effort, "seconds": round(time.time() - clock),
             "lane": status.get("lane"), "stage": status.get("stage")}
+
+
+def _isolate(project: Project, job: Job, plan, env: dict, prompt_file: Path) -> dict:
+    """把这次会话放进隔离：规则、代理、会话自己的 git 对象目录。改 env，返回包装好的命令和要收拾的东西。"""
+    from . import broker  # 避免循环导入
+
+    scratch, control = Path(isolation.run_dir(project)), isolation.control_dir()
+    (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+    rules = isolation.rules_for(project, "session", Path(job.cwd), scratch, change=None,
+                                readable=[prompt_file, Path(env["AIPM_CLAUDE_SETTINGS"])], conf=plan.conf)
+    objects = Path(rules.env["GIT_OBJECT_DIRECTORY"]) if rules.env.get("GIT_OBJECT_DIRECTORY") else None
+    if objects is not None:
+        objects.mkdir(parents=True, exist_ok=True)
+    identity = {k: env.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")}
+    proxy = broker.Broker(project, identity, Path(job.cwd), scratch, objects).start()
+    env.update(rules.env)
+    env.update(proxy.env())
+    command = plan.runner.wrap(rules, settings(project)["command"], control, plan.conf.get("session_wrapper") or "")
+    return {"command": command, "broker": proxy, "scratch": scratch, "control": control, "rules": rules}
 
 
 def model_for(project: Project, job: Job) -> str:
@@ -783,13 +837,16 @@ def _usage_lines(output: str) -> tuple[dict, str]:
 def _usage_command(project: Project, conf: dict, output: str) -> tuple[dict, str]:
     """项目的转换命令：会话的输出在 {output} 文件里，命令在标准输出打印一个 aipm-usage/1 的 JSON。
     它处理的是 agent 会话的输出，所以和检查命令一样只经过 checks.run（白名单环境变量），在主检出里运行。"""
-    from . import checks  # 避免循环导入
+    from . import checks, isolation  # 避免循环导入
 
     with tempfile.TemporaryDirectory(prefix="aipm-usage-") as tmp:
         path = Path(tmp) / "session-output.txt"
         path.write_text(output, encoding="utf-8")
-        r = checks.run(project, "usage", conf["command"], cwd=project.root, subs={"output": shlex.quote(str(path))},
-                       timeout=conf["timeout"], reuse=False, where="主检出")
+        try:
+            r = checks.run(project, "usage", conf["command"], cwd=project.root, subs={"output": shlex.quote(str(path))},
+                           timeout=conf["timeout"], reuse=False, where="主检出")
+        except isolation.NotIsolated as e:  # 隔离用不上（mode: required）：没有运行，读不出（按估算计入费用上限）
+            return {}, f"转换用量的命令没有运行：{e}"
     if r.timed_out:
         return {}, f"转换用量的命令超过 {conf['timeout']:g} 秒没有结束"
     if r.returncode != 0:
@@ -1040,7 +1097,7 @@ def log_event(project: Project, type: str, job: Job | None = None, **fields) -> 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
     fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "seconds", "turns", "cost_usd", "tokens",
                                          "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log",
-                                         "usage", "usage_problem", "cost_assumed_usd", "guarded")}
+                                         "usage", "usage_problem", "cost_assumed_usd", "guarded", "isolation")}
     if job.change_id:
         change = project.change(job.change_id)
         fields["lane"], fields["stage_after"] = fields["lane"] or change.status["lane"], change.status["stage"]

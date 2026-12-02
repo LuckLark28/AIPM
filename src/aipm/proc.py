@@ -22,14 +22,17 @@ GRACE_SECONDS = 5  # SIGTERM 之后等这么久，还在的进程 SIGKILL
 
 
 def run(command: str | list[str], *, cwd=None, env=None, timeout: float | None = None, shell: bool = True,
-        reap: bool = True) -> subprocess.CompletedProcess:
+        reap: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
     """运行一个命令，返回 CompletedProcess（文本输出）。超时时结束整个进程组后抛 TimeoutExpired（带已有的输出）。
-    标准输入是空的：引擎启动的命令不该读到调度器所在终端的输入。
+    标准输入是空的：引擎启动的命令不该读到调度器所在终端的输入。input 给了时标准输入是这段内容（代理转交 hook 的输入）。
 
     reap：命令正常结束后，把它留在进程组里的后台进程也结束掉。发布和告警这类命令可能有意启动长期运行的服务，传 False。"""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(command, shell=shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                             start_new_session=True)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as given:
+        if input is not None:
+            given.write(input.encode("utf-8"))
+            given.seek(0)
+        p = subprocess.Popen(command, shell=shell, cwd=cwd, env=env, stdin=given if input is not None else subprocess.DEVNULL,
+                             stdout=out, stderr=err, start_new_session=True)
         try:
             code = p.wait(timeout=timeout)
             timed_out = False

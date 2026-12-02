@@ -130,6 +130,22 @@ def pytest_commands() -> list[str]:
     return [f"{sys.executable} -m pytest", "python3 -m pytest", "python -m pytest"]
 
 
+# 示例场景和演练不在操作系统级的隔离里运行（02-engine.md 第 26 节、docs/design/isolation.md）：假 agent 用主检出 .aipm/ 下的标记文件
+# 扮演场景（上报的演练、--fake-first），隔离里读不到；写这些脚本的环境本身也套不了沙箱。所以脚本去掉 isolation 一节，
+# 并且明确、显眼地放开按策略发布的第八个条件（不是悄悄关掉）：控制台开头和结尾、报告里都写明
+UNISOLATED = ("这次运行没有操作系统级的隔离：脚本去掉了 aipm.yaml 的 isolation 一节（假 agent 用主检出 .aipm/ 下的标记文件扮演场景，"
+              "隔离里读不到），按策略不经人确认发布的前提“检查命令和会话在通过自检的隔离里运行”是按演练放开的"
+              "（auto_release.require_isolation: false）。隔离本身要在自己的终端里用 aipm doctor isolation 核对（docs/design/isolation.md）")
+
+
+def without_isolation(text: str) -> str:
+    """aipm.yaml 的文本：去掉 isolation 一节，按策略发布不要求隔离（见 UNISOLATED）。"""
+    out = re.sub(r"^isolation:\n(?:[ ]+.*\n)*", "", text, count=1, flags=re.M)
+    if out == text or "  require_isolation: true" not in out:
+        raise SystemExit("aipm.yaml 里找不到预期的内容：isolation 一节、auto_release.require_isolation。脚本需要更新。")
+    return out.replace("  require_isolation: true", "  require_isolation: false", 1)
+
+
 def say(text: str = "") -> None:
     print(text, flush=True)
 
@@ -286,7 +302,8 @@ class Scenario:
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
-        config.write_text(text, encoding="utf-8")
+        config.write_text(without_isolation(text), encoding="utf-8")
+        say(f"注意：{UNISOLATED}")
         rules = getattr(self.data, "LANE_RULES", "")
         if rules:  # 剧本自己的通道规则（例如按契约种类升级）
             lanes_file = self.root / "lanes.yaml"
@@ -1069,6 +1086,7 @@ class Scenario:
         lines = [
             f"# {self.data.REPORT_TITLE}", "",
             f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
+            f"- 隔离：{UNISOLATED}",
             f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
             f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
             f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
@@ -1137,7 +1155,8 @@ class Scenario:
                   **self.extra_result(),
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
                   "quality": quality, "units": split, "generality": general,
-                  "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0)}
+                  "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0),
+                  "isolation": "off（auto_release.require_isolation: false，按演练放开）"}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
         say(f"\n完整报告：{out}")
@@ -1396,6 +1415,7 @@ def main() -> int:
     except (KeyboardInterrupt, EOFError):
         stopped = "被人中断"
     result = run.report(stopped, len(specs))
+    say(f"注意：{UNISOLATED}")
     if args.expect:
         expected = json.loads(Path(args.expect).read_text(encoding="utf-8"))
         drill = expected.pop("_incident_drill", None) or {}  # 事故演练的结局：修复怎么上线的、是否达标

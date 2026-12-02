@@ -20,8 +20,15 @@
 # 注意：dispatch 和 deploy 两个作业的 GITHUB_TOKEN 是同一个身份。主干的规则如果允许 “GitHub Actions” 推送，dispatch 作业里
 # agent 写的代码（测试）也就有办法推主干。要挡住它，推主干用 production 环境里单独的一把部署密钥，主干只允许它推
 # （docs/design/remote.md 的“已知的限制”；没有在真实的 GitHub 上验证过）。
-# bridge 作业批准之前要重新运行闸门（agent 写的测试），桥接私钥这时是同一台机器上的文件：用 aipm.yaml 的 checks.wrapper
-# 把检查命令放进不挂载 $RUNNER_TEMP 的容器，否则环境变量挡住了、文件挡不住。
+# 操作系统级的隔离（aipm.yaml 的 isolation，docs/design/isolation.md）：dispatch 作业里的会话和检查命令、bridge 作业批准之前
+# 重新运行的闸门、deploy 作业发布之前的重新判定，执行的都是 agent 写的代码。isolation.mode: required 时，它们在隔离里读不到
+# 桥接私钥和发布签名的私钥（AIPM_BRIDGE_KEY、AIPM_SIGNING_KEY 指向的文件）、状态分支的检出，写不到主检出；隔离用不上就不运行
+# （闸门失败、会话不启动）。Linux 上用 bwrap：下面每个作业先装 bubblewrap、运行一次 aipm doctor isolation（结果在日志里）。
+# 没有验证过的：GitHub 的 ubuntu 运行器上 bwrap 能不能用（新的 Ubuntu 可能限制不带特权的用户命名空间，这时 bwrap 起不来，
+# 自检会写明；改用容器：isolation.mechanism: wrapper + checks.wrapper / isolation.session.wrapper，同样要过自检）。
+# 推送凭据不要留在检出目录的 .git/config 里（actions/checkout 默认会留）：git 要读这个文件，隔离挡不住，自检会报这一项。
+# 下面用 persist-credentials: false，推送用的令牌经凭据助手从环境变量 GIT_PUSH_TOKEN 给（会话和检查命令的环境变量是白名单，
+# 拿不到它；aipm.yaml 的 forge.secret_env 也列上它）。
 #
 # 并发：会写状态的作业（dispatch、bridge、deploy）用同一个并发组 aipm-state，一个一个来。GitHub 的规则是同一组里正在排队的
 # 会被更新的那个顶掉（不会丢状态：下一次定时再来）。自己机器上的健康探测也写状态，它和这里没有锁，靠推送时的冲突检测
@@ -57,14 +64,21 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}            # 全部分支：origin/aipm-state、origin/chg/*
+        with: {fetch-depth: 0, persist-credentials: false}   # 全部分支：origin/aipm-state、origin/chg/*；令牌不留在 .git/config
       - name: Install aipm and the agent
         run: echo "改这里：安装 aipm（固定版本）、项目依赖和 Claude Code"
-      - name: Identity for agent commits
-        run: git config user.name "aipm-agent" && git config user.email "aipm-agent@users.noreply.github.com"
+      - name: Identity for agent commits, push credentials for the engine only
+        run: |
+          git config user.name "aipm-agent" && git config user.email "aipm-agent@users.noreply.github.com"
+          git config credential.helper '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_PUSH_TOKEN"; }; f'
+      - name: Isolation
+        run: |
+          sudo apt-get install -y bubblewrap
+          aipm doctor isolation || true   # 逐项结果写在日志里；mode: required 时没通过，下一步不启动会话（退出码 1）
       - name: Dispatch
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AIPM_AGENT_API_KEY }}   # 只给 agent 会话；不是生产凭据，也不是桥接密钥
+          GIT_PUSH_TOKEN: ${{ github.token }}                    # 只给引擎推送用（凭据助手读它），会话和检查命令拿不到
         run: aipm dispatch --rounds 3 --no-release
 
   bridge:
@@ -80,12 +94,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0, ref: main}   # 改这里：主干的名字。配置（aipm.yaml、审批人名单）从主干读，不从请求的分支读
+        with: {fetch-depth: 0, ref: main, persist-credentials: false}   # 改这里：主干的名字。配置（aipm.yaml、审批人名单）从主干读
       - name: Install aipm
         run: echo "改这里：安装 aipm（固定版本）和项目依赖（批准之前要在要批准的提交上重新运行闸门，包括测试）"
+      - name: Push credentials for the engine only
+        run: git config credential.helper '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_PUSH_TOKEN"; }; f'
+      - name: Isolation
+        run: |
+          sudo apt-get install -y bubblewrap
+          aipm doctor isolation --purpose check || true   # 批准之前重跑的闸门在隔离里读不到桥接私钥；没通过时闸门失败、不记批准
       - name: Bridge platform approvals
         env:
           GH_TOKEN: ${{ github.token }}                       # 平台命令（.github/aipm/forge.py）用；aipm.yaml 的 forge.secret_env 列了它，会话和检查命令拿不到
+          GIT_PUSH_TOKEN: ${{ github.token }}
           BRIDGE_KEY: ${{ secrets.AIPM_BRIDGE_PRIVATE_KEY }}
         run: |
           umask 077
@@ -126,23 +147,31 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, persist-credentials: false}
       - name: Install aipm
         run: echo "改这里：安装 aipm（固定版本）和发布要的工具"
+      - name: Push credentials for the engine only, isolation
+        run: |
+          git config credential.helper '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_PUSH_TOKEN"; }; f'
+          sudo apt-get install -y bubblewrap
+          aipm doctor isolation --purpose check || true   # 发布之前的重新判定（闸门、回滚演练、复现测试）在隔离里运行
       - name: Deploy confirmed releases
         env:
           DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}         # 改这里：发布命令要的凭据
           SIGNING_KEY: ${{ secrets.AIPM_DEPLOY_SIGNING_KEY }}
+          GIT_PUSH_TOKEN: ${{ github.token }}
           PENDING: ${{ needs.deploy-check.outputs.pending }}
         run: |
           umask 077
           key="$RUNNER_TEMP/aipm-deploy"
           printf '%s\n' "$SIGNING_KEY" > "$key"
           unset SIGNING_KEY
+          # 两条命令都带着 AIPM_SIGNING_KEY：deploy ready 也会重新运行检查命令，引擎据此让隔离里的代码读不到这个文件
+          export AIPM_SIGNING_KEY="$key"
           status=0
           for change in $PENDING; do
             if aipm deploy ready --change "$change"; then
-              AIPM_SIGNING_KEY="$key" aipm deploy run --change "$change" || status=1
+              aipm deploy run --change "$change" || status=1
             fi
           done
           rm -f "$key"

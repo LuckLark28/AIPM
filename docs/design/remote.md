@@ -173,7 +173,11 @@ crontab -e
   Secrets 里，deploy 作业用它检出（`actions/checkout` 的 `ssh-key`），主干的规则只让这把部署密钥 bypass，不让 “GitHub Actions” bypass。**这个做法没有在真实的 GitHub 上验证过**，
   第一次配置时请核对：dispatch 作业里 `git push origin HEAD:<主干>` 应当被拒绝。
 - bridge 作业在批准之前要在要批准的提交上重新运行闸门（包括测试，执行的是 agent 写的代码），这时桥接私钥在同一台机器的一个文件里。
-  环境变量是白名单（检查命令拿不到 `AIPM_BRIDGE_KEY` 和 `GH_TOKEN`），但同一个用户的代码能读那个文件。要挡住它，用 `checks.wrapper`
-  把检查命令放进只挂载工作区的容器（第 20.1 节），或者把 bridge 作业拆成两步、批准前的闸门在另一个作业里跑（没有做）。
+  环境变量是白名单（检查命令拿不到 `AIPM_BRIDGE_KEY` 和 `GH_TOKEN`），但同一个用户的代码能读那个文件。**开启操作系统级的隔离并通过自检时已解决**
+  （`02-engine.md` 第 26 节）：`AIPM_BRIDGE_KEY` 指向的文件在检查命令的规则里读不到。模板的 bridge 作业装 bubblewrap、运行 `aipm doctor isolation`；
+  **没有在 GitHub 的运行器上验证过**：第一次配置时看日志里自检的逐项结果，`[没挡住 ✗]` 的项要先解决（bwrap 起不来时改用容器，`isolation.mechanism: wrapper`）。
+- 上面第一条的推送令牌：`actions/checkout` 默认把令牌留在检出目录的 `.git/config` 里，git 要读这个文件，隔离挡不住（自检会报“检出目录的 .git/config
+  里没有留推送凭据”没通过）。模板改成 `persist-credentials: false`，推送用的令牌经凭据助手从环境变量 `GIT_PUSH_TOKEN` 给（会话和检查命令拿不到；
+  `aipm.yaml` 的 `forge.secret_env` 也列上它）。第一次配置时核对：引擎能推送状态分支，自检的这一项通过。
 - 请求一个变更只开一个，每个阶段更新一次描述；变更结束后引擎不关请求、不删远端的 `chg/*` 分支（发布成功的请求会自动显示为已合并，取消的要人自己关）。
 - 角色的分支 `wt/<变更>/<角色>` 不推：develop 期间换机器，各角色还没合并的提交只在原来那台机器上。

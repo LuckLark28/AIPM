@@ -218,7 +218,8 @@ class Drill(Scenario):
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
-        config.write_text(text, encoding="utf-8")
+        config.write_text(run_scenario.without_isolation(text), encoding="utf-8")  # 不在隔离里运行，明确写明（run_scenario.UNISOLATED）
+        run_scenario.say(f"注意：{run_scenario.UNISOLATED}")
 
     # ---------- 带着远端和平台：人在平台上批准 ----------
 
@@ -421,6 +422,7 @@ def main() -> int:
     finally:
         for line in run.cleanup():
             say(f"收尾：{line}")
+        say(f"注意：{run_scenario.UNISOLATED}")
     remote_problems = []
     if args.remote and result is not None:  # 人的批准要全部从平台回流，远端要和本地一致
         r = result.get("remote") or {}
