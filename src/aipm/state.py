@@ -49,6 +49,10 @@ SCAFFOLD = {
 }
 
 
+class NotPushed(AipmError):
+    """命令做完了，状态也在本地提交了，只是没推到远端（网络、权限、和远端的提交合不上）。退出码 4，不是 2（第 25.6 节）。"""
+
+
 def settings(project: Project) -> tuple[str, str]:
     conf = project.config.get("state") or {}
     branch = str(conf.get("branch") or DEFAULT_BRANCH)
@@ -83,6 +87,16 @@ def _locked(project: Project):
     with (lock_dir / "state.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def locked(project: Project):
+    """状态分支的提交锁（归档要在它里面做完并提交：“加了分段、去掉了开头”落在同一个提交里）。"""
+    return _locked(project)
+
+
+def commit_now(project: Project, message: str) -> bool:
+    """在提交锁里马上提交一次（调用方拿着 locked）。不在 git 里时什么都不做。"""
+    return _commit(project, message) if git_backed(project) else False
 
 
 # ---------- 建立和迁移 ----------
@@ -281,7 +295,7 @@ def _fetch(cwd: Path, remote: str, branch: str, project: Project | None = None) 
     return r.returncode == 0
 
 
-def _rebase(project: Project, upstream: str, branch: str, remote: str) -> None:
+def _rebase(project: Project, upstream: str, branch: str, remote: str, error=AipmError) -> None:
     root = project.state_root
     if _git(root, "merge-base", "--is-ancestor", upstream, "HEAD").returncode == 0:
         return
@@ -289,7 +303,7 @@ def _rebase(project: Project, upstream: str, branch: str, remote: str) -> None:
     if r.returncode != 0:
         conflicts = _git(root, "diff", "--name-only", "--diff-filter=U").stdout.split()
         _git(root, "rebase", "--abort")
-        raise AipmError(f"本地的状态分支和 {remote} 上的都改了同一份状态，合不到一起：{'、'.join(conflicts) or r.stderr.strip()}\n"
+        raise error(f"本地的状态分支和 {remote} 上的都改了同一份状态，合不到一起：{'、'.join(conflicts) or r.stderr.strip()}\n"
                         f"  本地的提交还在，没有推送。需要人决定保留哪一边：cd {root} && git pull --rebase {remote} {branch}，"
                         "解决冲突后 git rebase --continue，再运行任意一条 aipm 命令推送")
 
@@ -325,8 +339,8 @@ def publish(project: Project) -> None:
         last = r.stderr.strip()
         if not _fetch(project.root, remote, branch, project):
             break
-        _rebase(project, tracking, branch, remote)
-    raise AipmError(f"没推上去：引擎状态已在本地提交，但推送到 {remote} 失败（试了 {PUSH_ATTEMPTS} 次）：{last[-400:]}\n"
+        _rebase(project, tracking, branch, remote, NotPushed)  # 推送时合不上：这条命令的事做完了，只是没推上去
+    raise NotPushed(f"没推上去：引擎状态已在本地提交，但推送到 {remote} 失败（试了 {PUSH_ATTEMPTS} 次）：{last[-400:]}\n"
                     f"  网络或权限的问题解决后，下一条引擎命令会重新推送；也可以手动推送：git -C {root} push {remote} HEAD:{branch}")
 
 
@@ -338,6 +352,7 @@ class Session:
     argv: list[str]
     before: dict[str, tuple]  # 命令开始时各变更的（通道、阶段、状态），用来写提交信息
     writes: int
+    unpushed: bool = False    # 中途（调度器每轮）有没推上去的
 
 
 _current: Session | None = None
@@ -370,19 +385,41 @@ def begin(argv: list[str]) -> Session | None:
     if not _is_agent():  # agent 会话不碰网络，它的提交由调度器推送
         from . import remote as code_remote  # 避免循环导入
         code_remote.reset()
-        pull(project)
+        clash = _settle_ids(project)  # 断网时本机分配的编号先补占：撞了的话不拉取（拉下来就是合不上的冲突），说清楚交给人
+        if clash:
+            print(f"错误：{clash}", file=sys.stderr)
+        else:
+            pull(project)
         for note in code_remote.start(project):  # 变更分支和主干（配置了 remote.name 时）
             print(note, file=sys.stderr)
     _current = Session(project, list(argv), _snapshot(project), writes())
     return _current
 
 
-def finish(session: Session, code: int) -> None:
-    """命令结束（不论成败）：把这条命令写下的状态提交成一次。"""
+def finish(session: Session, code: int) -> bool:
+    """命令结束（不论成败）：把这条命令写下的状态提交成一次。返回有没有没推上去的（代码分支、主干、调度器中途的状态）；
+    状态分支这一次没推上去时抛 NotPushed。"""
     global _current
     _current = None
+    from . import remote as code_remote  # 避免循环导入
+    clash = _settle_ids(session.project)
+    if clash:  # 本机分配的编号和别处撞了：什么都不推（引用它的分支、状态都留在本机），本地照常提交，交给人
+        _save(session, code, None, push=False)
+        raise NotPushed(clash)
     _push_code(session.project)
     _save(session, code, None)
+    return session.unpushed or bool(code_remote.unpushed())
+
+
+def _settle_ids(project: Project) -> str | None:
+    """推送任何东西之前，把连不上远端时用的本机号段里的编号补占一次（ids.py）。agent 会话不碰网络。"""
+    if _is_agent():
+        return None
+    from . import ids  # 避免循环导入
+    try:
+        return ids.settle(project)
+    except (AipmError, OSError) as e:  # 补占时 git 判定不了：这次先不推，下一次再试
+        return f"补占本机分配的编号时出错（{e}），这次不推送"
 
 
 def _push_code(project: Project) -> None:
@@ -404,16 +441,27 @@ def checkpoint(label: str) -> None:
     s = _current
     if s is None:
         return
-    _push_code(s.project)
-    _save(s, 0, label)
+    clash = _settle_ids(s.project)
+    if clash:
+        print(f"提示：{clash}", file=sys.stderr)
+        s.unpushed = True
+    else:
+        _push_code(s.project)
+    try:
+        _save(s, 0, label, push=not clash)
+    except NotPushed as e:  # 中途推不上去不让调度器停下：本地已经提交，命令结束时再推，退出码里如实反映
+        print(f"提示：{e}", file=sys.stderr)
+        s.unpushed = True
+    from . import remote as code_remote  # 避免循环导入
+    s.unpushed = s.unpushed or bool(code_remote.unpushed())
     s.before, s.writes = _snapshot(s.project), writes()
 
 
-def _save(s: Session, code: int, label: str | None) -> None:
+def _save(s: Session, code: int, label: str | None, push: bool = True) -> None:
     project = s.project
     if not git_backed(project):
         return
-    agent, remote = _is_agent(), settings(project)[1]
+    agent, remote = _is_agent(), settings(project)[1] if push else ""
     if writes() == s.writes and (agent or not remote):
         # 这条命令没写状态，也没有要推送的：不碰 git。只读的命令保持快，沙箱里的会话连锁文件都建不了。
         # 别的进程留下的未提交改动，由下一条写了状态的命令一起提交
@@ -427,6 +475,8 @@ def _save(s: Session, code: int, label: str | None) -> None:
                 publish(project)
     except (AipmError, OSError) as e:
         if not agent:
+            if isinstance(e, NotPushed):
+                raise
             raise AipmError(str(e)) from e
         print(f"提示：这次写下的引擎状态没能提交（{e}），调度器会在下一次提交时一并提交。", file=sys.stderr)
 

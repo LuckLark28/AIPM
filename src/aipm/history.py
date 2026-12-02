@@ -39,7 +39,7 @@ VERSION = 2
 FILE = "agents/events.jsonl"
 CLIP = 300            # 说明、理由、闸门的输出：每段最多这么多字
 CLIP_ITEMS = 20       # 列表最多留这么多项
-ENGINE_COMMANDS = {("dispatch",), ("health", "check"), ("monitor", "run"), ("forge", "sync")}  # 引擎自己做事的命令：定时任务和 CI 调用
+ENGINE_COMMANDS = {("dispatch",), ("health", "check"), ("monitor", "run"), ("forge", "sync"), ("archive",)}  # 引擎自己做事的命令：定时任务和 CI 调用
 REF_KINDS = ("signals", "candidates", "changes", "crs", "commits")
 _SIG, _CAND, _CHG = re.compile(r"^SIG-\d+$"), re.compile(r"^CAND-\d+$"), re.compile(r"^CHG-\d+$")
 
@@ -225,9 +225,17 @@ def append(project: Project, entries: list[dict]) -> None:
     target = path(project)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
+        while True:
+            fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             fcntl.flock(fd, fcntl.LOCK_EX)
+            try:  # 归档（archive.py）在锁里把文件换成去掉了开头的新文件：拿到锁之后核对还是不是同一个文件，不是就重新打开
+                same = os.fstat(fd).st_ino == os.stat(target).st_ino
+            except FileNotFoundError:
+                same = False
+            if same:
+                break
+            os.close(fd)
+        try:
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 data = b"\n" + data  # 上一行没写完（进程在写到一半时被杀了）：另起一行，不接在它后面
@@ -497,7 +505,9 @@ def gates(change, stage: str, results) -> None:
 # ---------- 读 ----------
 
 def read(project: Project) -> list[dict]:
-    return read_jsonl(path(project))
+    """全部记录，包括归档了的（archive/events/ 的各分段在前，原文件在后，第 25.5 节）。"""
+    from . import archive  # 避免循环导入
+    return archive.read(project, "events")
 
 
 def _mentions(e: dict) -> dict[str, set]:
@@ -559,11 +569,11 @@ def replay(rows: list[dict], change_id: str) -> tuple[dict | None, list[str], bo
     for e in rows:
         if e.get("change") != change_id or not e.get("v"):
             continue
-        if e["type"] == "created":
+        if e.get("type") == "created":
             if created:
                 problems.append(f"{e['at']} 又记了一次建立")
             cur, created = e.get("to"), True
-        elif e["type"] == "transition":
+        elif e.get("type") == "transition":
             if cur is not None and e.get("from") != cur:
                 problems.append(f"{e['at']} 的流转从 {_fmt(e.get('from'))} 开始，但记录里上一条到的是 {_fmt(cur)}：中间有没记下的变化")
             cur = e.get("to")
@@ -597,59 +607,126 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def append_only_problems(project: Project) -> tuple[list[str], str]:
-    """记录只追加：对照状态分支的 git 历史，每次提交都只在文件末尾加行；工作区里的文件以最近一次提交的内容开头。
-    返回（问题，说明核对了什么）。一次 git log 读完全部历史，代价和追加的总量成正比。"""
-    from . import state  # 避免循环导入
+    """记录只追加：流转记录，以及健康探测和事故的记录（第 25.5 节起）。对照状态分支的 git 历史，每次提交都只在文件末尾加行，
+    或者是一次归档：从开头去掉若干行，去掉的正是按顺序下一个（或几个）归档分段的内容；分段文件只能新增，不能改、不能删；
+    工作区里的文件以最近一次提交的内容开头。返回（问题，说明核对了什么）。一次 git log 读完一个文件的全部历史，
+    代价和追加的总量成正比。流转记录的问题照原来的写法，别的文件的问题前面写上文件名。"""
+    from . import archive  # 避免循环导入
 
-    target = path(project)
-    problems = []
-    lines = target.read_bytes().split(b"\n") if target.is_file() else []
+    found, notes = [], []
+    for name, rel in archive.STATE_FILES.items():
+        problems_, note = _append_only(project, name, rel)
+        found += problems_ if rel == FILE else [f"{rel}：{p}" for p in problems_]
+        if note and rel == FILE:
+            notes.append(note)
+    return found, "；".join(notes)
+
+
+def _complete_lines(data: bytes, label: str = "") -> list[str]:
+    out = []
+    lines = data.split(b"\n")
     for n, line in enumerate(lines[:-1], 1):
         try:
             json.loads(line)
         except ValueError:
-            problems.append(f"第 {n} 行不是一条完整的记录")
+            out.append(f"{label}第 {n} 行不是一条完整的记录")
+    return out
+
+
+def _append_only(project: Project, name: str, rel: str) -> tuple[list[str], str]:
+    from . import archive, state  # 避免循环导入
+
+    target = project.state_root / rel
+    segs = archive.segments(project, name)
+    problems = []
+    for seg in segs:
+        problems += _complete_lines(seg.read_bytes(), f"归档分段 {seg.relative_to(project.state_root)} 的")
+    problems += _complete_lines(target.read_bytes() if target.is_file() else b"")
     if not state.git_backed(project):
         return problems, "状态目录不在 git 里：只核对了每一行都是完整的记录，改没改过、有没有被截断核对不了"
     root = project.state_root
+    arch = f"{archive.DIR}/{name}/"
     run = lambda *a: git_run(root, *a, binary=True, timeout=max(600.0, repo.GIT_TIMEOUT))
     log = run("log", "--first-parent", "--reverse", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--text",
-              "--format=%x00%H", "--", FILE)
+              "--format=%x00%H", "--", rel, arch)
     if log.returncode != 0:
         return problems + [f"读不了状态分支的历史：{log.stderr.decode(errors='replace').strip()[:200]}"], ""
-    count, sha, hunk, commits = 0, "", None, 0
+    count, sha, commits = 0, "", 0
+    created: list[bytes] = []  # 历史里新增的归档分段的内容，按出现的顺序
+    consumed = 0               # 其中已经被“从开头去掉”认领了的个数
+    hunks: list[list] = []     # 这一次提交里的：[文件, 起点, 去掉几行, 加了几行, 去掉的行, 加的行]
 
-    def settle():
+    def removal_is_archive(minus: list[bytes]) -> bool:
+        nonlocal consumed
+        data, j, joined = b"".join(line + b"\n" for line in minus), consumed, b""
+        while j < len(created) and len(joined) < len(data):
+            joined += created[j]
+            j += 1
+        if joined == data and j > consumed:
+            consumed = j
+            return True
+        return False
+
+    def settle_commit():
+        """一次提交的全部改动：先看新增的分段（git 按路径排序，分段可能排在原文件后面），再看原文件。"""
         nonlocal count
-        if hunk is None:
-            return
-        start, removed, added, minus, plus = hunk
-        if removed == 0 and start == count:
-            count += added
-        elif removed == 1 and start == count and minus and plus and minus[0] == plus[0]:
-            count += added - 1  # 上一行原来没有换行，这次补上换行再追加：内容没变
-        else:
-            problems.append(f"状态提交 {sha[:10]} 改动了已有的记录（原来第 {start} 行起的 {removed} 行），不是只在末尾追加")
-            count += added - removed
+        adding: dict[str, list[bytes]] = {}
+        for current, start, removed, added, minus, plus in hunks:
+            if current == rel:
+                continue
+            if removed:
+                problems.append(f"状态提交 {sha[:10]} 改动或删掉了已有的归档分段 {current}：归档了的记录不能再改")
+            else:
+                adding.setdefault(current, []).extend(plus)
+        for path_ in sorted(adding):
+            created.append(b"".join(line + b"\n" for line in adding[path_]))
+        for current, start, removed, added, minus, plus in hunks:
+            if current != rel:
+                continue
+            if removed == 0 and start == count:
+                count += added
+            elif removed == 1 and start == count and minus and plus and minus[0] == plus[0]:
+                count += added - 1  # 上一行原来没有换行，这次补上换行再追加：内容没变
+            elif start == 1 and removed and (added == 0 or removed == count) and removal_is_archive(minus):
+                # 归档：从开头去掉的就是按顺序下一个（或几个）分段的内容。整个文件都归档了时，之后追加的行和它在同一段改动里
+                count += added - removed
+            else:
+                problems.append(f"状态提交 {sha[:10]} 改动了已有的记录（原来第 {start} 行起的 {removed} 行），不是只在末尾追加"
+                                + ("，也不是一次归档（去掉的和归档分段的内容对不上）" if start == 1 and removed else ""))
+                count += added - removed
+        hunks.clear()
 
+    current = None
     for raw in log.stdout.split(b"\n"):
         if raw.startswith(b"\x00"):
-            settle()
-            hunk, sha, commits = None, raw[1:].decode(), commits + 1
+            settle_commit()
+            sha, commits, current = raw[1:].decode(), commits + 1, None
+            continue
+        if raw.startswith(b"diff --git "):
+            current = raw.decode("utf-8", errors="replace").split(" b/", 1)[-1]
             continue
         m = _HUNK.match(raw.decode("utf-8", errors="replace"))
-        if m:
-            settle()
-            hunk = (int(m.group(1)), int(m.group(2) or 1), int(m.group(4) or 1), [], [])
-        elif hunk is not None and raw.startswith(b"-") and not raw.startswith(b"---"):
-            hunk[3].append(raw[1:])
-        elif hunk is not None and raw.startswith(b"+") and not raw.startswith(b"+++"):
-            hunk[4].append(raw[1:])
-    settle()
-    committed = run("show", f"HEAD:{FILE}")
+        if m and current is not None:
+            hunks.append([current, int(m.group(1)), int(m.group(2) or 1), int(m.group(4) or 1), [], []])
+        elif hunks and raw.startswith(b"-") and not raw.startswith(b"---"):
+            hunks[-1][4].append(raw[1:])
+        elif hunks and raw.startswith(b"+") and not raw.startswith(b"+++"):
+            hunks[-1][5].append(raw[1:])
+    settle_commit()
+    # 工作区：提交过的分段没被改、没被删；原文件以最近一次提交的内容开头（还没提交的归档：新分段加上原文件，以提交的内容开头）
+    status = run("status", "--porcelain", "--untracked-files=all", "--", arch)
+    uncommitted = []
+    for line in status.stdout.decode("utf-8", errors="replace").splitlines():
+        code, path_ = line[:2], line[3:]
+        if code == "??":
+            uncommitted.append(path_)
+        else:
+            problems.append(f"归档分段 {path_} 在提交之后被改过或删了")
+    committed = run("show", f"HEAD:{rel}")
     if committed.returncode == 0:
         data = target.read_bytes() if target.is_file() else b""
-        if not data.startswith(committed.stdout):
+        pending = b"".join((root / p).read_bytes() for p in sorted(uncommitted))
+        if not (pending + data).startswith(committed.stdout) and not data.startswith(committed.stdout):
             problems.append("工作区里的记录不是在最近一次状态提交的内容后面追加的：已提交的记录被改过、删过或截断了")
     return problems, f"对照状态分支的 {commits} 次提交核对了只追加"
 

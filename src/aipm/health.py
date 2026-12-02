@@ -43,12 +43,15 @@ def _append(path: Path, item: dict) -> None:
 
 
 def probes(project: Project) -> list[dict]:
-    return _read(_dir(project) / "probes.jsonl")
+    """全部探测记录，包括归档了的（第 25.5 节）。"""
+    from . import archive  # 避免循环导入
+    return archive.read(project, "probes")
 
 
 def incidents(project: Project) -> list[dict]:
-    """已经结束的事故，加上还没恢复的那一个（如果有）。"""
-    done = _read(_dir(project) / "incidents.jsonl")
+    """已经结束的事故（包括归档了的），加上还没恢复的那一个（如果有）。"""
+    from . import archive  # 避免循环导入
+    done = archive.read(project, "incidents")
     current = open_incident(project)
     return done + ([current] if current else [])
 
@@ -112,22 +115,50 @@ def live_release(project: Project) -> dict | None:
     return latest
 
 
-def responsible_release(project: Project, at: str) -> dict | None:
-    """这次事故该算在哪次发布头上：线上的那次发布如果是在 attribute_within_hours 之内做的，就是它。
+def attribution(project: Project) -> dict:
+    """归因和回滚的规则（monitoring.attribution，02-engine.md 25.2）：
+    window_hours：线上的版本在这么多小时之内发布的，事故先算在它头上（没写时用旧的 health.attribute_within_hours，默认 24）；
+    max_rollbacks：一次事故最多逐个回滚几次发布（从新到旧，每次回滚后探测，恢复了就停）。没写时是 1，和以前一样只回滚线上的那一个。"""
+    conf = (project.config.get("monitoring") or {}).get("attribution") or {}
+    window = conf.get("window_hours", settings(project)["attribute_within_hours"])
+    try:
+        window = float(window)
+        most = int(conf.get("max_rollbacks", 1))
+    except (TypeError, ValueError):
+        raise ValueError("aipm.yaml 的 monitoring.attribution 写错了：window_hours 是小时数，max_rollbacks 是正整数")
+    if window < 0 or most < 1:  # 0 小时：不把事故算在任何发布头上（一律按基础设施故障交给人）
+        raise ValueError("aipm.yaml 的 monitoring.attribution 写错了：window_hours 不能是负数，max_rollbacks 至少是 1")
+    return {"window_hours": window, "max_rollbacks": most}
 
-    更早发布、已经稳定运行了这么久的版本突然不可用，更可能是基础设施的问题，回滚它解决不了，交给人。"""
+
+def next_suspect(project: Project, at: str, tried: list | None = None, rule: dict | None = None) -> tuple[dict | None, str]:
+    """下一个该回滚的发布：现在线上的那一个（之前回滚掉的已经不算线上了，所以逐个往前），要在归因窗口之内。
+    返回（发布 {change_id, at, commit}，不是它时的原因）。"""
+    rule = rule or attribution(project)
     release = live_release(project)
     if release is None:
-        return None
+        return None, "引擎没有记录过别的、还在线上的发布"
+    if any(t.get("change") == release["change_id"] and t.get("commit") == release["commit"] for t in tried or []):
+        return None, f"线上的版本仍是已经回滚过的 {release['change_id']}（回滚命令成功了，线上却没有变）"
     age = parse_time(at) - parse_time(release["at"])
-    return release if age <= timedelta(hours=settings(project)["attribute_within_hours"]) else None
+    if age > timedelta(hours=rule["window_hours"]):
+        return None, (f"线上的版本是 {release['change_id']} 在 {release['at']} 发布的，已经超过 "
+                      f"{rule['window_hours']:g} 小时（monitoring.attribution.window_hours）")
+    return release, ""
 
 
-def start_incident(project: Project, streak: list[dict], release: dict | None, signal_id: str) -> dict:
+def responsible_release(project: Project, at: str) -> dict | None:
+    """这次事故该算在哪次发布头上：线上的那次发布如果是在归因窗口之内做的，就是它（第一个嫌疑）。
+
+    更早发布、已经稳定运行了这么久的版本突然不可用，更可能是基础设施的问题，回滚它解决不了，交给人。"""
+    return next_suspect(project, at)[0]
+
+
+def start_incident(project: Project, first_failure_at: str, detected_at: str, detail: str, release: dict | None, signal_id: str) -> dict:
     incident = {"signal": signal_id, "change": release["change_id"] if release else None,
                 "kind": "change" if release else "infrastructure",
-                "first_failure_at": streak[0]["at"], "detected_at": streak[-1]["at"],
-                "rollback": None, "recovered_at": None, "detail": streak[-1]["detail"]}
+                "first_failure_at": first_failure_at, "detected_at": detected_at,
+                "rollback": None, "first_rollback_at": None, "rollbacks": 0, "recovered_at": None, "detail": detail}
     save_open(project, incident)
     return incident
 
@@ -179,6 +210,8 @@ def report(project: Project, since: str | None = None, until: str | None = None)
             **i,
             "seconds_to_detect": seconds_between(i["first_failure_at"], i["detected_at"]),
             "seconds_to_roll_back": seconds_between(i["detected_at"], rollback.get("finished_at")),
+            # 5 分钟的目标两种算法都报：到第一次回滚做完（逐个回滚时第一次不一定就恢复），和到恢复可用（25.2）
+            "seconds_to_first_rollback": seconds_between(i["detected_at"], i.get("first_rollback_at") or rollback.get("finished_at")),
             "seconds_to_recover": seconds_between(i["detected_at"], i["recovered_at"]),
         })
     limit = goal["recover_minutes"] * 60
@@ -193,6 +226,9 @@ def report(project: Project, since: str | None = None, until: str | None = None)
         "recovery": None if not judged else all(i["seconds_to_recover"] is not None and i["seconds_to_recover"] <= limit for i in judged),
         "fix": out["fixes"]["met"],
     }
+    # 按“第一次回滚做完”算的 5 分钟（逐个回滚时第一次回滚不一定恢复；没有回滚过的算不达标）
+    out["first_rollback"] = {"target_minutes": goal["recover_minutes"], "met": None if not judged else all(
+        i["seconds_to_first_rollback"] is not None and i["seconds_to_first_rollback"] <= limit for i in judged)}
     return out
 
 

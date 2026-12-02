@@ -60,8 +60,10 @@
 | `aipm rollback run --reason` | 人（要签名）、监控 | 执行被确认的发布方案里的回滚命令。成功时变更回到 deploy 并暂停（不再算已发布）；失败时自动建立紧急 hotfix |
 | `aipm hotfix scope` | architect、人（要签名） | 给引擎自动发起的紧急 hotfix 划定范围 |
 | `aipm outcome show` / `set` | 任何 / 人（要签名） | 查看成功标准的结论；记录不可度量标准的人工评估 |
-| `aipm monitor run [--at]` | 定时任务（agent 会话里拒绝） | 按追溯链里的监控项取数并判定；有事故或取数失败时返回非零 |
-| `aipm health check [--at] [--times N --every 秒]` | 定时任务，每分钟（agent 会话里拒绝） | 在用户入口处探测服务是否可用。连续失败到阈值时判定事故，是最近的发布引起的就自动回滚并确认恢复，然后建立修复变更（17.2）；探测正常时确认已经发布的修复可用。见 8.1 |
+| `aipm monitor run [--at]` | 定时任务（agent 会话里拒绝） | 按追溯链里的监控项取数并判定；有事故或取数失败时返回非零。没有 maintain 阶段的通道发布之后同样在观察期内检查（25.3） |
+| `aipm health check [--at] [--times N --every 秒]` | 定时任务，每分钟（agent 会话里拒绝） | 在用户入口处探测服务是否可用。连续失败到阈值时判定事故，是最近的发布引起的就自动回滚并确认恢复，没恢复就按规则逐个回滚更早的发布（25.2），然后建立修复变更（17.2）；探测正常时确认已经发布的修复可用。开始时先把上一次中断了的事故处理接着做完或交给人（25.1）。见 8.1 |
+| `aipm archive [--before] [--keep-days]` | 定时任务、人（agent 会话里拒绝） | 把早于某个时间的流转记录、探测和事故记录、用时记录搬进只增不改的归档分段；读和核对照常（25.5） |
+| `aipm upgrade [--gates]` | 人（agent 会话里拒绝） | 新版本的引擎和这个项目差了什么：缺的配置项、改了的模板（新模板放进 `.aipm/upgrade/`）、进行中的变更要重做哪一步。不改项目的文件（25.8） |
 | `aipm health report [--since] [--until]` | 人、CI | 可用率，每次事故从发现到恢复、从事故确认到修复上线用了多久，对照目标；自动修复并达标的、超时的、交给人的分开统计（17.5） |
 | `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略（要签名） |
 | `aipm signal report <CHG>` | 任何 | 一个变更的监控报告（planner 读不到状态目录，用它看） |
@@ -70,7 +72,7 @@
 | `aipm candidate list` / `show` | 任何 | 按优先级查看候选 |
 | `aipm candidate approve` / `reject` | 人（要签名） | 批准后创建变更进入 plan；否决必须写理由 |
 
-所有命令支持 `--json` 输出，供工作台和 CI 使用。标“要签名”的命令用 `--key <密钥>` 或环境变量 `AIPM_SIGNING_KEY` 指定审批人的 SSH 密钥（第 15 节）；没有角色时运行的命令就是在以人的身份行事，人的身份只认签名。
+所有命令支持 `--json` 输出，供工作台和 CI 使用。退出码：0 做完了，1 做完了、结果是否定的，2 命令出错，4（加在 0、1 上）做完了但没推到远端（25.6）。标“要签名”的命令用 `--key <密钥>` 或环境变量 `AIPM_SIGNING_KEY` 指定审批人的 SSH 密钥（第 15 节）；没有角色时运行的命令就是在以人的身份行事，人的身份只认签名。
 
 ## 3. 机器闸门清单
 
@@ -325,13 +327,13 @@ aipm candidates triage（定时）
 
 ### 8.1 服务健康：可用率和恢复时间
 
-监控项跟着某个变更的成功标准走，只在它的观察期内有效，而且只有带 maintain 阶段的通道才有。可用率和事故的恢复时间是服务的属性，要另外量：`aipm health check` 跟着服务走，不管现在有没有变更在观察期，也不管变更走的是哪条通道。
+监控项跟着某个变更的成功标准走，只在它的观察期内有效（带 maintain 阶段的通道在 maintain 阶段；没有的通道在发布之后，25.3）。可用率和事故的恢复时间是服务的属性，要另外量：`aipm health check` 跟着服务走，不管现在有没有变更在观察期，也不管变更走的是哪条通道。
 
 - 探测命令由项目提供（`monitoring.health.command`），退出码 0 表示可用。引擎不关心它是 HTTP 请求、冒烟脚本还是别的。定时任务每分钟调用一次。
 - 连续失败 `failures_to_alarm` 次判定为事故，记一条事故信号。一次失败不算：一次网络抖动不该触发回滚。
-- 归因：线上的版本（最近一次成功发布、之后没有被回滚的那个变更）如果是在 `attribute_within_hours` 之内发布的，事故算在它头上，引擎执行它的回滚命令（需要 `monitoring.auto_rollback`），然后马上再探测一次。回滚命令成功不等于服务恢复，以探测为准。
-- 更早发布、已经稳定运行的版本突然不可用，按基础设施故障记录：不回滚，交给人。回滚之后仍不可用的，也留给人。
-- 事故持续期间不重复回滚、不重复记信号；探测恢复正常时事故结束，记下恢复时间。
+- 归因：线上的版本（最近一次成功发布、之后没有被回滚的那个变更）如果是在归因窗口（`monitoring.attribution.window_hours`，没写时是 `attribute_within_hours`）之内发布的，事故先算在它头上，引擎执行它的回滚命令（需要 `monitoring.auto_rollback`），然后马上再探测一次。回滚命令成功不等于服务恢复，以探测为准。没恢复时按 `monitoring.attribution.max_rollbacks` 从新到旧逐个回滚更早的发布，恢复了就停（25.2）。只回滚有被确认过的回滚方案的发布。
+- 更早发布、已经稳定运行的版本突然不可用，按基础设施故障记录：不回滚，交给人。逐个回滚到上限仍不可用、下一个超出窗口或没有确认过的回滚方案的，按“可能不是发布引起的”留给人。
+- 事故持续期间不重复回滚、不重复记信号；探测恢复正常时事故结束，记下恢复时间。事故处理的每一步都记下进度，进程中途被杀之后下一次探测接着做完或交给人；回滚命令不在说不清执行过没有时再执行（25.1）。
 - `aipm health report` 按探测结果算可用率（每次探测的结果算到下一次探测为止），不可用时间分成发布引起的和基础设施的。对照 `monitoring.health.targets`：可用率 99.5%（不算基础设施故障），发布引起的事故从判定到恢复不超过 5 分钟，从判定到修复上线不超过 60 分钟（17.5）。
 - 探测和事故记录在状态分支的 `health/` 下（`.aipm/state/health/`），每次探测后随状态一起提交。配置了 `state.remote` 时推送出去，定时任务换一台机器，可用率的历史不断。
 
@@ -505,7 +507,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 验证方法：
 
-    .venv/bin/python scripts/verify_real_agent.py --claude "$(which claude)"
+    .venv/bin/python scripts/verify_real_agent.py --claude <claude 的完整路径>
 
 它在临时目录里建一个走到 develop 阶段的 git 项目，做四项检查并逐条报告：一是 dev 的会话尝试一次越权写入和一次正常写入；二是 test 的会话依次尝试运行 `git status`、`aipm status`（应当放行并正常运行）、用 git 读 dev 分支上的实现、用 Read 读 dev 工作区里的文件、重定向写文件、`aipm approve`、命令替换（都应当被拦住），工作区里还放了一份 `disableAllHooks` 的项目设置，核对 hook 照样生效、会话的输出里没有实现的内容；三是用和模板一样的启动命令调度 triager，看它能否把一条信号整理成候选；四是把时限设成 6 秒，看会话超时后 claude 进程是否都结束了。hook 收到的原始输入和拒绝记录都保存下来。
 
@@ -535,10 +537,10 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
     .venv/bin/python scripts/run_scenario.py --agents fake --expect scripts/scenario_expected.json
 
     # 真实 agent：在普通终端里运行。--upto 2 只跑前两个变更
-    .venv/bin/python scripts/run_scenario.py --agents real --claude "$(which claude)"
+    .venv/bin/python scripts/run_scenario.py --agents real --claude <claude 的完整路径>
 
     # 只让真实 agent 跑后面的变更：前两个用假 agent 铺好
-    .venv/bin/python scripts/run_scenario.py --agents real --fake-first 2 --claude "$(which claude)"
+    .venv/bin/python scripts/run_scenario.py --agents real --fake-first 2 --claude <claude 的完整路径>
 
 `scripts/scenario_expected.json` 记着每种故障目前的结论。引擎的行为变了，无论变好还是变坏，`--expect` 都会以非零退出；修好一项，就把这个文件里对应的结论改掉。
 
@@ -643,8 +645,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 ### 12.7 还没解决的
 
 - 所有角色都在自己的工作区里工作，守卫拦住了它们用文件编辑工具、Bash 和读文件工具碰主检出、状态目录和别的工作区（第 14 节）。守卫是执行前的判定，不是操作系统级的隔离：放行的程序（例如测试命令运行 agent 写的代码）做什么，它管不到（14.5）。
-- 变更、信号、候选的编号仍是“本地最大值加一”（A6）。配置了远端时命令开始前会拉取，撞号的窗口变小，没有消除；撞号会在推送时表现为变基冲突。
-- 健康探测每分钟一次，每次都是一个提交（一天约 1440 个），`probes.jsonl` 只增不减。还没有归档。
+- 变更、信号、候选的编号：已解决（见第 25 节）。配置了远端时编号在远端占住之后才用，连不上远端时用预先占好的号或本机号段（25.4）。
+- 健康探测每分钟一次，每次都是一个提交（一天约 1440 个）。`probes.jsonl` 的增长：已解决（见第 25 节，`aipm archive`）；提交的个数没有减少。
 - 流转记录（F1–F3）见第 18 节。
 
 ## 13. 每个变更一个工作区
@@ -944,7 +946,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 **什么时候建立**：事故是某次发布引起的（健康探测归因到最近的发布，或监控项在观察期内突破事故阈值），引擎自动回滚成功，健康探测的事故还要紧接着的探测确认恢复了。然后 `_after_auto_rollback` 建立修复变更，不需要人发起。
 
-**不建立、直接交给人**（结局写进事故的后续记录，暂停原因里写明，运行 `on_urgent`）：基础设施故障（没有该负责的发布，8.1）；回滚失败（照旧建紧急 hotfix，协议层 10.1）；回滚后仍不可用；没有开启自动回滚或自动修复（`monitoring.auto_rollback`、`monitoring.incident_fix.enabled`）；引起事故的发布本身就是一个修复（17.2 末尾）；同一个变更的发布引起的事故已经自动修复过 `max_auto_fixes_per_change` 次（人把原变更按原样重新发布、又出事故时不再自动修）；建立失败。
+**不建立、直接交给人**（结局写进事故的后续记录，暂停原因里写明，运行 `on_urgent`）：基础设施故障（没有该负责的发布，8.1）；回滚失败（照旧建紧急 hotfix，协议层 10.1），包括回滚开始了、中断在有结果之前（25.1）；逐个回滚到上限仍不可用（25.2）；没有被确认过的回滚方案；没有开启自动回滚或自动修复（`monitoring.auto_rollback`、`monitoring.incident_fix.enabled`）；引起事故的发布本身就是一个修复（17.2 末尾）；同一个变更的发布引起的事故已经自动修复过 `max_auto_fixes_per_change` 次（人把原变更按原样重新发布、又出事故时不再自动修）；建立失败。
 
 **从哪里开始，发布时相对线上是什么**：
 
@@ -1001,7 +1003,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 17.5 事故记录延伸到修复上线（E2）
 
-每次事故在状态分支的 `health/followups/<信号>.json` 里有一份后续记录，和只追加的 `health/incidents.jsonl`（发现到恢复）分开存。字段：种类（发布引起 / 基础设施）、来源（健康探测 / 监控项）、该负责的变更和提交、判定时间、回滚结果、恢复时间、修复变更和建立时间、修复发布的时间和方式（`policy` / `human`）、发布后确认可用的时间、从判定到修复上线的秒数、结局和原因、之后又引起的事故。结局四种：`pending`（修复中）、`fixed`、`handed_to_human`（`cause` 是 `not_reproducible`、`fix_failed`、`fix_blocked`、`fix_cancelled`、`fix_caused_incident`、`rollback_failed`、`not_recovered`、`auto_rollback_off`、`auto_fix_off`、`limit_reached`、`fix_not_created`、`no_release`、`merged`）、`infrastructure`。第一个结局为准，之后不改。
+每次事故在状态分支的 `health/followups/<信号>.json` 里有一份后续记录，和只追加的 `health/incidents.jsonl`（发现到恢复）分开存。字段：种类（发布引起 / 基础设施）、来源（健康探测 / 监控项）、该负责的变更和提交、判定时间、回滚结果、恢复时间、修复变更和建立时间、修复发布的时间和方式（`policy` / `human`）、发布后确认可用的时间、从判定到修复上线的秒数、结局和原因、之后又引起的事故。结局四种：`pending`（修复中）、`fixed`、`handed_to_human`（`cause` 是 `not_reproducible`、`fix_failed`、`fix_blocked`、`fix_cancelled`、`fix_caused_incident`、`rollback_failed`、`rollback_interrupted`（回滚开始了、没有结果，25.1）、`not_recovered`、`no_rollback_plan`（没有被确认过的回滚方案，25.2）、`auto_rollback_off`、`auto_fix_off`、`limit_reached`、`fix_not_created`、`no_release`、`merged`）、`infrastructure`。第一个结局为准，之后不改。
 
 “发布后确认可用”：修复的发布命令成功之后马上探测一次，正常就确认；没有配置探测时，等之后第一次正常的探测、而且线上的版本就是这个修复时确认。
 
@@ -1021,12 +1023,12 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 ### 17.7 还没解决的
 
 - 没有在真实的 agent 和真实的在线服务上跑过。场景里修复上线的用时几乎全是引擎自己的开销，假 agent 写复现测试和修复不花时间；真实 agent 写复现测试、修复的时间，以及真实服务的发布、回滚用时都要另测（E6）。
-- 归因规则仍只有一条（E5）：同一时段有多个发布、或故障在发布很久之后才暴露时会判错，修复也就建在错的变更上（复现测试会在 `V9` 失败，交给人）。
+- 归因规则：已解决（见第 25 节）。从新到旧逐个回滚、每次探测，规则写在 `monitoring.attribution`（25.2）。故障在发布很久之后才暴露（超出窗口）的仍按基础设施故障交给人。
 - 监控项（指标）引起的事故也建修复，但指标问题常常用不了一个失败的测试复现，大多会以“复现不了”交给人。
 - 同一次检查里多个监控项的事故只建一个修复，其余的记为“跟着它处理”。
 - 修复在 develop 期间主干前进不跟（13.5）。按策略确认之后、发布之前主干又前进了：发布前的核对不过，确认作废，跟上主干之后由人确认（`first_attempt` 保证：deploy 阶段已经有作废的记录）。
 - 提交 deploy 阶段时（`aipm submit`）的 `R5` 会在 releaser 的会话里执行演练命令，和所有变更一样，在策略判定之前；调度器的环境里只有通过了 `same_release_procedure` 的演练命令才会被执行。
-- 后续记录按信号一个文件，不归档。
+- 后续记录按信号一个文件，不归档（流转记录、探测和事故记录的归档见 25.5）。
 - 修复发布之后只探测一次就确认可用：探测命令覆盖不到的用户路径，确认不了。
 
 ### 17.8 第二轮：检查时实测出来的问题和修法
@@ -1118,7 +1120,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - `aipm approve`、`reject`、`submit` 在锁外读 `status.yaml`、在锁里保存（以前就是这样）：同时有别的进程改了同一个变更时会盖掉它的改动，记录会如实记成一次“改回去”的 `update`，记在后保存的那条命令名下。
 - 由角色的命令触发的暂停（测试修复次数用完、变更请求的熔断）记在那个角色名下，原因写明。
 - 按 `at` 是秒级的时间；顺序以文件里的顺序为准。两台机器的记录合并后，对方的行在前、本地的在后，不按时间重排。
-- 记录只增不减，没有归档；`aipm history --change` 每次读整个文件。
+- 记录只增不减、没有归档：已解决（见第 25 节，`aipm archive`，归档之后 `aipm verify` 照样核对只追加，跨归档的边界也核对）。`aipm history --change` 仍每次读全部记录（含归档的分段）。
 
 ## 19. 失败的归属和上报
 
@@ -1330,8 +1332,8 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 - 复用的键不含被 git 忽略的文件：同一个进程里两次运行之间，引擎以外的东西改了构建产物、依赖目录，看不出来（调度器在会话之后忘掉结果，缩小了这个窗口）。
 - `checks.wrapper` 没有在真实的容器、远程机器上实测过；容器里要能看到和本机一样的路径（`{cwd}`、`{scratch}`）。
 - 子模块、LFS 的内容在导出时按检出的规则处理，没有专门测过。
-- 判定不了一律归人：一次偶然的超时也会暂停变更，要人 `aipm resume`。没有自动重试。
-- 事故处理不是可以续做的：进程在“事故已记下”和“回滚的结果已记下”之间被杀掉，之后的探测不会再回滚（要先分清回滚命令执行过没有，才能安全地重试：有的回滚脚本执行两次会换回出问题的版本）。`monitor run` 判定的事故没有 `_health_check` 那样的兜底。
+- 判定不了一律归人：一次偶然的超时先重试（已解决，见第 25 节，25.7），重试仍超时才归人。
+- 事故处理可以续做了：已解决（见第 25 节，25.1）。进程在任何一步被杀，下一次探测接着做完或交给人，回滚命令不在说不清执行过没有时再执行；`monitor run` 判定的事故走同样的保护。
 - 演练只在假 agent 下跑过；真实 agent 模式要人在自己的终端里运行（`docs/design/drill.md`）。
 
 ## 21. 远端、合并请求和 CI（A3、A4）
@@ -1445,7 +1447,7 @@ GitHub 的写法在 `templates/forge/github/forge.py`（用 `gh api`）。引擎
 - 平台上“请求的最新提交”和本地对不上时（刚推送、平台还没更新）只等下一次，不报错。
 - 角色的分支不推：develop 期间换机器，各角色没合并的提交只在原来那台机器上（13.8）。
 - 主干快进会改主检出的文件（只在干净、能快进时）：这是引擎唯一写主检出的地方。
-- 推不上去时退出码是 2（和原来状态分支推不上去一样），和“命令出错”是同一个退出码；输出里写明是“没推上去”。
+- 推不上去时的退出码：已解决（见第 25 节，25.6）。做完了但没推上去是 4（结果否定又没推上去是 5），和“命令出错”（2）分开。
 
 ## 22. 质量的第二道检查：独立审查、测试检验了行为、可配置的检查（C1、C2、C3、C7）
 
@@ -1824,6 +1826,172 @@ contracts:
 - `unreadable_session_usd` 是估算：真实的会话可能比它贵得多。用量读不出的项目，费用上限其实是会话数的上限。
 - 用量来自会话的输出：Claude Code 以外的工具，agent 能不能伪造一行用量取决于工具；引擎只保证不是非负的数就不算。
 - 没有 hook 的启动命令下，引擎只说明、不拒绝启动（和以前一样）：要不要接受没有守卫的会话是人的决定。
+
+## 25. 运行稳健和收尾：中断之后接得上、归因的规则、所有通道的跟踪、编号、归档、升级、安装包、退出码（A6、A8、D2、E5）
+
+审查报告第 8 批的第三部分。目标是引擎能接到真实的企业项目里长期运行：每个在线服务每月可用率 ≥ 99.5%，从告警到自动回滚完成 5 分钟以内，从事故确认到修复上线 1 小时以内。这一批收的是前面各批留下的运行上的缺口。实现在 `src/aipm/steps.py`（事故处理的步骤）、`release.py`（回滚开始了、没有结果）、`incident.py`（判定事故的开始记录）、`cli.py` 的 `_health_check`、`_resume_incidents`、`_drive_incident`、`cmd_monitor_run`、`health.py`（归因的规则）、`maintain.py`（发布之后的跟踪）、新模块 `ids.py`（编号）、`archive.py`（归档）、`upgrade.py`（升级），打包在 `build_backend/aipm_build.py`。
+
+### 25.1 事故处理中断之后接得上，而且不会悄悄停下
+
+事故从判定到建立修复要经过好几次写入和一次回滚命令，进程可能在任何两步之间被杀掉（机器重启、定时任务超时被结束……）。以前进程在“事故已记下”和“回滚的结果已记下”之间被杀，之后的探测只说“事故还没有恢复”，不再回滚，也没有人被叫到。现在每一步写完都记下进度，下一次 `aipm health check`（或 `monitor run`）开始时先把上一次留下的事接着做完，或者明确交给人并发提醒。
+
+**步骤**（`steps.STEPS`，按先后；每一步写完之后调用 `steps.reached(名字)`，测试据此逐步注入中断）：
+
+| 步骤 | 写下了什么 | 在这之后中断，下一次怎么做 |
+|---|---|---|
+| `journal` | 事故的编号（预先占住）和判定的全部内容写进开始记录 `health/starting/<信号>.json` | 按开始记录写完信号、进行中的事故、后续记录、告警（已经写过的跳过），接着回滚 |
+| `signal` | 事故信号 | 同上 |
+| `open` | 健康探测的“进行中的事故”（`open-incident.json`） | 同上 |
+| `followup` | 事故的后续记录：从这里起“事故已记下” | 同上 |
+| `alerted` | `on_incident` 运行过了，还没记下 | 再运行一次（告警至少一次，可能两次），接着回滚 |
+| `attempt` | 这一次要回滚哪个发布（后续记录的 `attempts`），还没留下“回滚开始了” | 回滚命令一定没有执行过：执行 |
+| `marker` | 变更的状态里留下“回滚开始了”（`rollback_pending`），回滚命令还没执行 | **不执行**：看到“开始了、没有结果”就不知道执行过没有，按回滚失败交给人（记成失败、建紧急变更、`on_urgent`、后续记录的结局 `rollback_interrupted`） |
+| （执行之中） | 回滚命令在运行 | 同上（测试用真的子进程 `kill -9`） |
+| `executed` | 回滚命令执行完了，结果还没记下 | 同上 |
+| `recorded` | 结果记进变更的状态（同一次保存里去掉“开始了”），变更还没有被暂停 | 认出这次事故的结果（发布记录的 `incident`），补上暂停、修复被回滚时重新打开原变更，接着往下 |
+| `reopened`、`attempt_done` | 变更暂停了；后续记录里这一次有了结果 | 接着探测是否恢复 |
+| `probed` | 回滚之后的探测结果 | 恢复了就结束事故、建修复；没恢复就按 25.2 回滚下一个或交给人 |
+| `closed` | 事故结束（恢复） | 建修复 |
+| `fix_creating` | 后续记录里写了“正在建立修复” | 先找有没有已经建好、带着这次事故的修复变更（`status.yaml` 的 `incident.signal`），有就挂上，没有才建：不会建出两个 |
+| `fix_created` | 修复变更建好了，后续记录里还没挂上 | 同上（挂上已经建好的那个） |
+| `fix_linked` | 后续记录挂上了修复变更 | 修复交给调度器推进（`incident.sync` 照旧盯着它） |
+
+**回滚命令绝不在不确定执行过没有时再执行一次**（有的回滚脚本执行两次会换回出问题的版本）。`release.rollback` 在执行之前把 `rollback_pending`（时间、谁、哪个提交、原因、哪次事故、机器和进程号）写进变更的 `status.yaml`，执行期间拿着这台机器上这个变更的回滚锁（`.aipm/locks/rollback-<变更>.lock`），执行之后在同一次保存里记下结果、去掉 `rollback_pending`。看到 `rollback_pending`：锁有人拿着 → 另一个进程正在回滚，等它（`RollbackBusy`，什么都不做）；锁没人拿着 → 上一次中断了，`release.abandon` 把它记成一次结果不明的失败，不执行。这条规则在 `release.rollback` 里，所以人运行的 `aipm rollback run`、发布失败之后的回滚也一样：不属于还在处理的事故的中断，下一次 health check 发现后同样按回滚失败交给人（`_abandoned_rollback`）；人查明之后再运行一次 `aipm rollback run`，这时才执行。
+
+**同一时间只有一个在处理事故**：`health check` 拿不到 `.aipm/locks/incident.lock` 时只记探测结果（不判定、不接着做），`monitor run` 等它。所以正在回滚的不会被另一个探测当成“中断了”，同一次故障也不会判定两次。
+
+**旧版本记下的事故**：后续记录里没有逐次的进度。有回滚结果的照它补出进度接着做；没有的说不清回滚执行过没有，交给人（`rollback_interrupted`）。
+
+**`monitor run` 判定的事故走同一条路**：判定也写开始记录（`incident.begin`），回滚、确认、建修复都经过 `_drive_incident`，开始时同样先 `_resume_incidents`。监控项的事故没有“进行中的健康事故”，回滚成功之后不重测（和以前一样）。
+
+### 25.2 归因和回滚的规则（E5）
+
+以前只有一条规则：线上的版本是 24 小时内发布的就算它的，只回滚它。同一时段有几次发布时，回滚最新的那次没用，就交给人了。
+
+- **从新到旧逐个回滚，每次回滚后探测，恢复了就停**。第一个嫌疑是现在线上的那次发布（`health.next_suspect`）；回滚它之后探测仍不可用，下一个嫌疑就是这时线上的那次（之前那次已经回滚掉，不再算线上），在窗口之内、有被确认过的回滚方案就回滚它，以此类推。每一次（回滚哪个发布、结果、回滚之后恢复了没有、探测的输出）都记进后续记录的 `attempts`，流转记录里有对应的 `followup` 变化。
+- **规则写进配置**：`monitoring.attribution.max_rollbacks`（一次事故最多回滚几次；没写这一项的旧配置是 1，和以前一样；新模板是 2）、`monitoring.attribution.window_hours`（归因的时间窗口；没写时用原来的 `monitoring.health.attribute_within_hours`，默认 24）。配置写错了每次 health check 一开始就报错，不等到出事故的那一刻。
+- **只回滚有被确认过的回滚方案的发布**（`release.rollback_plan_problem`：这个变更最近一次发布确认是批准，确认的就是线上的那个提交；只看状态，不读 git）。第一个嫌疑没有的：不回滚，交给人（`no_rollback_plan`）。
+- **判不准时不乱回滚**：窗口之内没有发布 → 按基础设施故障交给人（和以前一样）；回滚到上限仍没恢复、下一个嫌疑超出窗口或没有被确认过的回滚方案 → 按“可能不是发布引起的”交给人（`not_recovered`）。
+- **自动修复挂在“回滚它之后恢复了”的那一次发布上**：后续记录的 `change`、`commit` 改成它，修复变更从它的提交（或包含它的主干）切出，修复上线后收尾的也是它。之前回滚掉、回滚之后没恢复的那些变更停在 deploy 并暂停，原因写明“回滚它之后服务没有恢复……可能不是它引起的，由人决定是否重新发布”。
+- **5 分钟的目标两种算法都报告**：`aipm health report` 的每次事故有 `seconds_to_first_rollback`（判定到第一次回滚做完）和 `seconds_to_recover`（判定到恢复可用），汇总有 `met.recovery`（按恢复算）和 `first_rollback.met`（按第一次回滚算）；文字报告里两样都写。
+- 监控项判定的事故只回滚那个监控项所属的变更（监控项是它的成功标准），不逐个往前。
+
+### 25.3 成功标准的跟踪覆盖所有通道（D2）
+
+以前监控项只在带 maintain 阶段的通道、只在观察期内有效：minor、hotfix 上线的东西没有成功标准的跟踪。现在 `maintain.run_monitor` 对没有 maintain 阶段的通道也检查：变更已完成（发布命令成功过；被回滚的会回到 deploy，不在这里）、追溯链里登记了监控项、还没有观察期的结论，并且还在观察期内（从发布命令成功的时间算，长度和带 maintain 的一样），或者之前已经检查过、观察期刚结束（`maintain.tracked_after_release`）。
+
+- 突破事故阈值：和带 maintain 的通道一样判定事故、回滚、建修复（25.1 的同一条路）。
+- 观察期结束：记下每条成功标准的结论（`status.yaml` 的 `outcome`），没达成的生成信号；变更仍是“已完成”，不可度量的标准不等人评估（这些通道发布时就不要求评估人）。“已完成”的含义不变。
+- 升级之前就完成、观察期早就过了、从来没被检查过的旧变更不补查，不会在升级后突然生成一批“没达成”的信号。
+
+### 25.4 编号不撞（A6）
+
+以前变更、信号、候选的编号是本地最大值加一：共用一个远端的两台机器同时各建一个，会得到同一个编号，各自往下做，推送时才撞上（变基冲突）。现在（`ids.py`）：
+
+- **没有配置远端**（`state.remote`、`remote.name` 都空）：和以前完全一样，不碰网络。
+- **配置了远端：编号在远端占住之后才用**。占用是往远端推一个引用 `refs/aipm/ids/<编号>`，指向一个只属于这一次占用的提交（空的树，说明里有机器、进程、时间和随机数）。推送不强推、用 `--atomic`：远端已经有这个引用（别处先占了）就被拒绝，取回别处占过的号（`git ls-remote`）换下一个再占。两台机器同时要同一个号，只有一台推得上去：**分配时就不会相同**。新号从本地用过的（状态里的、分支上的、远端的 `chg/*`）和远端占过的最大值往后排，已有的编号照样有效。
+- **连不上远端的时候**（网络断了，或 agent 会话：会话不碰网络）：先用本机预先占好的号（`.aipm/ids/reserve.json`；能连远端时 `health check` 补 SIG、CHG，调度器启动会话之前补 SIG、CAND，各补到 `ids.reserve` 个，默认 2）；没有了就用本机号段里的号：`9` + 六位本机代号 + 四位序号（例如 `SIG-91234560001`）。本机代号从主机名、网卡地址和项目路径算出（同一台机器上的两个克隆也不同），所以不连远端也不会和别处相同。这些号在推送任何东西之前补占一次（每条命令开始时、结束时、调度器每一轮推送之前，`ids.settle`）；万一补占时发现别处已经占了同一个号（本机代号撞了，约百万分之一），**不推送任何东西**（状态、变更分支都留在本机），退出码 4，说明是哪个号，交给人：在引用它的分支、提交、测试的唯一编号推出去之前就发现了。
+- 推送编号的地方经过 `remote._push`（唯一的推送入口，不强推）；`tests/test_remote.py` 的源码扫描和实际推送的核对照样覆盖它。
+- 代价：配置了远端时，每次分配多一次 `ls-remote` 和一次推送；预先占的号在一次性的机器（CI）上用不完就空着，编号会跳号。
+- 远端要允许推 `refs/aipm/ids/*` 这类不是分支的引用（GitHub 上有 `contents: write` 的令牌可以推；没有在真实的 GitHub 上验证过）。推不上去时（例如只读的令牌）按连不上处理：用预先占好的号或本机号段，之后补占。
+
+### 25.5 归档（不变量 5）
+
+流转记录（`agents/events.jsonl`）、健康探测和事故的记录（`health/probes.jsonl`、`health/incidents.jsonl`）在状态分支上一直增长，本机的用时记录（`.aipm/timings.jsonl`）也是。`aipm archive [--before 时间 | --keep-days 天数]`（默认保留 `archive.keep_days`，35 天）把早于那个时间的、文件开头连续的一段原样搬进只增不改的分段：状态分支的 `archive/<名字>/<序号>.jsonl`（`events`、`probes`、`incidents`），用时记录在本机的 `.aipm/archive/timings/`。
+
+- **不丢东西**：分段的内容就是去掉的那几行的原字节。读的一方（`history.read`、`agents.events`、`health.probes`、`health.incidents`）按序号读完各分段再读原文件，`aipm history`、`aipm stats`、`aipm health report`（含一个月的可用率和恢复用时）看到的和归档之前一样。追加的一方（`history.append`）拿到文件锁之后核对还是不是同一个文件，归档换了文件就重新打开，不会写进被换掉的旧文件。
+- **中断**：先写好分段、再换掉原文件。中断在两者之间时原文件仍以最后一个分段的内容开头，读的时候跳过这一段，不会读到两遍；下一次归档接着把它去掉。
+- **核对照样成立，跨归档的边界也核对得出被改过、被截断**：`aipm verify` 的只追加核对（现在三个文件都核对）把“从开头去掉若干行，去掉的正是按顺序下一个（或几个）分段的内容”认作归档；别的去掉都是“不是只在末尾追加，也不是一次归档”。分段只能新增：状态分支的历史里改过、删过分段，工作区里提交过的分段被改、被删，都报出来。归档在状态分支的提交锁里做完并马上提交一次（“加了分段、去掉了开头”在同一个提交里），流转记录里记一条 `archived`。
+- **归档是引擎的命令**：角色会话里拒绝（和 `health check` 一样），也不在 Bash 守卫的 agent 命令清单里；记录里的执行者是 engine。
+- 定时任务的写法：例如每天一次 `aipm archive`。两台机器同时归档同一个文件会各写出一个同号的分段，推送时是变基冲突，停下交给人（和别的冲突一样）。
+
+### 25.6 退出码（不变量 8）
+
+“做完了但没推上去”和“命令出错”以前都是 2，定时任务分不出来。现在：
+
+| 退出码 | 含义 | 定时任务该怎么办 |
+|---|---|---|
+| 0 | 做完了（配置了远端时也推上去了） | 无 |
+| 1 | 做完了，结果是否定的：闸门没过、服务不可用、有事故或取数失败、还不能发布……（各命令自己的含义，和以前一样） | 按命令的含义告警（例如 health check 的 1 是服务不可用） |
+| 2 | 命令出错，没做完：参数不对、找不到项目或变更、引擎状态写不了、git 判定不了而中止、配置写错…… | 告警，要人看输出 |
+| 4 | 做完了，状态和代码已在本地提交，但没推到远端（网络、权限、和远端的提交合不上、本机分配的编号撞了） | 提醒；之后的命令会补推（编号撞了的要人处理） |
+| 5 | 1 和 4 同时：结果是否定的，而且没推上去 | 同 1，并提醒没推上去 |
+
+规则：4 加在 0、1 上；出错（2）时不加。状态分支推不上去时 `state.NotPushed`，变更分支、主干推不上去记在 `remote.unpushed()`（命令结束时重新推一次，推上去了就不算），调度器每一轮中途推不上去不让它停下、记下来。`aipm dispatch` 撞上另一个正在运行的调度器仍是 0。hook（`aipm guard ...`）的 2 是“拒绝”，是 hook 的约定，不在这张表里。常量在 `cli.EXIT_OK`、`EXIT_NO`、`EXIT_ERROR`、`EXIT_UNPUSHED`。
+
+### 25.7 git 查询偶然超时先重试
+
+以前一次偶然的 git 超时就让闸门失败、把变更交给人。现在 `repo.git_run` 对**超时**先重试（`git.timeout_retries`，默认 1 次），仍超时才按判定不了处理（`GitFailure`，第 20.4 节照旧）；**出错**（不是超时）不重试，同一个错误再来一次还是错。远端操作（取回、推送、`ls-remote`）不重试：连不上时不多等一倍（21.5）。状态分支自己的 git（`state._git`）没有改。
+
+### 25.8 已经初始化的项目怎么升级（不变量 6）
+
+`aipm upgrade [--gates]` 只读、只说明，不改项目的任何文件（`upgrade.py`）：
+
+- **配置**：`aipm.yaml` 比新模板缺了哪些配置项（连同模板里写在它上面的说明、模板里的值），项目里有、模板里没有的也列出来；`lanes.yaml` 只列模板里有、项目里没有的通道。不写的配置项引擎用代码里的默认值，新加的项默认保持以前的行为。例外（写在这里，升级时要知道）：`git.timeout_retries` 没写时是 1（超时重试一次）；第 25.3 节的发布之后的跟踪对旧变更也生效（只对还在观察期内的，见 25.3）；配置了远端时编号的占用（25.4）不需要配置就生效。
+- **模板**：`aipm.yaml`、`lanes.yaml`、`prompts/*.md` 和新模板不一样的，把新模板放到 `.aipm/upgrade/` 下同样的路径（`.aipm/` 被 git 忽略，不弄脏主检出），给出对比的命令（`diff -u prompts/dev.md .aipm/upgrade/prompts/dev.md`），让人自己合并。项目改过的文件不覆盖，没改过的也不覆盖：主检出里的文件只由人改（它们是 AI 配置，改了要过 `R3`）。
+- **审批人名单和签名的设置**（`approvals`）一个字都不碰，缺的项只列出来、标明由人决定。
+- **进行中的变更**：`status.yaml`、`trace.yaml` 对不对得上新版本的格式（对不上时 `G0` 会失败，说明先改好再接着这个阶段）；加 `--gates` 时对每个进行中的变更运行它现在这个阶段的闸门（只看，不记录、不推进；会运行检查命令），没过的写明“这个阶段要按新版本的要求重做这几项（闸门编号），之后照常提交”；都过了的写“可以接着做，不用重做”。
+
+### 25.9 安装包能独立运行（A8）
+
+以前安装包里不带模板和 schema，引擎只能从源码目录运行。现在：
+
+- 打包用只依赖标准库的构建后端 `build_backend/aipm_build.py`（`pyproject.toml` 的 `build-backend = "aipm_build"`、`backend-path`、`requires = []`）：没有网络、装不了第三方包时也能离线打包（`pip wheel --no-build-isolation --no-index --no-deps -w dist .`）。setuptools 换掉了：它本身要下载，在装不了包的机器上打不了包。
+- wheel 里是 `aipm/` 的代码加上包数据 `aipm/_data/templates/`、`aipm/_data/schemas/`（模板、schema、角色的提示词、CI 模板、平台命令的写法），元数据和命令 `aipm` 从 `pyproject.toml` 读。sdist 带源码、模板、schema 和这个构建后端。`pip install -e` 也支持（一个指向 `src/` 的 `.pth`）。
+- `repo.resource_root`：`AIPM_HOME` 优先；装好的包里是 `aipm/_data/`；从源码目录运行时是源码仓库的根目录。
+- 验证到哪一步：在本机离线用 `pip wheel` 打出包，`pip --python <新的 venv> install --no-index --no-deps` 装进一个新建的、不含源码的 venv（依赖 pyyaml、jsonschema 借用开发用的 venv 的 site-packages：这里装不了第三方包），在一个不含源码的目录里用装好的 `aipm` 走了 `init`、`new`、`status`、`check`、`upgrade`、`verify`；`tests/test_operations.py` 每次测试都用构建后端打出 wheel，解到一个目录，在不含源码的目录里用它 `init`、建变更、写需求、`submit`、签名 `approve`、`verify`，并核对 `aipm` 是从解出的目录导入的、资源目录是包里的 `_data`。**没有验证的**：从 PyPI 之类的索引装依赖（这里装不了），以及 Python 3.10（没有 `tomllib`，构建后端用一个只认 `[project]` 字符串和字符串数组的简单解析）。
+
+### 25.10 真实 agent 的脚本
+
+`scripts/run_real_change.py`、`scripts/verify_real_agent.py` 按现在的流程更新：独立审查（spec、技术方案、代码三个出口由引擎自己请求 reviewer；`verify_real_agent.py` 准备项目时扮演 reviewer 逐条给结论再结束一轮）、工作单元（调度器按单元开会话）、变异检查和两项可配置的检查（和示例场景同一份项目级脚本）、测试命令写逐用例的结果、审批人用固定的名字（不再写本机的用户名）。`--claude` 必须写 claude 可执行文件的完整路径（有的机器上它不在 PATH 上），脚本和文档里不再有从 PATH 里找的写法。两个脚本都加了 `--check-only`：只建项目、走到第一次启动会话之前，不启动 agent。**这里只做到 `--check-only` 跑通、没有语法和配置的错**；接上真实 agent 的运行要人在自己的终端里做。
+
+### 25.11 新增的配置项和命令
+
+| 配置 | 默认（没写时） | 新模板 | 作用 |
+|---|---|---|---|
+| `monitoring.attribution.max_rollbacks` | 1 | 2 | 一次事故最多逐个回滚几次发布（25.2） |
+| `monitoring.attribution.window_hours` | `monitoring.health.attribute_within_hours`（24） | 不写 | 归因的时间窗口（25.2） |
+| `git.timeout_retries` | 1 | 1 | git 查询超时之后再试几次（25.7） |
+| `ids.reserve` | 2 | 不写 | 配置了远端时本机预先占几个号（25.4）；0 表示不预先占 |
+| `archive.keep_days` | 35 | 不写 | `aipm archive` 不给时间时保留最近几天（25.5） |
+
+| 命令 | 调用方 | 作用 |
+|---|---|---|
+| `aipm archive [--before 时间] [--keep-days 天]` | 定时任务、人（agent 会话里拒绝） | 归档只追加的记录（25.5） |
+| `aipm upgrade [--gates]` | 人（agent 会话里拒绝） | 升级说明：缺的配置项、新模板放进 `.aipm/upgrade/`、进行中的变更要重做哪一步（25.8） |
+
+新增的状态字段：`status.yaml` 的 `rollback_pending`、发布记录的 `incident`（`schemas/status.schema.json`）；事故的后续记录的 `attempts`、`attribution`、`released_at`、`first_rollback_at`、`alerted_at`、`fix_creating`；健康探测的进行中的事故的 `first_rollback_at`、`rollbacks`；结局的原因新增 `rollback_interrupted`、`no_rollback_plan`。
+
+### 25.12 不变量和测试
+
+| 不变量 | 怎么保证 | 测试 |
+|---|---|---|
+| 1. 事故处理中断之后能接上，不会悄悄停下；回滚命令不在不确定时再执行 | `steps`、开始记录（`incident.begin`/`finish_begin`）、`rollback_pending` 和回滚锁（`release.rollback`/`abandon`/`running`）、`_resume_incidents`、`_drive_incident`、修复的认领（`_after_auto_rollback`）、`incident.lock` | `tests/test_resume.py`：`test_every_step_is_covered`（步骤表和源码里的调用对得上）、`test_health_check_interrupted_at_each_step_is_finished_or_handed_over`（16 步逐个中断：做完了或交给人并提醒，回滚命令的执行次数 0 或 1，修复只建一个，`aipm verify` 通过）、`test_monitor_run_interrupted_at_each_step_is_finished_or_handed_over`（14 步）、`test_a_rollback_killed_while_its_command_runs_is_not_run_again`（真的子进程，回滚脚本 `kill -9` 运行 aipm 的进程）、`test_a_human_rollback_interrupted_is_handed_over_by_the_next_probe`、`test_a_second_rollback_while_one_is_running_does_not_execute`；原有的 `tests/test_git_failure.py` 的回滚途中判定不了的三个测试照样通过 |
+| 2. 归因和回滚的规则写进配置，判不准时不乱回滚 | `health.attribution`、`next_suspect`、`release.rollback_plan_problem`、`_drive_incident` 的逐个回滚 | `tests/test_attribution.py`：`test_newest_first_until_recovered_and_the_fix_goes_to_the_one_that_recovered`（含两种 5 分钟的报告）、`test_max_rollbacks_stops_and_hands_over`、`test_an_older_release_outside_the_window_is_not_rolled_back`、`test_a_release_without_a_confirmed_rollback_plan_is_not_rolled_back`、`test_attribution_config_is_validated` |
+| 3. 成功标准的跟踪覆盖所有通道 | `maintain.tracked_after_release`、`monitor_change(keep_done=True)` | `test_a_minor_change_is_watched_after_release_and_a_breach_is_rolled_back_and_fixed`、`test_after_the_window_the_conclusion_is_recorded_and_the_change_stays_done`、`test_old_done_changes_are_not_back_checked_after_an_upgrade` |
+| 4. 编号不撞 | `ids.allocate`/`claim`/`top_up`/`settle`；`state.begin`、`finish`、`checkpoint` 推送之前补占 | `tests/test_ids.py`（两个克隆加一个裸仓库）：`test_two_machines_creating_changes_at_the_same_time_get_different_numbers`、`test_signals_and_candidates_too`、`test_numbers_from_before_are_kept_and_new_ones_continue_after_them`、`test_offline_numbers_come_from_the_reserve_then_from_this_machines_own_range`、`test_agent_sessions_do_not_touch_the_network_for_numbers`、`test_a_clash_in_this_machines_range_stops_pushing_and_is_handed_over`、`test_without_a_remote_numbers_are_local_and_no_network_is_touched` |
+| 5. 归档不丢东西、不破坏核对 | `archive.py`、`history._append_only`、读的一方经过 `archive.read` | `tests/test_operations.py`：`test_archive_keeps_everything_readable_and_verifiable`、`test_a_month_of_availability_is_still_computable_after_archiving`、`test_editing_an_archived_segment_is_caught`、`test_truncating_or_deleting_an_archived_segment_is_caught`（2 种）、`test_dropping_old_records_without_a_matching_segment_is_caught`、`test_archive_interrupted_between_the_segment_and_the_trim_reads_once_and_finishes_later`、`test_role_sessions_cannot_archive` |
+| 6. 能升级，而且不会被悄悄改掉 | `upgrade.py` 只写 `.aipm/upgrade/` | `test_upgrade_reports_gaps_stages_new_templates_and_changes_nothing`、`test_upgrade_says_which_step_an_in_progress_change_must_redo`、`test_upgrade_with_gates_names_the_failing_gates_of_the_current_stage` |
+| 7. 安装包能独立运行 | `build_backend/aipm_build.py`、`repo.resource_root` | `test_the_wheel_carries_templates_schemas_and_prompts`、`test_the_installed_package_runs_without_the_source_tree` |
+| 8. 退出码分得清 | `cli.EXIT_*`、`state.NotPushed`、`remote.unpushed` | `test_exit_codes_are_documented_and_distinct`、`test_exit_codes_for_done_negative_error`、`test_done_but_not_pushed_is_4_and_negative_and_not_pushed_is_5`；git 的重试：`test_a_git_timeout_is_retried_once_then_judged`、`test_retries_are_configurable`、`test_a_gate_survives_one_slow_git_query` |
+| 9. 已有的不变量不破 | 守卫没有放宽（`AGENT_AIPM` 没加东西）；签名、`policy.py`、`checks.run` 的唯一入口、独立审查、工作单元没改；远端只多了编号的占用，仍经过唯一的推送入口、不强推；新的状态变化都经过保存函数 | 原有的全部测试（改了的两处见审查报告的处理记录）；`tests/conftest.py` 的 `_record_matches_state` 对新测试同样核对（归档之后也从分段读） |
+
+### 25.13 还没解决的、这一批不做的
+
+这一批**不做**（记录在这里，留给之后）：
+- 操作系统级的隔离（下一批）：放行的程序执行 agent 写的代码时，守卫管不到（14.5）；deploy 阶段调度器每轮运行 releaser 写的回滚演练命令（`R5`）的问题也等它。
+- 把其余人的动作（L3、L4 变更请求的裁决、`aipm answer`、`resume`……）接到代码托管平台上（21.8）。
+- 减少每条命令的 git 调用次数。这一批反而加了几次：配置了远端时每次分配编号一次 `ls-remote` 和一次推送；`aipm verify` 现在核对三个文件。
+- 跨进程复用检查结果（20.7）。
+
+还没解决的：
+- 发布命令本身被中断（执行之中进程被杀）没有“开始了”的记录：下一次不会自动重试发布（调度器、人看到的是还在等发布），但也不会说明发布可能执行了一半。
+- 逐个回滚时，回滚掉、但不是原因的那些变更停在 deploy 交给人；修复从包含它们的主干切出时，修复上线会把它们的改动一起带上线，而它们的状态仍是“暂停、不在线上”，要人对一下。
+- 告警（`on_incident`）在中断于“已告警、还没记下”时会再发一次：至少一次，不是恰好一次。
+- 预先占的编号在一次性的机器上用不完就空着，编号会跳号；本机号段的号（连不上远端时用）不好看。
+- 归档用的是记录里的时间，只搬文件开头连续的一段：两台机器的记录合并后时间不按顺序的，早的那行可能留在原文件里。`audit/human.jsonl`（人的动作日志）、事故的后续记录（一个事故一个文件）不归档。
+- 升级命令不改配置，也不迁移状态：要不要采用新模板的值、怎么合并提示词，由人决定。
+- 真实 agent 的两个脚本只做到 `--check-only`（这里起不了 claude）。
 
 ## 10. 实现顺序
 

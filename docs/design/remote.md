@@ -152,7 +152,12 @@ crontab -e
 
 这台机器的 `aipm.yaml` 和主干上的一样（`state.remote: origin`）；建议 `remote.timeout_seconds` 设成 10。
 核对远端连不上时照样回滚：把这台机器的 `origin` 临时改成一个连不上的地址（`git remote set-url origin git@github.invalid:x/y.git`），
-制造一次发布引起的故障，看 `health.log`：回滚照常做了、`.aipm/state` 里有回滚的提交、输出里有“没推上去”；改回地址后下一次探测把记录推上去。
+制造一次发布引起的故障，看 `health.log`：回滚照常做了、`.aipm/state` 里有回滚的提交、输出里有“没推上去”、退出码是 5（服务不可用又没推上去；
+服务可用、只是没推上去是 4，命令出错是 2，见 `02-engine.md` 25.6）；改回地址后下一次探测把记录推上去。
+定时任务也加一行归档（例如每天一次 `aipm archive`，默认保留最近 35 天，第 25.5 节）。
+
+配置了远端时，变更、信号、候选的编号先在远端占住（往 origin 推 `refs/aipm/ids/<编号>`，第 25.4 节）：这台机器的令牌要能推这类引用，
+第一次配置时核对 `git ls-remote origin 'refs/aipm/ids/*'` 能看到新建的编号。
 
 ## 7. 两台机器
 

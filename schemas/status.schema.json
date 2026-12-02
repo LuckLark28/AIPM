@@ -486,6 +486,13 @@
           },
           "detail": {
             "type": "string"
+          },
+          "incident": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "哪次事故引起的回滚（事故信号）：中断之后接着做时据此认出这一次的结果"
           }
         }
       }
@@ -875,6 +882,42 @@
             ],
             "description": "用例（classname::name）。test 是登记的测试的编号时，这里是它的哪个用例"
           }
+        }
+      }
+    },
+    "rollback_pending": {
+      "type": "object",
+      "description": "回滚命令开始执行了、结果还没记下（02-engine.md 25.1）。看到它而没有进程在回滚：上一次回滚中断了，按回滚失败交给人，不再执行",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "by",
+        "commit"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "by": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
         }
       }
     }

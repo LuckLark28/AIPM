@@ -6,12 +6,17 @@
 1. 在一个新目录里建一个很小的真实项目（一个 Python 包和它的测试），配好 aipm、hook 和启动 agent 的命令。
 2. 以“提需求的人”的身份写好 intent（给 textkit 加一个 slugify 函数），提交并走到 design 阶段。
 3. 反复运行 aipm dispatch，让 designer、architect、reviewer、dev、test、releaser 依次或并行工作。
+   reviewer 在 design、architect、develop 三个出口各做一次独立审查（spec 对照 intent、方案对照 spec、代码对照 spec），
+   由引擎自己请求；develop 按追溯链里的工作单元（不写就是每个角色一个单元）开工作区，每个会话最多
+   agents.max_tasks_per_session 个任务。变异检查（commands.mutation）和两项可配置的检查（构建、依赖）和示例场景一样，
+   脚本写在项目的 scripts/ 里（角色写不到）。
 4. 每到需要人审批的地方停下来，把要审的内容显示出来，等你输入 y 或 n。
 5. 变更卡住、被暂停或走完时结束，并写一份过程报告。
 
-用法（在普通终端里运行，不要在沙箱里）：
+用法（在普通终端里运行，不要在沙箱里）。--claude 写 claude 可执行文件的完整路径：有的机器上 claude 不在 PATH 上
+（例如只装了桌面应用，用的是应用自带的那一个），不要写成从 PATH 里找的写法：
 
-    .venv/bin/python scripts/run_real_change.py --claude "$(which claude)"
+    .venv/bin/python scripts/run_real_change.py --claude <claude 的完整路径>
 
 脚本不会执行 agent 写的发布脚本，走到“发布已确认”就停。项目目录会保留，路径在输出里。
 """
@@ -21,7 +26,6 @@ import argparse
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +36,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src")]
 import yaml  # noqa: E402
 from aipm.release import script_path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scenario_data  # noqa: E402  变异检查、可配置的检查的脚本和配置，和示例场景同一份
 
 CHG = "CHG-0001"
 STATE = Path(".aipm") / "state"  # 引擎状态：状态分支的工作区，引擎自己提交，不在主检出的改动里
@@ -193,6 +200,11 @@ class Run:
             "（用相对路径，命令前不要加环境变量赋值）。发布和回滚脚本只在演练的临时副本里执行，不要对本仓库直接运行。\n"
             "- 这个项目由 aipm 管理流程。你的角色和任务在启动时给出，流程命令是 `aipm`。\n", encoding="utf-8")
         (self.root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")  # 否则会话跑测试留下的缓存会挡住合并
+        # 变异检查（C3）和可配置的检查（C7）的脚本：项目级的，放在角色写不到的 scripts/ 里
+        for rel, body in scenario_data.project_files(sys.executable).items():
+            if rel.startswith(f"{scenario_data.CHECK_DIR}/") and rel.endswith((".py",)) and "contract" not in rel:
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / rel).write_text(body, encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\npythonpath = src\n", encoding="utf-8")  # agent 不能在命令前设置环境变量
         # hook 不放在项目的 .claude/settings.json 里：引擎启动会话时用 --settings 指定
 
@@ -204,10 +216,14 @@ class Run:
         command = agent_command(self.args.claude, self.args.budget)
         config = self.root / "aipm.yaml"
         text = config.read_text(encoding="utf-8")
+        checks = scenario_data.check_config(sys.executable)
         for old, new in (
             ('command: ""\n  max_minutes: 30', f"command: {json.dumps(command)}\n  max_minutes: {self.args.minutes}"),
-            ('  test: ""', f"  test: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q tests')}"),
-            ('  test_report: ""', f"  test_report: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q --junitxml={{report}} {{tests}}')}"),
+            # 引擎运行的测试命令写逐个用例的结果（{report}）：偶发失败时分得出是哪个测试
+            ('  test: ""', f"  test: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} tests')}"),
+            ('  test_report: ""', f"  test_report: {json.dumps(f'PYTHONPATH=src {sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{report}} {{tests}}')}"),
+            ('  mutation: ""', f"  mutation: {json.dumps(checks['mutation'])}"),
+            ("quality_gates: []", "quality_gates:\n" + "".join(f"  - {json.dumps(g, ensure_ascii=False)}\n" for g in checks["quality_gates"])),
             ('  unit_tests: ["tests/unit/**", "tests/integration/**"]', '  unit_tests: ["tests/unit/**"]'),
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
@@ -418,17 +434,19 @@ class Run:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="用真实的 agent 跑一个完整的小变更")
-    parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径")
+    parser.add_argument("--claude", required=True, help="claude 可执行文件的完整路径（它不一定在 PATH 上）")
     parser.add_argument("--dir", help="项目建在哪里；默认在临时目录里新建")
     parser.add_argument("--budget", default="2.00", help="每次会话的费用上限（美元），默认 2.00")
     parser.add_argument("--minutes", type=int, default=15, help="每次会话的时限（分钟），默认 15")
     parser.add_argument("--max-rounds", type=int, default=20, help="最多推进多少轮，默认 20")
     parser.add_argument("--max-cost", default="10", help="整个变更在 agent 上的费用上限（美元），默认 10")
-    parser.add_argument("--approver", default=os.environ.get("USER") or "human", help="审批记录里的名字")
+    parser.add_argument("--approver", default="real-run-approver", help="审批记录里的名字（固定的名字，不用本机的用户名）")
+    parser.add_argument("--check-only", action="store_true",
+                        help="只建项目、配好、提交 intent，不启动任何 agent（检查脚本和配置本身，不需要 claude）")
     parser.add_argument("--auto-approve", action="store_true", help="遇到审批自动批准（只用于检查脚本本身）")
     args = parser.parse_args()
-    if not args.claude or not Path(args.claude).is_file():
-        print("找不到 claude 命令。用 --claude 指定它的路径。", file=sys.stderr)
+    if not args.check_only and not Path(args.claude).is_file():
+        print(f"找不到 claude：{args.claude}。用 --claude 写它的完整路径。", file=sys.stderr)
         return 2
     args.claude = str(Path(args.claude).resolve())
 
@@ -437,6 +455,13 @@ def main() -> int:
         f"整个变更上限 {args.max_cost} 美元，最多 {args.max_rounds} 轮\n")
     run.env["AIPM_GUARD_LOG"] = str(run.root / ".aipm" / "guard.log")
     run.setup()
+    if args.check_only:
+        run.aipm("approve", "--change", CHG, "--by", args.approver)  # 扮演人批准 intent，看下一步会启动谁
+        plan = run.aipm("dispatch", "--dry-run", "--json", check=False)
+        jobs = json.loads(plan.stdout)["rounds"][0]["jobs"] if plan.returncode == 0 else []
+        say(f"--check-only：项目和配置建好了，intent 过了 plan 的闸门并已批准；下一步会启动 {[j['role'] for j in jobs] or '（没有）'}。"
+            "没有启动 agent")
+        return 0 if plan.returncode == 0 else 1
     try:
         outcome = run.loop()
     except (KeyboardInterrupt, EOFError):

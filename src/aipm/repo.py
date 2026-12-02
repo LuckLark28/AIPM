@@ -29,9 +29,13 @@ class AipmError(Exception):
 
 
 def resource_root() -> Path:
-    """模板和 schema 所在目录。M1 从引擎源码仓库读取，可用 AIPM_HOME 覆盖。"""
+    """模板和 schema 所在目录（下面有 templates/、schemas/）。AIPM_HOME 优先；装好的包里是 aipm/_data/（包数据，
+    审查报告 A8）；从源码目录运行（含 pip install -e）时是源码仓库的根目录。"""
     env = os.environ.get("AIPM_HOME")
-    return Path(env) if env else Path(__file__).resolve().parents[2]
+    if env:
+        return Path(env)
+    packaged = Path(__file__).resolve().parent / "_data"
+    return packaged if (packaged / "schemas").is_dir() else Path(__file__).resolve().parents[2]
 
 
 def find_work_root(start: Path | None = None) -> Path:
@@ -224,6 +228,7 @@ def schema_errors(data, name: str) -> list[str]:
 #           不能被当成“没有”，更不能当成通过或跳过（闸门把它记为失败，见 gates.run）。
 
 GIT_TIMEOUT = 60.0  # 秒。aipm.yaml 的 git.timeout_seconds；Project 建立时按它设置
+GIT_RETRIES = 1     # 超时之后再试几次（git.timeout_retries）。只对超时：出错不重试（第 25.7 节）
 # 致命错误里表示“不存在”的说法（git 的信息用 LC_ALL=C 取英文的）。不在这里的致命错误一律算判定不了
 _ABSENT = re.compile(r"not a git repository|unknown revision|bad revision|not a valid object name|invalid object name|"
                      r"needed a single revision|does not exist in|exists on disk, but not in|no such path|bad object|"
@@ -244,10 +249,14 @@ class GitFailure(AipmError):
         super().__init__(f"git 查询判定不了：{self.query[:200]} {what}")
 
 
-def set_git_timeout(seconds) -> None:
-    global GIT_TIMEOUT
+def set_git_timeout(seconds, retries=None) -> None:
+    global GIT_TIMEOUT, GIT_RETRIES
     try:
         GIT_TIMEOUT = max(1.0, float(seconds))
+    except (TypeError, ValueError):
+        pass
+    try:
+        GIT_RETRIES = max(0, int(1 if retries is None else retries))
     except (TypeError, ValueError):
         pass
 
@@ -261,17 +270,25 @@ def _spawn_git(argv: list[str], *, input=None, binary: bool = False, timeout: fl
 
 
 def git_run(root: Path, *args: str, input=None, binary: bool = False, timeout: float | None = None,
-            env: dict | None = None) -> subprocess.CompletedProcess:
+            env: dict | None = None, retries: int | None = None) -> subprocess.CompletedProcess:
     """运行一条 git 命令，返回 CompletedProcess，退出码由调用方看（合并冲突、撤销不存在的合并这类是正常的结果）。
-    超时、git 起不来、被信号结束时抛 GitFailure：那不是任何一种回答。"""
+    超时、git 起不来、被信号结束时抛 GitFailure：那不是任何一种回答。
+
+    超时先重试（git.timeout_retries，默认 1 次）：一次偶然的超时（机器忙、文件系统卡了一下）不该让闸门失败、把变更交给人。
+    重试仍超时才按判定不了处理。出错（不是超时）不重试：同一个错误再来一次还是错。远端操作传 retries=0（连不上时不多等一倍）。"""
     argv = ["git", "-C", str(root), *args]
     limit = timeout or GIT_TIMEOUT
-    try:
-        r = _spawn_git(argv, input=input, binary=binary, timeout=limit, env=env)
-    except subprocess.TimeoutExpired:
-        raise GitFailure(args, "timeout", timeout=limit) from None
-    except OSError as e:
-        raise GitFailure(args, "error", f"git 起不来：{e}") from None
+    left = GIT_RETRIES if retries is None else max(0, retries)
+    while True:
+        try:
+            r = _spawn_git(argv, input=input, binary=binary, timeout=limit, env=env)
+            break
+        except subprocess.TimeoutExpired:
+            if left <= 0:
+                raise GitFailure(args, "timeout", timeout=limit) from None
+            left -= 1
+        except OSError as e:
+            raise GitFailure(args, "error", f"git 起不来：{e}") from None
     if r.returncode < 0:
         raise GitFailure(args, "error", f"被信号 {-r.returncode} 结束")
     return r
@@ -334,7 +351,8 @@ class Project:
     def __post_init__(self) -> None:
         # git 查询的超时（aipm.yaml 的 git.timeout_seconds）。每条命令开始时建一次 Project，按主检出的配置设置
         try:
-            set_git_timeout(((self.config.get("git") or {}).get("timeout_seconds")) or 60)
+            conf = self.config.get("git") or {}
+            set_git_timeout(conf.get("timeout_seconds") or 60, conf.get("timeout_retries"))
         except (OSError, yaml.YAMLError, AttributeError):
             pass
 
@@ -375,10 +393,15 @@ class Project:
         return sorted(p.name for p in d.iterdir() if (p / "status.yaml").is_file() and CHANGE_ID.match(p.name))
 
     def next_change_id(self) -> str:
-        # 已有的变更分支也算上（取消后保留的、别处建了还没同步状态的），新变更不会和它们撞号
+        # 已有的变更分支也算上（取消后保留的、别处建了还没同步状态的、远端的），新变更不会和它们撞号。
+        # 配置了远端时编号在远端占住之后才用（ids.py，审查报告 A6）
+        from . import ids  # 避免循环导入
+        return ids.allocate(self, "CHG", self.used_change_ids())
+
+    def used_change_ids(self) -> list[str]:
         listed = git(self.root, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/chg/") if self.uses_git else None
-        nums = [int(m.group(1)) for c in [*self.change_ids(), *(listed or "").split()] if (m := CHANGE_ID.match(c))]
-        return f"CHG-{(max(nums) + 1 if nums else 1):04d}"
+        remote = git(self.root, "for-each-ref", "--format=%(refname:lstrip=4)", "refs/remotes/*/chg/*") if self.uses_git else None
+        return [*self.change_ids(), *(listed or "").split(), *(remote or "").split()]
 
     def change(self, change_id: str) -> "Change":
         if not (self.state_root / "changes" / change_id / "status.yaml").is_file():

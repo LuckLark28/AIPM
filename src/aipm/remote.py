@@ -26,6 +26,7 @@ from .repo import Change, GitFailure, Project, git_run
 PUSH_ATTEMPTS = 3
 GATE = "远端"  # 暂停时写的“哪件事”
 _down: set[str] = set()  # 这条命令里已经连不上的远端：之后的远端操作跳过
+_unpushed: list[str] = []  # 这条命令里没推上去的（变更分支、主干）：命令结束时退出码加 4（第 25.6 节）
 
 
 def settings(project: Project) -> dict:
@@ -44,6 +45,12 @@ def enabled(project: Project) -> bool:
 def reset() -> None:
     """一条命令开始：之前连不上的远端再试一次。"""
     _down.clear()
+    _unpushed.clear()
+
+
+def unpushed() -> list[str]:
+    """这条命令最后一次推送时没推上去的（finish 重新推之前会清空，补推成功就不算）。"""
+    return list(_unpushed)
 
 
 def mark_down(name: str) -> None:
@@ -66,13 +73,13 @@ def _refspec(src: str, dst: str) -> str:
     return spec
 
 
-def _net(project: Project, *args: str) -> subprocess.CompletedProcess | str:
-    """一次远端操作。超时、git 起不来时返回说明（字符串）：判定不了，不是任何一种回答。"""
-    name, limit = settings(project)["name"], settings(project)["timeout"]
+def _net(project: Project, *args: str, name: str | None = None) -> subprocess.CompletedProcess | str:
+    """一次远端操作。超时、git 起不来时返回说明（字符串）：判定不了，不是任何一种回答。name：哪个远端（默认 remote.name）。"""
+    name, limit = name or settings(project)["name"], settings(project)["timeout"]
     if is_down(name):
         return f"这条命令里 {name} 已经连不上，跳过"
     try:
-        return git_run(project.root, *args, timeout=limit)
+        return git_run(project.root, *args, timeout=limit, retries=0)  # 远端的超时不重试：连不上时不多等一倍
     except GitFailure as e:
         mark_down(name)
         if e.kind == "timeout":  # 这里的超时是 remote.timeout_seconds，不是 git.timeout_seconds
@@ -80,9 +87,12 @@ def _net(project: Project, *args: str) -> subprocess.CompletedProcess | str:
         return str(e)
 
 
-def _push(project: Project, src: str, dst: str) -> subprocess.CompletedProcess | str:
-    """引擎唯一的代码推送：不强推、不跑本机的 pre-push 钩子。"""
-    return _net(project, "push", "-q", "--no-verify", settings(project)["name"], _refspec(src, dst))
+def _push(project: Project, src: str, dst: str, *more: tuple[str, str], name: str | None = None,
+          atomic: bool = False) -> subprocess.CompletedProcess | str:
+    """引擎唯一的代码推送（和编号的占用）：不强推、不跑本机的 pre-push 钩子。more：再推几个引用（atomic 时要么都成、要么都不成）。"""
+    target = name or settings(project)["name"]
+    specs = [_refspec(src, dst), *(_refspec(a, b) for a, b in more)]
+    return _net(project, "push", "-q", "--no-verify", *(["--atomic"] if atomic else []), target, *specs, name=target)
 
 
 def _ref(project: Project, ref: str) -> str | None:
@@ -236,6 +246,7 @@ def finish(project: Project) -> list[str]:
     """命令结束（不论成败，agent 会话除外）：推送本地比远端新的变更分支，以及发布过、还没推上去的主干。返回说明。"""
     if not enabled(project):
         return []
+    _unpushed.clear()  # 这里把该推的都再推一次：之前没推上去、这次推上去了的不算
     notes = []
     for step in (push_changes, push_trunk):
         try:
@@ -279,6 +290,7 @@ def push_change(project: Project, change: Change) -> list[str]:
 
 
 def _not_pushed(cid: str | None, branch: str, name: str, why: str) -> str:
+    _unpushed.append(branch)
     return (f"没推上去：{(cid + ' 的') if cid else ''}{branch} 没有推到 {name}（{why[-300:]}）。"
             "本地的提交还在，下一条人或 CI 的引擎命令会再推")
 
@@ -308,6 +320,7 @@ def push_trunk(project: Project) -> list[str]:
     # 都在本地主干上：最新的那个包含其余的（分不出时取最后发布的那个）
     target = next((c for c in waiting if all(_contains(project, o, c) for o in waiting)), waiting[-1])
     if theirs and not _contains(project, theirs, target):
+        _unpushed.append(base)
         return [f"主干没推上去：{name} 上的主干 {base}（{theirs[:10]}）不在要推的发布 {target[:10]} 的历史里。"
                 "引擎不强推，需要人决定（可能别处直接改了远端的主干）"]
     for _ in range(PUSH_ATTEMPTS):
@@ -324,6 +337,7 @@ def push_trunk(project: Project) -> list[str]:
         if theirs and _contains(project, target, theirs):
             return []  # 别处已经推了同一个（或更新的）发布
         if theirs and not _contains(project, theirs, target):
+            _unpushed.append(base)
             return [f"主干没推上去：{name} 上的主干 {base} 在这期间前进到了 {theirs[:10]}，不在要推的发布 {target[:10]} 的历史里。"
                     "引擎不强推，需要人决定"]
     return [_not_pushed(None, f"主干 {base}", name, f"试了 {PUSH_ATTEMPTS} 次都被拒绝")]

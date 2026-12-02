@@ -1,6 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+# 只用标准库的构建后端（build_backend/aipm_build.py）：没有网络、装不了第三方包时也能离线打包
+#   pip wheel --no-build-isolation --no-index --no-deps -w dist .
+# 模板、schema、提示词作为包数据打进 aipm/_data/，装好的包不依赖源码目录（审查报告 A8，02-engine.md 25.9）
+requires = []
+build-backend = "aipm_build"
+backend-path = ["build_backend"]
 
 [project]
 name = "aipm"
@@ -14,9 +18,6 @@ dev = ["pytest>=8", "pytest-xdist>=3"]
 
 [project.scripts]
 aipm = "aipm.cli:main"
-
-[tool.setuptools.packages.find]
-where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

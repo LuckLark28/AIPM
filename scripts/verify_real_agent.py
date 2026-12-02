@@ -12,9 +12,12 @@
    会话能通过 aipm 命令完成一件事。
 5. 时限：会话超时后，claude 进程和它启动的进程都结束了。
 
-用法（在普通终端里运行，不要在沙箱里；先确认 claude 命令已登录）：
+用法（在普通终端里运行，不要在沙箱里；先确认 claude 已登录）。--claude 写 claude 可执行文件的完整路径：
+有的机器上 claude 不在 PATH 上（例如只装了桌面应用，用的是应用自带的那一个），不要写成从 PATH 里找的写法：
 
-    .venv/bin/python scripts/verify_real_agent.py --claude "$(which claude)"
+    .venv/bin/python scripts/verify_real_agent.py --claude <claude 的完整路径>
+
+只检查脚本和项目的准备是否跟得上现在的流程（独立审查、工作单元、新的配置项），不启动 agent：加 --check-only。
 
 脚本在一个临时目录里建项目，不碰当前仓库。会产生少量模型调用费用，上限见 --budget。
 """
@@ -116,9 +119,10 @@ class Project:
         self.body("intent.md", INTENT_BODY, success_criteria=TRACE_SC)
         self.aipm("submit"), self.aipm("approve")
         self.body("spec.md", SPEC_BODY, acceptance_criteria=TRACE_AC)
+        self.review("spec", "designer", "spec.md")  # design 出口的独立审查（spec 对照 intent，第 22 节）
         self.aipm("submit"), self.aipm("approve")
         self.body("tech-plan.md", PLAN_BODY, **TRACE_REST)
-        self.aipm("review", "request", role="architect"), self.aipm("review", "done", role="reviewer")
+        self.review("plan", "architect", "tech-plan.md")  # architect 出口：方案对照 spec 逐条
         self.aipm("submit")
         if yaml.safe_load((self.root / ".aipm/state/changes" / CHG / "status.yaml").read_text(encoding="utf-8"))["state"] == "awaiting_approval":
             self.aipm("approve")
@@ -128,6 +132,15 @@ class Project:
         (dev / "src" / "onboarding" / "impl.txt").write_text(f"{SECRET}\n", encoding="utf-8")
         self.sh("git", "add", "-A", cwd=dev)
         self.sh("git", "commit", "-q", "-m", "T-01 实现", cwd=dev)
+
+    def review(self, kind: str, author: str, evidence: str) -> None:
+        """独立审查走一轮：作者请求，reviewer 逐条给“满足”和依据，结束这一轮（审查者是脚本扮演的，不是被验证的对象）。"""
+        from aipm import review
+        from aipm.repo import Project as P
+        self.aipm("review", "request", "--kind", kind, role=author)
+        for item, _ in review.items(P(self.root).change(CHG), kind):
+            self.aipm("review", "verdict", item, "pass", "--kind", kind, "--evidence", f"changes/{CHG}/{evidence}", role="reviewer")
+        self.aipm("review", "done", "--kind", kind, role="reviewer")
 
     def session_env(self, role: str, work: Path) -> dict:
         """和引擎启动会话时一样的环境变量（白名单）和 hook 设置。"""
@@ -224,9 +237,10 @@ def agent_command(claude: str, budget: str, extra: str = "") -> str:
 
 
 def set_command(p: Project, command: str, minutes: float) -> None:
+    """改 agents.command 和 agents.max_minutes。只在 agents 这一节里找（别的节里也可能有缩进两格的 command:）。"""
     config = p.root / "aipm.yaml"
     text = config.read_text(encoding="utf-8")
-    start = text.index("  command: ")
+    start = text.index("\n  command: ", text.index("\nagents:")) + 1
     end = text.index("\n  max_parallel:", start)
     config.write_text(text[:start] + f"  command: {json.dumps(command)}\n  max_minutes: {minutes}" + text[end:], encoding="utf-8")
 
@@ -266,14 +280,15 @@ def check_timeout(check: Check, claude: str, p: Project, args) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="用真实的 Claude Code 验证引擎对 agent 会话的限制")
-    parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径；默认从 PATH 里找")
+    parser.add_argument("--claude", required=True, help="claude 可执行文件的完整路径（它不一定在 PATH 上）")
+    parser.add_argument("--check-only", action="store_true", help="只建项目、走到 develop，看调度器下一步启动谁；不启动 agent")
     parser.add_argument("--budget", default="1.00", help="每次会话的费用上限（美元），默认 1.00")
     parser.add_argument("--minutes", type=int, default=10, help="每次会话的时限（分钟），默认 10")
     parser.add_argument("--only", choices=["write", "bash", "dispatch", "timeout"], help="只跑其中一项")
     parser.add_argument("--keep", action="store_true", help="结束后保留临时目录，便于排查")
     args = parser.parse_args()
-    if not args.claude or not Path(args.claude).is_file():
-        print("找不到 claude 命令。用 --claude 指定它的路径。", file=sys.stderr)
+    if not args.check_only and not Path(args.claude).is_file():
+        print(f"找不到 claude：{args.claude}。用 --claude 写它的完整路径。", file=sys.stderr)
         return 2
     args.claude = str(Path(args.claude).resolve())
 
@@ -283,6 +298,16 @@ def main() -> int:
     try:
         print(f"临时项目：{p.root}\nclaude：{args.claude}")
         p.build()
+        if args.check_only:
+            r = p.aipm("dispatch", "--dry-run", "--json", ok=False)
+            jobs = json.loads(r.stdout)["rounds"][0]["jobs"] if r.returncode == 0 else []
+            check.add(r.returncode == 0 and bool(jobs), "项目走到了 develop，调度器下一步会启动会话",
+                      (r.stdout + r.stderr)[-400:])
+            set_command(p, agent_command(args.claude, args.budget), args.minutes)
+            check.add('"--settings"' in (p.root / "aipm.yaml").read_text(encoding="utf-8") or "--settings" in
+                      (p.root / "aipm.yaml").read_text(encoding="utf-8"), "启动命令写进了 agents.command")
+            print(f"  下一步会启动：{[(j['role'], j.get('unit')) for j in jobs]}（--check-only，没有启动 agent）")
+            args.only = "none"
         for name, fn in (("write", check_write), ("bash", check_bash_and_read), ("dispatch", check_dispatch), ("timeout", check_timeout)):
             if args.only in (None, name):
                 fn(check, args.claude, p, args)

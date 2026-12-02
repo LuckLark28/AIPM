@@ -1051,7 +1051,8 @@ def _session_fields(project: Project, job: Job, result: dict) -> dict:
 
 
 def events(project: Project, change_id: str | None = None) -> list[dict]:
-    rows = read_jsonl(_events_file(project))
+    from . import archive  # 避免循环导入：归档了的记录也读（第 25.5 节）
+    rows = archive.read(project, "events")
     return [r for r in rows if change_id in (None, r.get("change"))]
 
 

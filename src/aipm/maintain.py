@@ -40,9 +40,20 @@ def parse_time(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def _next_id(directory: Path, prefix: str) -> str:
-    nums = [int(p.stem.split("-")[1]) for p in directory.glob(f"{prefix}-*.yaml")] if directory.is_dir() else []
-    return f"{prefix}-{(max(nums) + 1 if nums else 1):04d}"
+def used_ids(project: Project, prefix: str) -> list[str]:
+    """已经用掉的信号（SIG）或候选（CAND）编号：状态里有的，加上判定事故时预先占住、信号还没写的（health/starting/）。"""
+    directory = project.state_root / ("signals" if prefix == "SIG" else "candidates")
+    found = [p.stem for p in directory.glob(f"{prefix}-*.yaml")] if directory.is_dir() else []
+    if prefix == "SIG":
+        starting = project.state_root / "health" / "starting"
+        found += [p.stem for p in starting.glob("SIG-*.json")] if starting.is_dir() else []
+    return found
+
+
+def new_id(project: Project, prefix: str) -> str:
+    """下一个信号或候选的编号。调用方拿着 project_lock。配置了远端时编号在远端占住（ids.py，审查报告 A6）。"""
+    from . import ids  # 避免循环导入
+    return ids.allocate(project, prefix, used_ids(project, prefix))
 
 
 def _save(project: Project, kind: str, item: dict) -> None:
@@ -82,9 +93,12 @@ def signal(project: Project, signal_id: str) -> dict:
 
 
 def ingest(project: Project, *, type: str, summary: str, source: str, change: str | None = None,
-           monitor: str | None = None, severity: str = "medium", at: str | None = None) -> dict:
+           monitor: str | None = None, severity: str = "medium", at: str | None = None, id: str | None = None) -> dict:
+    """记一条信号。id：判定事故时预先占住的编号（incident.begin），其余时候由这里分配。"""
     with project_lock(project):
-        item = {"id": _next_id(project.state_root / "signals", "SIG"), "type": type, "at": at or now(), "summary": summary,
+        if id and (project.state_root / "signals" / f"{id}.yaml").is_file():
+            raise AipmError(f"引擎内部错误：信号 {id} 已经存在")
+        item = {"id": id or new_id(project, "SIG"), "type": type, "at": at or now(), "summary": summary,
                 "source": source, "change": change, "monitor": monitor, "severity": severity,
                 "status": "new", "candidate": None}
         _save(project, "signal", item)
@@ -145,7 +159,7 @@ def new_candidate(project: Project, *, title: str, signal_ids: list[str], proble
             if candidate(project, cid)["status"] != "rejected":
                 raise AipmError(f"{cid} 没有被否决过。")
         item = {
-            "id": _next_id(project.state_root / "candidates", "CAND"), "created_at": now(), "created_by": created_by,
+            "id": new_id(project, "CAND"), "created_at": now(), "created_by": created_by,
             "title": title, "sources": sources,
             "related": {"changes": related_changes, "candidates": [], "previously_rejected": previously_rejected},
             "problem": problem, "proposal": proposal, "suggested_lane": lane,
@@ -266,14 +280,17 @@ def _open_incident(project: Project, change_id: str, monitor_id: str) -> dict | 
     return None
 
 
-def monitor_change(project: Project, change: Change, at: str) -> dict:
-    """检查一个处于 maintain 阶段的变更。观察期结束时给出每条成功标准的结论并关闭变更。"""
+def monitor_change(project: Project, change: Change, at: str, keep_done: bool = False) -> dict:
+    """检查一个处于 maintain 阶段的变更。观察期结束时给出每条成功标准的结论并关闭变更。
+
+    keep_done：没有 maintain 阶段的通道（minor、hotfix）发布之后的跟踪（审查报告 D2，第 25.3 节）。监控项照样取数、
+    突破事故阈值照样判定事故；观察期结束时记下结论、没达成的照样生成信号，但变更仍是“已完成”，不等人工评估。"""
     status, trace = change.status, change.trace or {}
     start = released_at(status) or status["updated_at"]
     criteria = {s["id"]: s for s in trace.get("success_criteria") or []}
     default_days = (project.config.get("monitoring") or {}).get("default_window_days", 30)
     report = {"change_id": change.id, "at": at, "released_at": start, "monitors": [], "incidents": [], "errors": [],
-              "closed": False, "outcome": None, "signals": []}
+              "closed": False, "outcome": None, "signals": [], "after_done": keep_done}
 
     by_criterion: dict[str, list[bool]] = {}
     for m in trace.get("monitors") or []:
@@ -289,8 +306,15 @@ def monitor_change(project: Project, change: Change, at: str) -> dict:
                 row["breach"] = True
                 existing = _open_incident(project, change.id, m["id"])
                 if existing is None:
-                    existing = ingest(project, type="incident", source="monitor", change=change.id, monitor=m["id"], severity="high", at=at,
-                                      summary=f"{change.id} 的 {m['id']} 突破事故阈值：当前 {value:g}，阈值 {m['slo_breach']}")
+                    # 判定事故和健康探测走同一条路（incident.begin）：先写开始记录，信号、后续记录、告警中断了也接得上
+                    from . import incident  # 避免循环导入
+                    from .release import last_deploy
+                    deployed = last_deploy(status) or {}
+                    summary = f"{change.id} 的 {m['id']} 突破事故阈值：当前 {value:g}，阈值 {m['slo_breach']}"
+                    record = incident.begin(project, source="monitor", kind="change", change=change.id, commit=deployed.get("commit"),
+                                            released_at=deployed.get("at"), detected_at=at, first_failure_at=at, detail=summary,
+                                            summary=summary, monitor=m["id"])
+                    existing = signal(project, record["signal"])
                     report["signals"].append(existing["id"])
                 report["incidents"].append(existing["id"])
         report["monitors"].append(row)
@@ -313,9 +337,13 @@ def monitor_change(project: Project, change: Change, at: str) -> dict:
         # 机器给不出结论的标准（不可度量的）留给人评估，全部有结论后才关闭
         waiting = [i for i, v in outcome.items() if v == "not_evaluated"]
         days = (project.config.get("thresholds") or {}).get("evaluation_days", 14)
+        if keep_done:  # 变更早就完成了：只记下结论，不改状态，不可度量的不等人评估（这些通道发布时就不要求评估人）
+            waiting = []
         with change.locked_status() as locked:
             locked["outcome"] = {"evaluated_at": at, "criteria": outcome, "evaluations": {}, "reminder_signal": None}
-            if waiting:
+            if keep_done:
+                pass
+            elif waiting:
                 locked["outcome"]["evaluate_by"] = (parse_time(at) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 locked["state"] = "awaiting_evaluation"
             else:
@@ -380,7 +408,11 @@ def run_monitor(project: Project, at: str | None, only: str | None = None) -> li
     for change_id in project.change_ids():
         change = project.change(change_id)
         status = change.status
-        if status["stage"] != "maintain" or only not in (None, change_id):
+        if only not in (None, change_id):
+            continue
+        if status["stage"] != "maintain":
+            if tracked_after_release(project, change, at):
+                reports.append(monitor_change(project, change, at, keep_done=True))
             continue
         if status["state"] == "in_progress":
             reports.append(monitor_change(project, change, at))
@@ -390,8 +422,32 @@ def run_monitor(project: Project, at: str | None, only: str | None = None) -> li
                             "outcome": status["outcome"]["criteria"], "signals": [reminder] if reminder else [],
                             "window_ends_at": status["outcome"]["evaluated_at"], "awaiting": pending_evaluations(change),
                             "evaluate_by": status["outcome"].get("evaluate_by")})
-    notify_incident(project, [s for r in reports for s in r["signals"] if s in r["incidents"]])
-    return reports
+    return reports  # 新的事故在判定时（incident.begin）已经运行过 on_incident
+
+
+def tracked_after_release(project: Project, change: Change, at: str) -> bool:
+    """没有 maintain 阶段的通道（minor、hotfix）发布之后，追溯链里登记的监控项同样在观察期内检查（审查报告 D2）。
+
+    条件：变更已完成（发布命令成功过，被回滚了的会回到 deploy，不在这里）、通道没有 maintain 阶段、登记了监控项、
+    还没有观察期的结论；并且还在观察期内，或者之前已经检查过（观察期刚结束、还没下结论）。升级之前就完成、
+    观察期早就过了、从来没被检查过的旧变更不补查，不会在升级后突然生成一批“没达成”的信号。"""
+    from .release import last_deploy  # 避免循环导入
+
+    status = change.status
+    if status["state"] != "done" or (status.get("outcome") or {}).get("evaluated_at"):
+        return False
+    try:
+        if "maintain" in change.lane["stages"]:
+            return False
+    except AipmError:
+        return False
+    if last_deploy(status) is None or not (change.trace or {}).get("monitors"):
+        return False
+    start = released_at(status)
+    days = max([c["metric"]["window_days"] for c in (change.trace or {}).get("success_criteria") or [] if c.get("measurable")]
+               or [(project.config.get("monitoring") or {}).get("default_window_days", 30)])
+    in_window = parse_time(at) < parse_time(start) + timedelta(days=days)
+    return in_window or (project.state_root / "signals" / "reports" / f"{change.id}.yaml").is_file()
 
 
 def notify_incident(project: Project, signal_ids: list[str]) -> None:

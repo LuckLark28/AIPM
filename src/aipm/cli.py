@@ -27,7 +27,7 @@ import io
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, workspace
+from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
 from . import develop, docs, gates, guard, lanes, md, permissions, quality, review, signing, units
@@ -35,6 +35,11 @@ from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_r
                    load_yaml, now, resource_root, sha256)
 
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
+# 退出码（docs/design/02-engine.md 25.6）。定时任务和 CI 据此告警：
+EXIT_OK = 0         # 做完了
+EXIT_NO = 1         # 做完了，结果是否定的（闸门没过、服务不可用、有事故、还不能发布……，各命令写明）
+EXIT_ERROR = 2      # 命令出错，没做完（参数不对、找不到项目、引擎状态写不了、git 判定不了而中止……）
+EXIT_UNPUSHED = 4   # 加在 0、1 上：做完了，状态和代码已在本地提交，但没推到远端（之后的命令会补推）。4 = 做完了没推上去，5 = 结果否定、没推上去
 MARK = {"pass": "通过", "fail": "失败", "skip": "跳过"}
 
 
@@ -810,6 +815,45 @@ def cmd_verify(args) -> int:
     return 1 if problems else 0
 
 
+def cmd_archive(args) -> int:
+    """把早于某个时间的只追加记录（流转记录、健康探测、事故、本机的用时记录）搬进只增不改的归档分段（第 25.5 节）。
+    读的一方照样读得到，aipm verify 照样核对只追加。定时任务和人运行；角色会话不能运行。"""
+    from . import archive
+    _refuse_sessions("archive")
+    project = Project(find_project_root())
+    if args.before:
+        try:
+            maintain.parse_time(args.before)
+        except ValueError:
+            raise AipmError(f"--before 要写成 2026-01-01T00:00:00Z 这样的时间，现在是 {args.before}")
+        before = args.before
+    else:
+        days = args.keep_days if args.keep_days is not None else ((project.config.get("archive") or {}).get("keep_days", 35))
+        try:
+            days = float(days)
+        except (TypeError, ValueError):
+            raise AipmError("aipm.yaml 的 archive.keep_days 要是天数")
+        if days < 0:
+            raise AipmError("保留的天数不能是负数")
+        before = (maintain.parse_time(now()) - __import__("datetime").timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    done = archive.run(project, before)
+    lines = [f"归档了 {before} 之前的记录：" + ("没有可以归档的" if not done else "")]
+    lines += [f"  {d['name']}：{d['lines']} 行（{d['first_at']} 到 {d['last_at']}）→ {d['segment']}" for d in done]
+    lines.append("aipm history、health report 照样读得到归档了的记录；aipm verify 照样核对只追加")
+    emit(args, {"before": before, "archived": done}, "\n".join(lines))
+    return 0
+
+
+def cmd_upgrade(args) -> int:
+    """新版本的引擎和这个项目差了什么（第 25.8 节）。只说明，不改项目的文件；新模板放进 .aipm/upgrade/ 让人合并。"""
+    from . import upgrade
+    _refuse_sessions("upgrade")
+    project = Project(find_project_root())
+    r = upgrade.report(project, args.gates)
+    emit(args, r, upgrade.text(r))
+    return 0
+
+
 def cmd_history(args) -> int:
     """流转记录原样列出：一个变更，连同顺着引用串起来的来源信号、候选、变更请求、事故和修复变更；不给 --change 时是全部。
     只是把数据列出来供人和测试核对，不汇总。"""
@@ -1498,85 +1542,315 @@ def cmd_candidate_reject(args) -> int:
     return 0
 
 
+@contextlib.contextmanager
+def _incident_lock(project: Project, wait: bool = False):
+    """同一台机器上同一时间只有一个 health check / monitor run 在判定和处理事故（第 25.1 节）：另一个进程正在回滚时，
+    不会被当成“回滚中断了”，也不会对同一次故障判定两次事故。拿不到时（wait=False）给出 False：这次只记探测结果。"""
+    path = project.root / ".aipm" / "locks" / "incident.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 def _health_check(project: Project, at: str | None = None) -> dict:
     """探测一次。连续失败到阈值时判定事故：是最近的发布引起的就自动回滚，然后马上再探测一次确认恢复；
-    恢复了就由引擎建立修复变更（第 17 节）。探测正常时，确认已经发布、还没确认的修复。"""
+    没恢复就按 monitoring.attribution 逐个回滚更早的发布（第 25.2 节）；恢复了就由引擎建立修复变更（第 17 节）。
+    探测正常时，确认已经发布、还没确认的修复。开始之前先把上一次中断了的事故处理接着做完，或交给人（第 25.1 节）。"""
     conf = health.settings(project)
-    item = health.probe(project, at)
-    out = {"probe": item, "incident": None, "notes": []}
-    current = health.open_incident(project)
-    if item["ok"]:
-        if current:
-            closed = health.close_incident(project, item["at"])
-            took = health.seconds_between(closed["detected_at"], closed["recovered_at"])
-            out["incident"] = closed
-            out["notes"].append(f"服务恢复可用。事故 {closed['signal']} 结束：从发现到恢复 {took:.0f} 秒")
-            incident.update(project, closed["signal"], recovered_at=closed["recovered_at"])
-        out["notes"] += incident.confirm_pending(project, item["at"])
-        return out
-    if current:  # 这次事故已经处置过：不重复回滚，等恢复
-        out["incident"] = current
-        out["notes"].append(f"服务仍不可用（{item['detail']}）。事故 {current['signal']} 还没有恢复")
-        return out
-    streak = health.failing_streak(project)
-    if len(streak) < conf["failures_to_alarm"]:
-        out["notes"].append(f"探测失败（{item['detail']}），连续 {len(streak)} 次；满 {conf['failures_to_alarm']} 次判定为事故")
-        return out
-
-    released = health.responsible_release(project, item["at"])
-    if released is None:
-        live = health.live_release(project)
-        why = (f"线上的版本是 {live['change_id']} 在 {live['at']} 发布的，已经超过 {conf['attribute_within_hours']} 小时" if live
-               else "引擎没有记录过发布")
-        sig = maintain.ingest(project, type="incident", source="health", severity="high", at=item["at"],
-                              summary=f"服务不可用：{item['detail']}。{why}，按基础设施故障记录，不自动回滚，需要人处理")
-        out["incident"] = health.start_incident(project, streak, None, sig["id"])
-        incident.open_record(project, signal=sig["id"], kind="infrastructure", source="health", change=None, commit=None,
-                             detected_at=item["at"], detail=item["detail"])
-        out["notes"].append(f"判定为事故 {sig['id']}：{why}，按基础设施故障记录，不自动回滚，不自动修复，交给人")
-        maintain.notify_incident(project, [sig["id"]])
-        return out
-
-    change = project.change(released["change_id"])
-    sig = maintain.ingest(project, type="incident", source="health", change=change.id, severity="high", at=item["at"],
-                          summary=f"服务不可用：{item['detail']}。线上的版本是 {change.id} 在 {released['at']} 发布的，按这次发布引起处理")
-    found = health.start_incident(project, streak, released, sig["id"])
-    incident.open_record(project, signal=sig["id"], kind="change", source="health", change=change.id, commit=released["commit"],
-                         detected_at=item["at"], detail=item["detail"])
-    out["notes"].append(f"判定为事故 {sig['id']}：线上的版本是 {change.id} 在 {released['at']} 发布的")
-    auto = (project.config.get("monitoring") or {}).get("auto_rollback", False)
-    if auto:
-        started = at or now()
-        try:
-            ok, notes, urgent = _rollback(project, change, "health", f"事故 {sig['id']}：服务不可用", sig["id"])
-        except AipmError as e:
-            # 回滚途中引擎自己出错（状态写不了、git 判定不了……）。事故已经记下，之后的探测不会再回滚：
-            # 不能只留一行错误就结束，记成回滚失败、交给人、照常发提醒
-            ok, notes, urgent = False, [f"{change.id} 的回滚没有做完，需要人马上处理：{e}"], None
-        found["rollback"] = {"ok": ok, "started_at": started, "finished_at": at or now(), "urgent": urgent}
-        health.save_open(project, found)
-        incident.update(project, sig["id"], rollback={"ok": ok, "at": found["rollback"]["finished_at"]})
-        out["notes"] += notes
-        if not ok:
-            _hand_over(project, change, sig["id"], "rollback_failed", f"回滚失败，已建立紧急变更 {urgent['hotfix']}" if urgent else "回滚失败")
-        else:  # 回滚命令成功不等于服务恢复：马上再探测一次
-            again = health.probe(project, at)
-            if again["ok"]:
-                closed = health.close_incident(project, again["at"])
+    health.attribution(project)  # 配置写错了现在就报（ValueError），不要等到出事故的那一刻
+    with _incident_lock(project) as mine:
+        notes = _resume_incidents(project, at) if mine else []
+        item = health.probe(project, at)
+        out = {"probe": item, "incident": None, "notes": notes}
+        current = health.open_incident(project)
+        if not mine:
+            out["incident"] = current
+            out["notes"].append("另一个 aipm health check 或 monitor run 正在处理事故：这次只记下探测结果，判定和处理留给它")
+            return out
+        if item["ok"]:
+            if current:
+                closed = health.close_incident(project, item["at"])
                 took = health.seconds_between(closed["detected_at"], closed["recovered_at"])
-                found = closed
-                incident.update(project, sig["id"], recovered_at=closed["recovered_at"])
-                out["notes"].append(f"回滚后服务恢复可用：从发现到恢复 {took:.0f} 秒")
-                out["notes"] += _after_auto_rollback(project, change, sig["id"], released, found["detected_at"], item["detail"])
-            else:
-                out["notes"].append(f"回滚后服务仍不可用（{again['detail']}）：可能不是这次发布引起的，需要人处理")
-                _hand_over(project, change, sig["id"], "not_recovered", f"回滚 {change.id} 之后服务仍不可用（{again['detail']}），可能不是这次发布引起的")
+                out["incident"] = closed
+                out["notes"].append(f"服务恢复可用。事故 {closed['signal']} 结束：从发现到恢复 {took:.0f} 秒")
+                incident.update(project, closed["signal"], recovered_at=closed["recovered_at"])
+            out["notes"] += incident.confirm_pending(project, item["at"])
+            return out
+        if current:  # 这次事故已经处置过：不重复回滚，等恢复
+            out["incident"] = current
+            out["notes"].append(f"服务仍不可用（{item['detail']}）。事故 {current['signal']} 还没有恢复")
+            return out
+        streak = health.failing_streak(project)
+        if len(streak) < conf["failures_to_alarm"]:
+            out["notes"].append(f"探测失败（{item['detail']}），连续 {len(streak)} 次；满 {conf['failures_to_alarm']} 次判定为事故")
+            return out
+
+        rule = health.attribution(project)
+        released, why = health.next_suspect(project, item["at"], [], rule)
+        common = dict(source="health", detected_at=item["at"], first_failure_at=streak[0]["at"], detail=item["detail"], rule=rule)
+        if released is None:
+            rec = incident.begin(project, kind="infrastructure", change=None, commit=None, released_at=None, why=why,
+                                 summary=f"服务不可用：{item['detail']}。{why}，按基础设施故障记录，不自动回滚，需要人处理", **common)
+            out["incident"] = health.open_incident(project)
+            out["notes"].append(f"判定为事故 {rec['signal']}：{why}，按基础设施故障记录，不自动回滚，不自动修复，交给人")
+            return out
+        change_id = released["change_id"]
+        rec = incident.begin(project, kind="change", change=change_id, commit=released["commit"], released_at=released["at"],
+                             summary=f"服务不可用：{item['detail']}。线上的版本是 {change_id} 在 {released['at']} 发布的，按这次发布引起处理",
+                             **common)
+        out["notes"].append(f"判定为事故 {rec['signal']}：线上的版本是 {change_id} 在 {released['at']} 发布的")
+        more, closed = _drive_incident(project, rec["signal"], at)
+        out["notes"] += more
+        out["incident"] = closed or health.open_incident(project)
+        return out
+
+
+# ---------- 事故的处理：每一步记下进度，中断之后接着做（第 25.1、25.2 节） ----------
+
+def _resume_incidents(project: Project, at: str | None = None) -> list[str]:
+    """上一次 health check / monitor run 中断了留下的事：判定写到一半的、回滚开始了没有结果的、回滚之后没做完的。
+    能接着做的做完；回滚命令执行过没有说不清的，不再执行，按回滚失败交给人并发提醒。"""
+    notes = []
+    for j in incident.starting(project):
+        notes.append(f"接着写完上一次中断的事故判定 {j['signal']}")
+        incident.finish_begin(project, j)
+    open_sigs = {r["signal"] for r in incident.records(project) if r["outcome"] == "pending"}
+    for cid in project.change_ids():
+        change = project.change(cid)
+        marker = release.interrupted(change)
+        if marker is not None and marker.get("signal") not in open_sigs:
+            notes += _abandoned_rollback(project, change, marker)
+    for r in incident.records(project):
+        if r["outcome"] == "pending" and r["kind"] == "change" and not r.get("fix_change") and r["source"] in ("health", "monitor"):
+            more, _ = _drive_incident(project, r["signal"], at)
+            if more:
+                notes += [f"接着处理上一次没做完的事故 {r['signal']}："] + [f"  {n}" for n in more]
+    return notes
+
+
+def _abandoned_rollback(project: Project, change: Change, marker: dict) -> list[str]:
+    """不属于还在处理的事故的回滚（人运行的、发布失败之后的）开始了、没有结果：记成失败，不再执行，按回滚失败交给人。"""
+    release.abandon(change, "engine", "下一次 health check 发现的，按回滚失败交给人")
+    rec = incident.load(project, marker["signal"]) if marker.get("signal") else None
+    note = (f"{change.id} 的回滚（{marker['at']} 开始，{marker['by']}）在有结果之前中断了，不知道回滚命令执行完没有："
+            "引擎不再执行一次，按回滚失败交给人")
+    if rec is not None and rec["outcome"] in incident.FINAL:
+        return [note + f"（事故 {rec['signal']} 已经交给人）"]
+    urgent = _escalate(project, change, marker.get("reason") or "回滚中断", "回滚开始执行之后进程中断，没有结果")
+    return [note, f"已记录事故 {urgent['signal']}，并建立紧急变更 {urgent['hotfix']}（hotfix 通道）"]
+
+
+def _legacy_attempts(rec: dict) -> list[dict] | None:
+    """旧版本记下的后续记录没有逐次的进度：从它的回滚结果补出来。回滚有没有执行说不清的返回 None。"""
+    rb = rec.get("rollback")
+    if not rb:
+        return None
+    return [{"change": rec["change"], "commit": rec["commit"], "released_at": rec.get("released_at"), "started_at": rb.get("at"),
+             "finished_at": rb.get("at"), "ok": rb.get("ok"), "recovered": True if rec.get("recovered_at") else None,
+             "recovered_at": rec.get("recovered_at"), "probe": None}]
+
+
+def _drive_incident(project: Project, sig: str, at: str | None = None) -> tuple[list[str], dict | None]:
+    """把一次发布引起的事故往前推：逐个回滚、每次回滚之后确认恢复了没有、恢复了建立修复，或者写明原因交给人。
+    每一步之前从后续记录读进度，做完一步就记下；从中断的地方调用它也一样（第 25.1 节）。返回（说明，结束的健康事故）。"""
+    notes, closed = [], None
+    auto = (project.config.get("monitoring") or {}).get("auto_rollback", False)
+    for _ in range(100):  # 每一圈前进一步；上限只防写错的死循环
+        rec = incident.load(project, sig)
+        if rec is None or rec["outcome"] != "pending" or rec["kind"] != "change" or rec.get("fix_change"):
+            break
+        if "attempts" not in rec:  # 旧版本记下的
+            legacy = _legacy_attempts(rec)
+            if legacy is None:
+                change = project.change(rec["change"]) if rec.get("change") in project.change_ids() else None
+                why = "旧版本的引擎记下了这次事故，没有留下回滚的进度：不知道回滚命令执行过没有，不再执行，交给人"
+                (_hand_over(project, change, sig, "rollback_interrupted", why) if change else
+                 incident.hand_over(project, sig, "rollback_interrupted", why))
+                notes.append(why)
+                break
+            rec = incident.update(project, sig, attempts=legacy)
+        attempts = list(rec.get("attempts") or [])
+        last = attempts[-1] if attempts else None
+        rule = rec.get("attribution") or health.attribution(project)
+        if last is None:
+            change = project.change(rec["change"]) if rec.get("change") in project.change_ids() else None
+            if not auto:
+                notes.append(f"没有自动回滚（monitoring.auto_rollback 未开启）。回滚：aipm rollback run --change {rec['change']} --reason \"...\"")
+                (_hand_over(project, change, sig, "auto_rollback_off", "没有开启自动回滚（monitoring.auto_rollback），也就不自动修复")
+                 if change else incident.hand_over(project, sig, "auto_rollback_off", "没有开启自动回滚（monitoring.auto_rollback）"))
+                break
+            if change is None or not rec.get("commit"):
+                incident.hand_over(project, sig, "no_release", f"{rec.get('change')} 没有成功发布的记录，不知道该修哪个提交")
+                notes.append(f"{rec.get('change')} 没有成功发布的记录：不回滚、不修复，交给人")
+                break
+            problem = release.rollback_plan_problem(change, rec["commit"])
+            if problem:
+                _hand_over(project, change, sig, "no_rollback_plan", problem)
+                notes.append(f"{problem}：不回滚，交给人")
+                break
+            _start_attempt(project, sig, {"change": rec["change"], "commit": rec["commit"], "released_at": rec.get("released_at")})
+            continue
+        if last.get("ok") is None:
+            more, ok = _roll_back_attempt(project, sig, rec, last)
+            notes += more
+            if not ok:
+                break
+            continue
+        if last.get("ok") is False:  # 回滚失败已经交给人（之前中断在交给人之前）
+            _hand_over(project, project.change(last["change"]), sig, "rollback_failed", "回滚失败")
+            break
+        if last.get("recovered") is None:
+            notes += _check_recovery(project, sig, rec, last, at)
+            continue
+        if last["recovered"]:
+            more, closed = _recovered(project, sig, rec, last, attempts)
+            notes += more
+            break
+        # 回滚了这一个，服务仍不可用：按规则回滚更早的一个，或者交给人
+        change = project.change(last["change"])
+        if len(attempts) >= rule["max_rollbacks"]:
+            why = (f"回滚了 {len(attempts)} 次（{'、'.join(a['change'] for a in attempts)}），到了 monitoring.attribution.max_rollbacks"
+                   f"（{rule['max_rollbacks']}），服务仍不可用：可能不是发布引起的")
+            notes.append(f"回滚后服务仍不可用（{last.get('probe') or ''}）：可能不是这次发布引起的，需要人处理")
+            _hand_over(project, change, sig, "not_recovered", why)
+            break
+        cand, why = health.next_suspect(project, rec["detected_at"], attempts, rule)
+        plan_problem = release.rollback_plan_problem(project.change(cand["change_id"]), cand["commit"]) if cand else None
+        if cand is None or plan_problem:
+            reason = why or plan_problem
+            notes.append(f"回滚后服务仍不可用（{last.get('probe') or ''}）：可能不是这次发布引起的，需要人处理（{reason}）")
+            _hand_over(project, change, sig, "not_recovered",
+                       f"回滚 {'、'.join(a['change'] for a in attempts)} 之后服务仍不可用，没有可以接着回滚的发布：{reason}")
+            break
+        notes.append(f"回滚 {change.id} 之后服务仍不可用：按 monitoring.attribution 接着回滚更早的发布 {cand['change_id']}（{cand['at']} 发布）")
+        _start_attempt(project, sig, {"change": cand["change_id"], "commit": cand["commit"], "released_at": cand["at"]})
+    return notes, closed
+
+
+def _start_attempt(project: Project, sig: str, target: dict) -> None:
+    """记下这一次要回滚哪个发布（还没留下“回滚开始了”）。"""
+    rec = incident.load(project, sig)
+    attempts = list(rec.get("attempts") or []) + [{
+        "change": target["change"], "commit": target["commit"], "released_at": target.get("released_at"), "started_at": now(),
+        "finished_at": None, "ok": None, "recovered": None, "recovered_at": None, "probe": None}]
+    incident.update(project, sig, attempts=attempts)
+    steps.reached("attempt")
+
+
+def _set_attempt(project: Project, sig: str, **fields) -> dict:
+    rec = incident.load(project, sig)
+    attempts = list(rec.get("attempts") or [])
+    attempts[-1] = {**attempts[-1], **fields}
+    return incident.update(project, sig, attempts=attempts)
+
+
+def _escalated_since(project: Project, change_id: str, since: str) -> dict | None:
+    """回滚失败之后已经发起过紧急处理（中断在交给人之前）：不再建第二个紧急变更。"""
+    for s in maintain.signals(project):
+        if s["type"] == "incident" and s["source"] == "engine" and s.get("change") == change_id and s["at"] >= since:
+            fixes = [c for c in project.change_ids() if s["id"] in (project.change(c).status.get("origin") or {}).get("refs", [])]
+            return {"signal": s["id"], "hotfix": fixes[0] if fixes else None, "hook_ok": None}
+    return None
+
+
+def _roll_back_attempt(project: Project, sig: str, rec: dict, last: dict) -> tuple[list[str], bool]:
+    """执行这一次的回滚，或者认出它在上一次处理里已经执行过、或者中断在执行途中。返回（说明，能不能往下走）。"""
+    change = project.change(last["change"])
+    by = rec["source"]
+    reason = f"事故 {sig}：服务不可用" if by == "health" else f"事故 {sig}"
+    result = release.recorded_result(change, sig, last["started_at"])
+    urgent = None
+    if result is None and release.pending(change):
+        if release.running(change):
+            return [f"另一个进程正在回滚 {change.id}：等它的结果，这次不再执行"], False
+        # 回滚开始了、没有结果、没有进程在做：不知道回滚命令执行完没有。不再执行一次，按回滚失败交给人
+        release.abandon(change, by, f"事故 {sig} 的处理在回滚途中中断")
+        detail = "回滚命令开始执行之后进程中断，没有结果：不知道执行完没有，引擎不再执行一次"
+        urgent = _escalated_since(project, change.id, last["started_at"]) or _escalate(project, change, reason, detail)
+        ok, notes = False, [f"{change.id} 的回滚在上一次处理中途中断了，不知道回滚命令执行完没有：不再执行一次，按回滚失败交给人",
+                            f"已记录事故 {urgent['signal']}，并建立紧急变更 {urgent['hotfix']}（hotfix 通道）"]
+        cause = "rollback_interrupted"
+    elif result is None:
+        try:
+            ok, notes, urgent = _rollback(project, change, by, reason, sig)
+        except release.RollbackBusy as e:
+            return [str(e)], False
+        except AipmError as e:
+            # 回滚途中引擎自己出错（状态写不了、git 判定不了……）。事故已经记下：不能只留一行错误就结束，记成回滚失败、交给人、照常发提醒
+            ok, notes, urgent = False, [f"{change.id} 的回滚没有做完，需要人马上处理：{e}"], None
+        cause = "rollback_failed"
+    else:  # 结果在上一次处理里记下了，之后中断了：接着做完被回滚之后的事
+        ok, cause = result["ok"], "rollback_failed"
+        notes = [f"{change.id} 的回滚在上一次处理里已经执行并记下（{'成功' if ok else '失败'}），接着做之后的步骤"]
+        if ok:
+            st = change.status
+            if not (st["state"] == "blocked" and (st.get("paused") or {}).get("gate") == handoff.ROLLBACK):
+                release.reopen(change, reason, result["commit"], sig)
+            notes += incident.after_rollback(project, change, sig)
+            agents.log_event(project, "rollback", change=change.id, ok=True, by=by, why=reason, incident=sig)
+        else:
+            urgent = _escalated_since(project, change.id, last["started_at"]) or _escalate(project, change, reason, result["detail"])
+            notes.append(f"已记录事故 {urgent['signal']}，并建立紧急变更 {urgent['hotfix']}（hotfix 通道）")
+    steps.reached("reopened")
+    finished = now()
+    rec = _set_attempt(project, sig, ok=ok, finished_at=finished)
+    incident.update(project, sig, rollback={"ok": ok, "at": finished}, first_rollback_at=rec.get("first_rollback_at") or finished)
+    if rec["source"] == "health":
+        current = health.open_incident(project)
+        if current and current["signal"] == sig:
+            current["rollback"] = {"ok": ok, "started_at": last["started_at"], "finished_at": finished, "urgent": urgent}
+            current["first_rollback_at"] = current.get("first_rollback_at") or finished
+            current["rollbacks"] = int(current.get("rollbacks") or 0) + 1
+            health.save_open(project, current)
+    steps.reached("attempt_done")
+    if not ok:
+        _hand_over(project, change, sig, cause, f"回滚失败，已建立紧急变更 {urgent['hotfix']}" if urgent and urgent.get("hotfix")
+                   else "回滚失败" if cause == "rollback_failed" else "回滚中断，不知道回滚命令执行完没有")
+    return notes, ok
+
+
+def _check_recovery(project: Project, sig: str, rec: dict, last: dict, at: str | None) -> list[str]:
+    """回滚命令成功不等于服务恢复：健康探测的事故马上再探测一次。监控项的事故没有可以马上重测的东西，回滚成功就往下走（和以前一样）。"""
+    if rec["source"] == "health":
+        again = health.probe(project, at)
+        recovered, when, detail = again["ok"], again["at"], again["detail"]
     else:
-        out["notes"].append(f"没有自动回滚（monitoring.auto_rollback 未开启）。回滚：aipm rollback run --change {change.id} --reason \"...\"")
-        _hand_over(project, change, sig["id"], "auto_rollback_off", "没有开启自动回滚（monitoring.auto_rollback），也就不自动修复")
-    out["incident"] = found
-    maintain.notify_incident(project, [sig["id"]])
-    return out
+        recovered, when, detail = True, last.get("finished_at"), ""
+    _set_attempt(project, sig, recovered=recovered, recovered_at=when if recovered else None, probe=detail[:300])
+    steps.reached("probed")
+    return [] if recovered else [f"回滚 {last['change']} 之后服务仍不可用（{detail}）"]
+
+
+def _recovered(project: Project, sig: str, rec: dict, last: dict, attempts: list[dict]) -> tuple[list[str], dict | None]:
+    """回滚了 last 之后恢复了：事故算在它头上（逐个回滚时之前回滚的那些不是原因，写明交给人），建立修复变更。"""
+    notes, closed = [], None
+    if rec["source"] == "health":
+        current = health.open_incident(project)
+        if current and current["signal"] == sig:
+            current["change"] = last["change"]
+            health.save_open(project, current)
+            closed = health.close_incident(project, last["recovered_at"])
+            took = health.seconds_between(closed["detected_at"], closed["recovered_at"])
+            notes.append(f"回滚后服务恢复可用：从发现到恢复 {took:.0f} 秒")
+    incident.update(project, sig, recovered_at=rec.get("recovered_at") or last.get("recovered_at"), change=last["change"],
+                    commit=last["commit"], released_at=last.get("released_at"))
+    steps.reached("closed")
+    for a in attempts[:-1]:  # 回滚了它们没有恢复：不是原因（或不只是它们），改动现在不在线上，由人决定是否重新发布
+        with history.engine(f"事故 {sig}：回滚 {a['change']} 之后没有恢复，之后回滚 {last['change']} 才恢复"), \
+                project.change(a["change"]).locked_status() as status:
+            if status["state"] == "blocked":
+                status["blocked_reason"] = (f"已回滚（事故 {sig}）：回滚它之后服务没有恢复，回滚更早的 {last['change']} 之后才恢复，"
+                                            "可能不是它引起的。它的改动现在不在线上，由人决定：aipm resume 重新发布，或 aipm regress / aipm cancel")
+        notes.append(f"{a['change']} 回滚之后没有恢复，不是这次事故的原因（或不只是它）：已暂停，由人决定是否重新发布")
+    at = last.get("released_at") or (release.last_deploy(project.change(last["change"]).status) or {}).get("at") or rec["detected_at"]
+    released = {"change_id": last["change"], "at": at, "commit": last["commit"]}
+    notes += _after_auto_rollback(project, project.change(last["change"]), sig, released, rec["detected_at"], rec["detail"])
+    return notes, closed
 
 
 def _hand_over(project: Project, change: Change, sig: str, cause: str, reason: str) -> None:
@@ -1610,6 +1884,12 @@ def _after_auto_rollback(project: Project, change: Change, sig: str, released: d
                f"到了上限 monitoring.incident_fix.max_auto_fixes_per_change（{conf['max_auto_fixes_per_change']}）")
         incident.hand_over(project, sig, "limit_reached", why)
         return [why + "，交给人"]
+    rec = incident.load(project, sig) or {}
+    adopted = next((c for c in project.change_ids() if (project.change(c).status.get("incident") or {}).get("signal") == sig), None)
+    if adopted:  # 上一次处理建好了修复变更，中断在挂上它之前（第 25.1 节）：挂上，不再建第二个
+        incident.update(project, sig, fix_change=adopted, fix_created_at=rec.get("fix_creating") or now())
+        steps.reached("fix_linked")
+        return [f"上一次处理已经建立了修复变更 {adopted}，已挂到事故 {sig} 上，由调度器推进"]
     rollback = release.last_rollback(change.status) or {}
     start, contains = incident.start_commit(project, released["commit"])
     found = {"signal": sig, "responsible": {"change": change.id, "commit": released["commit"], "released_at": released["at"]},
@@ -1617,6 +1897,8 @@ def _after_auto_rollback(project: Project, change: Change, sig: str, released: d
              "rollback": {"ok": True, "by": rollback.get("by") or "engine", "at": rollback.get("at") or now(),
                           "detail": (rollback.get("detail") or "")[:1000]},
              "start_commit": start, "trunk_had_bad_commit": contains}
+    incident.update(project, sig, fix_creating=now())
+    steps.reached("fix_creating")
     try:
         created = _create_change(argparse.Namespace(
             title=f"修复：{status['title']}（事故 {sig}）", origin="incident", ref=[sig], lane="hotfix",
@@ -1626,7 +1908,9 @@ def _after_auto_rollback(project: Project, change: Change, sig: str, released: d
         incident.hand_over(project, sig, "fix_not_created", f"建立修复变更失败：{e}")
         return [f"建立修复变更失败，交给人：{e}"]
     fix = created["change_id"]
+    steps.reached("fix_created")
     incident.update(project, sig, fix_change=fix, fix_created_at=now())
+    steps.reached("fix_linked")
     agents.log_event(project, "fix_created", incident=sig, change=fix, responsible=change.id, start=start, trunk_had_bad_commit=contains)
     with change.locked_status() as locked:
         if locked["state"] == "blocked":
@@ -1664,6 +1948,12 @@ def cmd_health_check(args) -> int:
         p = r["probe"]
         lines.append(f"{p['at']}  {'可用' if p['ok'] else '不可用'}（{p['ms']} 毫秒）")
         lines += [f"  {n}" for n in r["notes"]]
+    from . import ids  # 能连远端时预先占几个编号：网络断了时判定的事故、建的紧急变更也有顺序的编号（第 25.4 节）
+    try:
+        for note in ids.top_up(project, ("SIG", "CHG")):
+            print(f"提示：{note}", file=sys.stderr)
+    except AipmError as e:
+        print(f"提示：预先占编号没有成功（{e}），不影响这次探测", file=sys.stderr)
     emit(args, {"checks": results}, "\n".join(lines))
     return 0 if results[-1]["probe"]["ok"] else 1
 
@@ -1683,12 +1973,17 @@ def cmd_health_report(args) -> int:
         lines.append(f"可用率 {r['availability_percent']:g}%；不算基础设施故障 {r['availability_excluding_infrastructure_percent']:g}%"
                      f"（目标 {goal['availability_percent']:g}%，{mark(r['met']['availability'])}）")
         lines.append(f"不可用时间：发布引起 {d['change']:.0f} 秒，基础设施 {d['infrastructure']:.0f} 秒，没有归到事故的 {d['unattributed']:.0f} 秒")
-    lines.append(f"事故 {len(r['incidents'])} 次" + (f"（发布引起的恢复目标 {goal['recover_minutes']:g} 分钟，{mark(r['met']['recovery'])}）" if r["incidents"] else ""))
+    lines.append(f"事故 {len(r['incidents'])} 次" + (f"（发布引起的恢复目标 {goal['recover_minutes']:g} 分钟：按恢复可用算"
+                                                    f"{mark(r['met']['recovery'])}，按到第一次回滚做完算{mark(r['first_rollback']['met'])}）"
+                                                    if r["incidents"] else ""))
     for i in r["incidents"]:
         who = f"发布 {i['change']}" if i["kind"] == "change" else "基础设施"
         rollback = i.get("rollback")
         rolled = "没有回滚" if not rollback else ("回滚成功" if rollback["ok"] else "回滚失败")
+        if rollback and (i.get("rollbacks") or 0) > 1:
+            rolled += f"（逐个回滚了 {i['rollbacks']} 次）"
         lines.append(f"  {i['signal']}  {i['detected_at']}  {who}  {rolled}  发现用了 {secs(i['seconds_to_detect'])}，"
+                     f"到第一次回滚做完 {secs(i['seconds_to_first_rollback'])}，"
                      f"发现到恢复 {secs(i['seconds_to_recover'])}" + ("" if i["recovered_at"] else "（还没有恢复）"))
     f = r["fixes"]
     groups = (("fixed_in_time", "自动修复并达标"), ("late", "超时（修好了但超过目标，或还在修、已经超时）"),
@@ -1707,61 +2002,56 @@ def cmd_health_report(args) -> int:
 
 
 def cmd_monitor_run(args) -> int:
-    """确定性的监控：按追溯链里的监控项取数。有事故或取数失败时返回非零。"""
+    """确定性的监控：按追溯链里的监控项取数。有事故或取数失败时返回非零。
+    带 maintain 阶段的变更在观察期内；没有 maintain 阶段的通道（minor、hotfix）发布之后同样在观察期内（第 25.3 节）。"""
     _refuse_sessions("monitor run")
     project = Project(find_project_root())
-    reports = maintain.run_monitor(project, args.at, args.change)
     lines = []
-    auto_rollback = (project.config.get("monitoring") or {}).get("auto_rollback", False)
-    for r in reports:
-        lines.append(f"{r['change_id']}：观察期到 {r['window_ends_at']}")
-        fresh = [s for s in r["signals"] if s in r["incidents"]]
-        if fresh:  # 监控项判定的事故同样记后续：回滚之后由引擎建立修复变更，或写明为什么交给人
-            change = project.change(r["change_id"])
-            deployed = release.last_deploy(change.status) or {}
-            detail = "；".join(maintain.signal(project, s)["summary"] for s in fresh)
-            for s in fresh:
-                incident.open_record(project, signal=s, kind="change", source="monitor", change=change.id,
-                                     commit=deployed.get("commit"), detected_at=maintain.signal(project, s)["at"], detail=detail)
-        if fresh and auto_rollback:
-            ok, notes, urgent = _rollback(project, change, "monitor", f"事故 {', '.join(fresh)}", fresh[0])
-            r["rollback"] = {"ok": ok, "urgent": urgent}
-            lines += [f"  {n}" for n in notes]
-            for s in fresh[1:]:  # 同一次检查的几个事故是同一次发布引起的，修复只建一个，挂在第一个上
-                incident.hand_over(project, s, "merged", f"和 {fresh[0]} 是同一次发布引起的，跟着它处理")
-            if not ok:
-                incident.hand_over(project, fresh[0], "rollback_failed", f"回滚失败，已建立紧急变更 {urgent['hotfix']}" if urgent else "回滚失败")
-            elif deployed.get("commit"):
-                released = {"change_id": change.id, "at": deployed["at"], "commit": deployed["commit"]}
-                lines += [f"  {n}" for n in _after_auto_rollback(project, change, fresh[0], released,
-                                                                  maintain.signal(project, fresh[0])["at"], detail)]
-            else:
-                incident.hand_over(project, fresh[0], "no_release", f"{change.id} 没有成功发布的记录，不知道该修哪个提交")
-        elif fresh:
-            for s in fresh:
-                incident.hand_over(project, s, "auto_rollback_off", "没有开启自动回滚（monitoring.auto_rollback），也就不自动修复")
-        for w in r.get("awaiting") or []:
-            lines.append(f"  等待人工评估 {w['id']}（{w['by']}，{w['when']}）：{w['how']}")
-        for m in r["monitors"]:
-            if m["value"] is None:
-                lines.append(f"  {m['id']} → {m['measures']}  取数失败：{m['error']}")
-            else:
-                verdict = "事故" if m["breach"] else ("达标" if m["met"] else "未达标")
-                lines.append(f"  {m['id']} → {m['measures']}  当前 {m['value']:g}，目标 {m['target']}  {verdict}")
-        if r["incidents"] and "rollback" not in r:
-            lines.append(f"  事故信号：{', '.join(r['incidents'])}。回滚：aipm rollback run --change {r['change_id']} --reason \"...\"")
-        if r["closed"]:
-            lines.append("  观察期结束：" + "，".join(f"{k} {v}" for k, v in r["outcome"].items()) + "。变更已关闭")
-        elif r.get("awaiting"):
-            lines.append("  用 aipm outcome set <标准> met|not_met --note \"...\" 记录结论，全部有结论后变更才关闭")
-        new = [s for s in r["signals"] if s not in r["incidents"]]
-        if new:
-            lines.append(f"  新信号：{', '.join(new)}")
+    with _incident_lock(project, wait=True):  # 和 health check 一样：先把上一次中断了的事故处理接着做完（第 25.1 节）
+        lines += _resume_incidents(project, args.at)
+        reports = maintain.run_monitor(project, args.at, args.change)
+        auto_rollback = (project.config.get("monitoring") or {}).get("auto_rollback", False)
+        for r in reports:
+            lines += _monitor_report(project, r, auto_rollback, args.at)
     if not reports:
         lines.append("没有处于 maintain 阶段的变更。")
     lines += workspace.sweep(project)  # 观察期结束、关闭了的变更
     emit(args, {"reports": reports}, "\n".join(lines))
     return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
+
+
+def _monitor_report(project: Project, r: dict, auto_rollback: bool, at: str | None) -> list[str]:
+    lines = [f"{r['change_id']}：观察期到 {r['window_ends_at']}" + ("（发布之后的跟踪，变更已完成）" if r.get("after_done") else "")]
+    fresh = [s for s in r["signals"] if s in r["incidents"]]
+    # 监控项判定的事故和健康探测的走同一条路：判定时已经记下后续记录（incident.begin），这里回滚、建修复或写明为什么交给人
+    if fresh and auto_rollback:
+        for s in fresh[1:]:  # 同一次检查的几个事故是同一次发布引起的，修复只建一个，挂在第一个上
+            incident.hand_over(project, s, "merged", f"和 {fresh[0]} 是同一次发布引起的，跟着它处理")
+        notes, _ = _drive_incident(project, fresh[0], at)
+        lines += [f"  {n}" for n in notes]
+        rec = incident.load(project, fresh[0]) or {}
+        r["rollback"] = {"ok": (rec.get("rollback") or {}).get("ok"), "urgent": None}
+    elif fresh:
+        for s in fresh:
+            incident.hand_over(project, s, "auto_rollback_off", "没有开启自动回滚（monitoring.auto_rollback），也就不自动修复")
+    for w in r.get("awaiting") or []:
+        lines.append(f"  等待人工评估 {w['id']}（{w['by']}，{w['when']}）：{w['how']}")
+    for m in r["monitors"]:
+        if m["value"] is None:
+            lines.append(f"  {m['id']} → {m['measures']}  取数失败：{m['error']}")
+        else:
+            verdict = "事故" if m["breach"] else ("达标" if m["met"] else "未达标")
+            lines.append(f"  {m['id']} → {m['measures']}  当前 {m['value']:g}，目标 {m['target']}  {verdict}")
+    if r["incidents"] and "rollback" not in r:
+        lines.append(f"  事故信号：{', '.join(r['incidents'])}。回滚：aipm rollback run --change {r['change_id']} --reason \"...\"")
+    if r["closed"]:
+        lines.append("  观察期结束：" + "，".join(f"{k} {v}" for k, v in r["outcome"].items()) + ("。变更早已完成，只记下结论" if r.get("after_done") else "。变更已关闭"))
+    elif r.get("awaiting"):
+        lines.append("  用 aipm outcome set <标准> met|not_met --note \"...\" 记录结论，全部有结论后变更才关闭")
+    new = [s for s in r["signals"] if s not in r["incidents"]]
+    if new:
+        lines.append(f"  新信号：{', '.join(new)}")
+    return lines
 
 
 # ---------- 调度器 ----------
@@ -2051,6 +2341,12 @@ def _dispatch(args, project: Project) -> int:
             lines += [f"  等待：{w.change_id or '项目'}  {w.reason}" for w in waiting]
         if args.dry_run or not jobs:
             break
+        if any(j.kind == "agent" for j in jobs):  # 会话不碰网络：要建信号、候选时先用本机预先占好的编号（第 25.4 节）
+            from . import ids
+            try:
+                lines += [f"  {n}" for n in ids.top_up(project, ("SIG", "CAND"))]
+            except AipmError as e:
+                lines.append(f"  预先占编号没有成功（{e}）：会话要建信号、候选时用本机号段里的编号，推送之前补占")
 
         # 引擎动作先做（它们会改变接下来该启动谁），agent 会话并行
         for job in (j for j in jobs if j.kind == "engine"):
@@ -2700,6 +2996,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--change", metavar="CHG", help="只列这个变更和顺着引用串起来的对象；不给时列出全部记录")
     s.set_defaults(func=cmd_history)
 
+    s = sub.add_parser("archive", parents=[common], help="把早于某个时间的流转记录、探测和事故记录、用时记录搬进归档分段（定时任务、人；角色会话不能运行）")
+    s.add_argument("--before", metavar="时间", help="归档这个时间（UTC，2026-01-01T00:00:00Z）之前的；不给时按 --keep-days")
+    s.add_argument("--keep-days", type=float, help="保留最近几天的不归档（默认 aipm.yaml 的 archive.keep_days，35）")
+    s.set_defaults(func=cmd_archive)
+
+    s = sub.add_parser("upgrade", parents=[common], help="新版本的引擎和这个项目差了什么：缺的配置项、改了的模板（新模板放进 .aipm/upgrade/ 让人合并），进行中的变更要重做哪一步")
+    s.add_argument("--gates", action="store_true", help="对每个进行中的变更运行它现在这个阶段的闸门（只看，不记录、不推进；会运行检查命令）")
+    s.set_defaults(func=cmd_upgrade)
+
     ln = sub.add_parser("lane", help="通道").add_subparsers(dest="lane_command", required=True)
     s = ln.add_parser("verify", parents=[common, target], help="用实际改动核对通道（供 CI 调用）")
     s.add_argument("--apply", action="store_true", help="命中升级规则时直接升级")
@@ -2789,10 +3094,15 @@ def main(argv: list[str] | None = None) -> int:
             # 不论成败都提交：已经写下的状态是事实，不能留在工作区里
             if session is not None:
                 try:
-                    store.finish(session, code)
+                    unpushed = store.finish(session, code)
+                except store.NotPushed as e:  # 做完了、在本地提交了，只是没推上去：和“命令出错”分开（25.6）
+                    print(f"错误：{e}", file=sys.stderr)
+                    unpushed = True
                 except AipmError as e:
                     print(f"错误：{e}", file=sys.stderr)
-                    code = code or 2
+                    code, unpushed = code or EXIT_ERROR, False
+                if unpushed and code in (EXIT_OK, EXIT_NO):
+                    code |= EXIT_UNPUSHED
     return code
 
 

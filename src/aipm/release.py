@@ -9,13 +9,15 @@
 """
 from __future__ import annotations
 
+import fcntl
+import os
 import posixpath
 import re
 import shlex
+import socket
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-
-import yaml
 
 from . import develop, permissions, proc, workspace
 from .repo import parse_yaml, AipmError, Change, command_env, git, git_run, git_show, load_yaml, now, schema_errors
@@ -245,8 +247,98 @@ def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int
 
 def record(change: Change, action: str, ok: bool, by: str, detail: str, commit: str, reason: str = "") -> None:
     with change.locked_status() as status:
-        status.setdefault("releases", []).append(
-            {"action": action, "ok": ok, "at": now(), "by": by, "commit": commit, "reason": reason, "detail": detail[:2000]})
+        status.setdefault("releases", []).append(_entry(action, ok, by, detail, commit, reason))
+
+
+def _entry(action: str, ok: bool, by: str, detail: str, commit: str, reason: str = "", signal: str | None = None) -> dict:
+    item = {"action": action, "ok": ok, "at": now(), "by": by, "commit": commit, "reason": reason, "detail": detail[:2000]}
+    if signal:
+        item["incident"] = signal  # 哪次事故引起的回滚：中断之后接着做时据此认出这一次的结果
+    return item
+
+
+# ---------- 回滚开始了、还没有结果（02-engine.md 25.1） ----------
+# 有的回滚脚本执行两次会把出问题的版本换回来，所以“不知道执行过没有”时绝不再执行一次。执行之前在变更的状态里
+# 留下 rollback_pending（和执行之后的结果在同一个文件里，结果记下的同一次保存去掉它）；执行期间持有这台机器上这个变更的
+# 回滚锁。看到 rollback_pending 而锁没有人拿着：上一次回滚开始了、进程在有结果之前没了，按回滚失败交给人，不重试。
+
+PENDING = "rollback_pending"
+
+
+class RollbackBusy(AipmError):
+    """另一个进程正在回滚这个变更：不能再执行一次，等它的结果。"""
+
+
+def _lock_path(change: Change) -> Path:
+    return change.project.root / ".aipm" / "locks" / f"rollback-{change.id}.lock"
+
+
+@contextmanager
+def _rollback_lock(change: Change):
+    path = _lock_path(change)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RollbackBusy(f"另一个进程正在回滚 {change.id}（{path} 被占着）：不能再执行一次回滚命令，等它的结果") from None
+        yield
+
+
+def running(change: Change) -> bool:
+    """这台机器上有没有进程正拿着这个变更的回滚锁（正在回滚）。"""
+    path = _lock_path(change)
+    if not path.is_file():
+        return False
+    with path.open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return False
+
+
+def pending(change: Change) -> dict | None:
+    """回滚开始了、还没有结果的记录（没有就是 None）。"""
+    return change.status.get(PENDING)
+
+
+def interrupted(change: Change) -> dict | None:
+    """回滚开始了、没有结果，而且没有进程在做：上一次的回滚中断了，不知道回滚命令执行完没有。"""
+    found = pending(change)
+    return found if found and not running(change) else None
+
+
+def abandon(change: Change, by: str, why: str) -> dict | None:
+    """把中断了的回滚记成失败（结果不明），去掉“开始了”。不执行任何命令。返回原来的记录。"""
+    with change.locked_status() as status:
+        found = status.pop(PENDING, None)
+        if found:
+            detail = (f"回滚命令在 {found['at']} 开始执行（{found['by']}），之后进程中断，没有留下结果：不知道它执行完没有，"
+                      f"引擎不再执行一次（有的回滚脚本执行两次会换回出问题的版本）。{why}")
+            status.setdefault("releases", []).append(_entry("rollback", False, by, detail, found["commit"],
+                                                            found.get("reason") or "", found.get("signal")))
+    return found
+
+
+def recorded_result(change: Change, signal: str, since: str) -> dict | None:
+    """这次事故（signal）在 since 之后记下的回滚结果。"""
+    for r in reversed(change.status.get("releases") or []):
+        if r["action"] == "rollback" and r.get("incident") == signal and r["at"] >= since:
+            return r
+    return None
+
+
+def rollback_plan_problem(change: Change, commit: str) -> str | None:
+    """只回滚有被确认过的回滚方案的发布（第 25.2 节）：这个变更最近一次发布确认是批准、确认的就是线上的那个提交。
+    只看状态，不读 git（读方案时 git 判定不了按回滚失败处理，在 rollback 里）。"""
+    confirmed = confirmation(change.status)
+    if confirmed is None:
+        return f"{change.id} 没有有效的发布确认（被作废、驳回过，或从来没有），没有被确认过的回滚方案"
+    if confirmed.get("commit") != commit:
+        return f"{change.id} 被确认的是 {str(confirmed.get('commit'))[:10]}，线上的是 {commit[:10]}：线上这一版没有被确认过的回滚方案"
+    return None
 
 
 def approved_plan(change: Change) -> tuple[dict, str]:
@@ -276,22 +368,49 @@ def deploy(change: Change, by: str) -> tuple[bool, list[str]]:
 
 
 def rollback(change: Change, by: str, reason: str, signal: str | None = None) -> tuple[bool, str]:
-    """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。成功时变更不再算已发布（reopen）。"""
+    """执行被确认的发布方案里的回滚命令。返回 (是否成功, 说明)。成功时变更不再算已发布（reopen）。
+
+    执行之前留下“开始了”（rollback_pending），执行之后在同一次保存里记下结果、去掉它。上一次回滚开始了、没有结果的，
+    这里不执行，按回滚失败返回（02-engine.md 25.1）。另一个进程正在回滚它时抛 RollbackBusy，什么都不做。"""
+    from . import steps  # 避免循环导入
+
     confirmed = approved_release(change.status)
-    try:
-        plan, commit = approved_plan(change)
-        with workspace.release_tree(change, commit) as tree:
-            ok, detail = _execute(change, plan["rollback"]["command"], tree, commit)
-    except AipmError as e:
-        if not confirmed or confirmed["decision"] != "approved":
-            raise  # 从来没有确认过发布：没有可回滚的，是用法不对
-        # 读不到被确认的方案（git 查询超时、出错）、检出不了被确认的提交：回滚命令没有执行。按回滚失败处理，
-        # 调用方会发起紧急处理。不能让错误直接冒出去：事故已经记下了，冒出去的话之后的探测不会再回滚，也没有人被叫到
-        ok, detail, commit = False, f"回滚命令没有执行：{e}", confirmed["commit"]
-    record(change, "rollback", ok, by, detail, commit, reason)
+    with _rollback_lock(change):
+        stale = abandon(change, by, "这次不执行回滚，按回滚失败交给人") if pending(change) else None
+        if stale:
+            return False, f"上一次回滚（{stale['at']}，{stale['by']}）开始执行之后中断了，不知道执行完没有：不再执行一次，按回滚失败交给人"
+        try:
+            plan, commit = approved_plan(change)
+        except AipmError as e:
+            if not confirmed or confirmed["decision"] != "approved":
+                raise  # 从来没有确认过发布：没有可回滚的，是用法不对
+            # 读不到被确认的方案（git 查询超时、出错）：回滚命令没有执行。按回滚失败处理，调用方会发起紧急处理。
+            # 不能让错误直接冒出去：事故已经记下了，冒出去的话之后的探测不会再回滚，也没有人被叫到
+            record_result(change, False, by, f"回滚命令没有执行：{e}", confirmed["commit"], reason, signal)
+            return False, f"回滚命令没有执行：{e}"
+        with change.locked_status() as status:
+            status[PENDING] = {"at": now(), "by": by, "commit": commit, "reason": reason[:500], "signal": signal,
+                               "host": socket.gethostname()[:100], "pid": os.getpid()}
+        steps.reached("marker")
+        try:
+            with workspace.release_tree(change, commit) as tree:
+                ok, detail = _execute(change, plan["rollback"]["command"], tree, commit)
+        except AipmError as e:
+            # 检出不了被确认的提交：回滚命令没有执行（执行之后的清理出错不会到这里，workspace.release_tree）
+            ok, detail = False, f"回滚命令没有执行：{e}"
+        steps.reached("executed")
+        record_result(change, ok, by, detail, commit, reason, signal)
+    steps.reached("recorded")
     if ok:
         reopen(change, reason, commit, signal)
     return ok, detail
+
+
+def record_result(change: Change, ok: bool, by: str, detail: str, commit: str, reason: str, signal: str | None) -> None:
+    """回滚的结果：和去掉“开始了”在同一次保存里。"""
+    with change.locked_status() as status:
+        status.pop(PENDING, None)
+        status.setdefault("releases", []).append(_entry("rollback", ok, by, detail, commit, reason, signal))
 
 
 ROLLED_BACK_NEXT = ("线上已退回发布之前的版本，这个变更不再算已发布。下一步由人决定：查明原因后 aipm resume"

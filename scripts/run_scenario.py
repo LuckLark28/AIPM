@@ -13,11 +13,12 @@
     # 假 agent：各角色照抄预先写好的产出，不花钱，一两分钟跑完。检验的是引擎自己的行为，可以反复跑
     .venv/bin/python scripts/run_scenario.py --agents fake
 
-    # 真实 agent：在普通终端里运行，不要在沙箱里。五个变更大约四十分钟
-    .venv/bin/python scripts/run_scenario.py --agents real --claude "$(which claude)"
+    # 真实 agent：在普通终端里运行，不要在沙箱里。--claude 写 claude 可执行文件的完整路径（它不一定在 PATH 上，
+    # 例如只装了桌面应用时用应用自带的那一个），不要写成从 PATH 里找的写法
+    .venv/bin/python scripts/run_scenario.py --agents real --claude <claude 的完整路径>
 
     # 只想让真实 agent 跑后面的变更：前两个用假 agent 铺好
-    .venv/bin/python scripts/run_scenario.py --agents real --fake-first 2 --claude "$(which claude)"
+    .venv/bin/python scripts/run_scenario.py --agents real --fake-first 2 --claude <claude 的完整路径>
 
 脚本扮演人：写前四个需求、审批、引擎停下来时动手修。人做的每件事都记数，分成两类：
 审批（预期之内的）和介入（引擎没能自己处理的）。结束时写一份报告，核心是故障记分表。
@@ -1361,7 +1362,7 @@ def main() -> int:
         return fake_agent()
     parser = argparse.ArgumentParser(description="连续多个变更加故障注入的验证场景")
     parser.add_argument("--agents", choices=["fake", "real"], default="fake", help="fake：照抄预先写好的产出（默认）；real：启动真实的 agent 会话")
-    parser.add_argument("--claude", default=shutil.which("claude"), help="claude 命令的路径（--agents real 时用）")
+    parser.add_argument("--claude", help="claude 可执行文件的完整路径（--agents real 时用；它不一定在 PATH 上）")
     parser.add_argument("--dir", help="项目建在哪里；默认在临时目录里新建")
     parser.add_argument("--upto", type=int, default=len(data.CHANGES), help=f"只跑前几个变更，默认全部 {len(data.CHANGES)} 个")
     parser.add_argument("--fake-first", type=int, default=0, metavar="N",

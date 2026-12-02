@@ -20,9 +20,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import checks, proc
+from . import checks, proc, steps
 from .maintain import parse_time, project_lock
-from .repo import Change, Project, command_env, git, now
+from .repo import Change, Project, command_env, git, now, remove, write_text
 
 DEFAULTS = {"enabled": False, "reproduce_attempts": 2, "fix_attempts": 3, "max_auto_fixes_per_change": 1}
 FINAL = ("fixed", "handed_to_human", "infrastructure")
@@ -56,7 +56,13 @@ def save(project: Project, record: dict) -> dict:
 
 def records(project: Project) -> list[dict]:
     d = _dir(project)
-    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(d.glob("SIG-*.json"))] if d.is_dir() else []
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(d.glob("SIG-*.json"), key=_by_number)] if d.is_dir() else []
+
+
+def _by_number(p: Path):
+    """按编号排（SIG-0010 在 SIG-0009 之后；编号的位数可能不一样）。"""
+    digits = p.stem.split("-", 1)[1]
+    return (int(digits) if digits.isdigit() else 0, p.stem)
 
 
 def for_fix(project: Project, change_id: str) -> dict | None:
@@ -75,18 +81,79 @@ def log(project: Project, type: str, **fields) -> None:
 
 
 def open_record(project: Project, *, signal: str, kind: str, source: str, change: str | None, commit: str | None,
-                detected_at: str, detail: str) -> dict:
-    """事故判定的那一刻建立后续记录。基础设施故障当场就有结局：交给人，不修复。"""
-    record = {"signal": signal, "kind": kind, "source": source, "change": change, "commit": commit,
-              "detected_at": detected_at, "detail": detail[:500], "rollback": None, "recovered_at": None,
+                detected_at: str, detail: str, released_at: str | None = None, rule: dict | None = None,
+                why: str | None = None) -> dict:
+    """事故判定的那一刻建立后续记录。基础设施故障当场就有结局：交给人，不修复。
+
+    attempts：逐个回滚的进度（第 25 节），每一次回滚要回滚哪个发布、结果、回滚之后恢复了没有；中断之后从这里接着做。
+    change、commit 先是第一个嫌疑（线上的那次发布），逐个回滚之后恢复了，改成回滚它之后恢复的那一次。"""
+    record = {"signal": signal, "kind": kind, "source": source, "change": change, "commit": commit, "released_at": released_at,
+              "detected_at": detected_at, "detail": detail[:500], "rollback": None, "first_rollback_at": None,
+              "recovered_at": None, "attribution": rule, "attempts": [], "alerted_at": None, "fix_creating": None,
               "fix_change": None, "fix_created_at": None, "fix_released_at": None, "fix_release_via": None,
               "fix_confirmed_at": None, "outcome": "pending", "cause": None, "reason": None, "handed_at": None,
               "notified": None, "later_incidents": []}
     if kind == "infrastructure":
         record.update(outcome="infrastructure", cause="infrastructure", handed_at=detected_at,
-                      reason="不是哪次发布引起的（线上的版本已经稳定运行超过归因时限，或引擎没有记录过发布）：不回滚、不修复，交给人")
+                      reason=f"不是哪次发布引起的（{why or '线上的版本已经稳定运行超过归因时限，或引擎没有记录过发布'}）：不回滚、不修复，交给人")
     save(project, record)
     log(project, "incident", incident=signal, change=change, kind=kind, source=source, commit=commit, at=detected_at)
+    return record
+
+
+# ---------- 判定事故：先写开始记录，中断之后接着做（第 25.1 节） ----------
+# 事故信号、健康探测的“进行中的事故”、后续记录、告警是几次分开的写入。先把要写的全部内容（连同预先定好的信号编号）
+# 写进 health/starting/<信号>.json，再逐项写；每一项写之前先看是不是已经写过了。中断之后下一次 health check、
+# monitor run 从开始记录接着写完，不会少一项，也不会多建一条信号。
+
+def _starting_dir(project: Project) -> Path:
+    return project.state_root / "health" / "starting"
+
+
+def starting(project: Project) -> list[dict]:
+    d = _starting_dir(project)
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(d.glob("SIG-*.json"))] if d.is_dir() else []
+
+
+def begin(project: Project, *, source: str, kind: str, change: str | None, commit: str | None, released_at: str | None,
+          detected_at: str, first_failure_at: str, detail: str, summary: str, monitor: str | None = None,
+          rule: dict | None = None, why: str | None = None) -> dict:
+    """判定了一次事故：记下信号、（健康探测的）进行中的事故、后续记录，运行 on_incident。返回后续记录。"""
+    from . import maintain  # 避免循环导入
+
+    with project_lock(project):
+        sig = maintain.new_id(project, "SIG")  # 信号还没写，编号先占住（开始记录也算已用的编号）
+        journal = {"signal": sig, "source": source, "kind": kind, "change": change, "commit": commit, "released_at": released_at,
+                   "detected_at": detected_at, "first_failure_at": first_failure_at, "detail": detail[:500],
+                   "summary": summary, "monitor": monitor, "rule": rule, "why": why, "at": now()}
+        write_text(_starting_dir(project) / f"{sig}.json", json.dumps(journal, ensure_ascii=False, indent=2))
+    steps.reached("journal")
+    return finish_begin(project, journal)
+
+
+def finish_begin(project: Project, j: dict) -> dict:
+    """按开始记录把判定事故的几项写完（已经写过的跳过）。begin 和中断之后的接着做都走这里。"""
+    from . import health, maintain  # 避免循环导入
+
+    sig = j["signal"]
+    if not (project.state_root / "signals" / f"{sig}.yaml").is_file():
+        maintain.ingest(project, type="incident", source=j["source"], change=j["change"], monitor=j.get("monitor"),
+                        severity="high", at=j["detected_at"], summary=j["summary"], id=sig)
+    steps.reached("signal")
+    if j["source"] == "health":
+        if health.open_incident(project) is None:
+            release = {"change_id": j["change"], "at": j["released_at"], "commit": j["commit"]} if j["kind"] == "change" else None
+            health.start_incident(project, j["first_failure_at"], j["detected_at"], j["detail"], release, sig)
+        steps.reached("open")
+    record = load(project, sig) or open_record(
+        project, signal=sig, kind=j["kind"], source=j["source"], change=j["change"], commit=j["commit"],
+        detected_at=j["detected_at"], detail=j["detail"], released_at=j.get("released_at"), rule=j.get("rule"), why=j.get("why"))
+    steps.reached("followup")
+    if not record.get("alerted_at"):
+        maintain.notify_incident(project, [sig])  # 告警在回滚之前：人先知道，引擎接着回滚
+        steps.reached("alerted")
+        record = update(project, sig, alerted_at=now()) or record
+    remove(_starting_dir(project) / f"{sig}.json")
     return record
 
 
