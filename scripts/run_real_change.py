@@ -228,6 +228,8 @@ class Run:
             ("  skip: []", "  skip: [api, schema, ui]   # 这个示例项目没有接口、数据库和页面"),
             ("  max_cost_usd_per_change: 20", f"  max_cost_usd_per_change: {self.args.max_cost}"),
             ("  approvers: []", approvers),
+            # 人自己的 Claude Code 设置里开着命令沙箱时，引擎的隔离里套不了第二层：人明确同意后才在引擎隔离的会话里关掉它
+            *([("    replace_claude_sandbox: false", "    replace_claude_sandbox: true")] if self.args.replace_claude_sandbox else []),
         ):
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
@@ -443,6 +445,9 @@ def main() -> int:
     parser.add_argument("--approver", default="real-run-approver", help="审批记录里的名字（固定的名字，不用本机的用户名）")
     parser.add_argument("--check-only", action="store_true",
                         help="只建项目、配好、提交 intent，不启动任何 agent（检查脚本和配置本身，不需要 claude）")
+    parser.add_argument("--replace-claude-sandbox", action="store_true",
+                        help="你的 Claude Code 设置里开着命令沙箱（sandbox.enabled）时加上：引擎隔离的会话里关掉它，由引擎的隔离代替"
+                             "（写进这个示例项目的 isolation.session.replace_claude_sandbox）。不加时引擎不启动会话并说明原因")
     parser.add_argument("--auto-approve", action="store_true", help="遇到审批自动批准（只用于检查脚本本身）")
     args = parser.parse_args()
     if not args.check_only and not Path(args.claude).is_file():

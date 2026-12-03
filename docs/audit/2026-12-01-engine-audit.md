@@ -468,3 +468,36 @@
     - 自检结果的缓存在 `.aipm/isolation/` 下，隔离里的代码写不到；但项目曾经在没有隔离的情况下运行过 agent 写的代码的话，缓存可能在那时被改过。第一次开启 `required` 时由人运行一次 `aipm doctor isolation`（它总是重新测）。
   - 提交前的全量测试里 `test_a_unit_that_makes_no_progress_is_handed_over_as_before` 失败，而且每次都能复现，退回到这一批之前的提交也一样。原因是第 23 节（工作单元）带进来的一个竞争：判断一次会话有没有进展用的指纹里包含整份 `status.yaml`，同一个变更的几个单元并行时共用它；别的单元把自己的任务标成进行中或完成（连同每次保存都变的 `updated_at`），什么都没做的那个单元的指纹也跟着变，被记成“有进展”，连续没有进展的次数数不上去，轮不到交给人。结果取决于谁先结束、是不是落在同一秒里，所以之前几次全量都碰巧通过。检查的人直接改了：按单元的会话只看 `status.yaml` 里和自己有关的部分（去掉别的单元的任务状态和 `updated_at`，`agents._own_view`），测试 `test_another_units_progress_is_not_this_units_progress`。别的单元提变更请求、上报问题时仍会让并行的单元多算一次进展（少见，没有处理）。
 
+### 2026-12-02：人在自己的终端里做的验证
+
+这两项是人运行的，结果由人报告为“通过”，检查的人没有看到输出：
+
+- `aipm doctor isolation`（macOS，新建的项目，模板默认的 `isolation.mode: required`）：检查命令和会话两部分都通过。到这一步为止，`sandbox-exec` 的规则在一台真实的机器上按预期生效过一次；Linux 的 `bwrap`、容器的包装仍然没有人验证过。
+- `scripts/verify_real_agent.py`（真实的 Claude Code 会话）：通过。写入和 Bash 的守卫（hook）在真实会话里生效。这个脚本不开隔离。
+
+仍然没有验证过的：真实的会话放进隔离之后能不能正常工作（`scripts/run_real_change.py`，模板默认 `required`）；真实 agent 下的审查者、分工和事故修复用时（真实模式的 waitress 演练，它不开隔离）；真实的代码托管平台和 CI（`docs/design/remote.md`）。
+
+### 2026-12-02：真实的会话放进隔离，第一次运行起不来
+
+人在自己的终端里运行 `scripts/run_real_change.py`（模板默认的 `isolation.mode: required`）。designer 的两次会话都在一两秒内以退出码 1 结束，变更按“连续 2 次没有进展”暂停。会话日志里是 Claude Code 自己的报错：设置文件“path could not be vetted”。
+
+- **原因**：规则把主检出的 `.aipm/` 整个设成读不到，只单独放开了会话的设置文件和提示词。Claude Code 读文件之前逐级检查路径上的每一级目录，上级目录连元数据都看不了就拒绝。项目建在系统的临时目录里时，临时目录那一级也是同样的情况。自检（`aipm doctor isolation`）没有测“引擎给的、位于读不到的目录里的文件”，所以它通过了而会话起不来。
+- **改了**：放开了读的路径，它读不到的各级上级目录放开元数据（只能看“在不在、是什么”，里面的内容照样读不到，`Rules.stat_paths`）；自检多了两项，像工具那样逐级检查自己的工作目录和引擎给的文件的路径再读（`own-vet`、`given-vet`）。测试 `test_parents_of_what_is_opened_can_be_checked_but_not_read`、`test_the_selftest_checks_paths_the_way_tools_do`。
+- **顺带改了、没有实测依据的**：会话能写 `~/.claude.json` 旁边以它开头的文件（改写配置文件时的临时文件和锁文件，只有 `sandbox-exec` 表达得了）和 Claude Code 的缓存目录。这是按“改写配置文件通常先写旁边的临时文件”推断的，这次运行没有走到那一步，没有证据说明不改就一定会坏。
+- **这说明**：隔离的规则对真实的工具是否够用，只有真实运行能发现；这是第一处，后面可能还有。会话再起不来时，看会话日志里工具自己的报错，或系统日志里沙箱拒绝的记录。
+- **第二次运行（同一天）**：设置文件的问题过了，自检新加的两项在真实的 `sandbox-exec` 里是“能用”。会话仍然起不来，换了一处：`EEXIST: file already exists, mkdir '/tmp/claude-501'`。Claude Code 自己的临时目录默认是 `/tmp/claude-<用户号>`，不看 `TMPDIR`；系统的临时目录在隔离里读不到（那里有别的会话留下的东西），它核对不了这个目录就退出。没有把 `/tmp/claude-<用户号>` 放开（别的会话、别的工作单元的输出也在那里），改成在会话的环境里设 `CLAUDE_CODE_TMPDIR`，指到这次运行自己的临时目录（权限 0700；这个变量在所用的 Claude Code 版本的程序里查得到）。测试 `test_a_session_keeps_the_tools_own_temp_files_in_its_own_private_directory`。改完之后会话能不能起来，还要再运行一次才知道。
+- **第三次运行（同一天）**：会话在隔离里起来了，连上了模型（两次会话各 4 轮，共 0.16 美元），前两处改对了。但每一次工具调用都被拒绝，designer 什么都没做成，变更按“连续 2 次没有进展”暂停。原因：hook 运行的是 `agents.guard_command` 找到的那个 `aipm`，`run_real_change.py` 把它的启动脚本放在项目旁边的目录里（在系统的临时目录下），隔离里读不到，`/bin/sh` 报 `Operation not permitted`；守卫起不来时按拒绝处理（这一条是对的，起了作用）。会话没有试图绕开，只在输出里写明了原因。改了：引擎自己要用的文件（hook 里的那个 `aipm`、Python 和它的环境、引擎的代码）在规则里单独放开读（`isolation.engine_files`），它旁边别的东西照样读不到；自检多了一项，在隔离里真的运行一次 hook 用的命令（`engine-run`）。测试 `test_the_engine_itself_stays_runnable_inside_the_isolation`。
+- **第四次运行（同一天）**：三处都改对了。会话在隔离里起来，hook 正常运行（拦下了 `ls`、`sed`、`tail` 和双引号里的 `$`，给出了能用什么的说明），designer 写出了 spec 和追溯链，引擎照着闸门的结果让它改了一轮，reviewer 读完得出了结论。但四次会话里每一条通过了守卫的 Bash 命令（`aipm check`、`aipm review`、`git status`、连 `pwd`）都以 `sandbox-exec: sandbox_apply: Operation not permitted` 失败：什么都提交不了、记录不了，变更按“连续 2 次没有进展”暂停（4 次会话，0.64 美元）。会话没有试图绕开，都在输出里写明了原因和没做完的步骤。原因不在引擎的规则里：运行的人自己的 Claude Code 设置里开着它的命令沙箱（`sandbox.enabled`，`failIfUnavailable`，不许不进沙箱运行），它给每条 Bash 命令再套一层 `sandbox-exec`，而 macOS 上沙箱里套不了第二层。两层保护各自都按设计关着门失败，合在一起会话干不了活。
+  - **改了**：引擎启动会话之前看会话会加载的 Claude Code 设置，发现命令沙箱开着、而隔离的机制里套不了第二层时，按“隔离用不上”处理（`required` 不启动并写明原因和办法，`warn` 不进引擎的隔离），不再白白启动四次会话；`aipm doctor isolation` 报这一项。引擎不替人关掉人自己开的保护：新的配置项 `isolation.session.replace_claude_sandbox`（默认 false）由人写成 true 之后，引擎才在它隔离的会话里关掉命令沙箱，并把那里列出的 `denyRead`、`denyWrite` 并进自己的规则（对整个会话生效，自检去试）。管理员下发的设置替换不了。`scripts/run_real_change.py` 加了 `--replace-claude-sandbox`，由运行的人自己决定加不加。测试 `test_the_tools_own_sandbox_inside_the_isolation_stops_sessions_before_they_start`、`test_replacing_the_tools_sandbox_needs_the_humans_word_and_keeps_what_it_listed`。
+  - **没有实测依据的**：引擎用 `--settings` 给的 `sandbox.enabled: false` 压得过用户设置里的 true，这是按 Claude Code 的设置优先级（命令行给的高于用户级的）推断的，要再运行一次才知道；没压过的话现象和这次一样，不会更糟。Linux 的 `bwrap` 和容器里有没有同样的冲突没有试过。
+  - **这次运行顺带看到的**：designer 第一次写的追溯链里验收标准用错了字段名（它在输出里说“仓库里找不到这个列表的字段格式”），闸门 G0 报了 18 条，第二次会话照着改对了：多花一次会话，说明给 designer 的材料里缺这份格式。会话习惯用的 `ls`、`sed`、`tail`、`head`、`echo "exit=$?"` 都被 Bash 守卫拦下，拦得对，各多花一轮。运行报告里的“用时 22.7 分钟”把等人批准 plan 的 19 分钟也算了进去。
+- **第四次运行之后收紧的一条规则（人确认过的）**：引擎隔离的会话能写整个 Claude Code 配置目录，包括 `settings.json`、`hooks/`、`skills/`：隔离里的代码能改人平时用的会话的设置、给它加钩子。改了：配置目录仍然能写（对话记录、会话状态要存），里面会被以后的会话加载、执行或当作指令的顶层条目写不了（`isolation.CLAUDE_PROTECTED`，条目是符号链接时链接本身和指向的地方都挡）；自检在隔离里试写它们，期望挡住；`aipm doctor isolation` 列出配置目录顶层里引擎不认识的条目请人看，不影响结论。测试 `test_a_session_cannot_change_what_later_sessions_load_from_the_config_directory`。没有做的：把配置目录改成“默认不能写、只放开会话确实要写的几处”，等真实运行完整走通后对照运行期间实际被改过的文件再做；按域名限制会话里命令的出站连接（人认为重要，这次没有要求改）。没有实测依据的：真实的会话会不会去写单子上的某个文件；`projects/` 里的记忆文件、`~/.claude.json` 里的 MCP 服务器配置、`bwrap` 下还不存在的条目仍然挡不住。
+- **第五次运行（同一天）：真实的会话在隔离里走完了一个变更。** 人加了 `--replace-claude-sandbox` 运行。8 次会话（designer、reviewer 三次、architect、dev、test、releaser）全部在隔离里运行（事件记录里每次都是 `isolated`、hook 在），都以退出码 0 结束、都有进展；变更从 plan 一路走到 `deploy / awaiting_release`（发布由发布作业执行，这个脚本到此为止）。用时 16.3 分钟，2.66 美元，审查各一轮、没有阻断，没有变更请求，引擎没有交给人。
+  - **上一次“没有实测依据的”两条，这次有了依据**：引擎用 `--settings` 给的 `sandbox.enabled: false` 压过了用户设置里的 true（Bash 命令都能运行了）；新挡住的配置目录条目没有误挡会话（没有一次会话报写入被拒）。自检在真实的 `sandbox-exec` 里 44 项全部符合期望，包括并进来的 5 条 `denyRead`（存在的那几条）和配置目录里的 7 项“挡住了”。
+  - **留下的一个现象，人追问之后改了**：每次会话提交时 git 都打印 `Unable to create '…/packed-refs.lock': Operation not permitted`，提交本身成功。原因（在隔离外用临时仓库复现过）：git 2.55 删除引用之前先锁主仓库的 `packed-refs`，哪怕删的是工作区自己的临时引用；每次提交之后它都要删一个叫 `AUTO_MERGE` 的引用，而主仓库对会话只读。检查的人起初判断“没有后果、不改”。人问“以后几个分支并行开发、合并出冲突时会不会有后果”，再去试：锁拿不到时，会话里解决完冲突的 `git revert`、`git rebase --onto` 清不掉 `REVERT_HEAD`、`CHERRY_PICK_HEAD`，工作区一直停在“正在 revert / cherry-pick”的状态，之后的提交和 `git status` 都不对。合并本身由引擎在隔离外做，不受影响；受影响的是合并出冲突之后交回给会话的返工。这次运行没有冲突，所以没有碰到。
+    - **改了**：会话能建、能删主仓库的 `packed-refs.lock` 这一把锁（`packed-refs` 本身、别的引用和别的锁照样写不了，所以包进去的引用改不了也删不了）。代价是隔离里的代码能留下一把不释放的锁：会话结束后引擎看这把锁，同一把过了几秒还在就删掉并写进会话日志（`isolation.clear_stale_lock`）；会话运行期间别的变更删引用会失败（有时限，失败归人）。只有 `sandbox-exec` 表达得了；`bwrap` 只能按目录放开（那会放开整个 `.git`），所以 Linux 上不放开，这个现象和冲突后的残留状态还在。测试 `test_a_session_can_take_the_shared_ref_lock_but_not_change_what_it_guards`。
+    - **没有实测依据的**：真实的 `sandbox-exec` 里放开之后 git 是不是就不报了、有冲突的 rebase 做完是不是干净，要下一次真实运行（最好是一次有冲突的返工）才知道。自检里有一项参考（`git-ref-lock`）。
+  - **这次运行顺带看到的**：会话习惯用的 `ls`、`cat`、`head`、`tail`、`find`、命令前设环境变量被 Bash 守卫拦下 12 次，每次多花一轮；reviewer 第一次给结论时，依据里的 `str.lower`、`1.1` 被引擎当成文件路径退回，改成“文件加行号”后通过。designer 这次一次写对了追溯链的字段（提示词里补了格式）。
+  - **仍然没有验证过的**：发布命令本身的执行（`aipm deploy run`）和发布后的检查、回滚；事故到修复上线的闭环在真实 agent 和隔离下的表现；Linux 的 `bwrap`；真实的代码托管平台和 CI。
+- 前三次的共同点：自检只测了“该挡的挡住了没有”，没有测“会话要用的东西还用不用得了”。三处都补进了自检；真实的会话在隔离里走完一个变更之前，不能说规则够用了。
+

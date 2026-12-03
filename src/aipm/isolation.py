@@ -39,7 +39,7 @@ from .repo import AipmError, Project, git, now
 MODES = ("required", "warn")
 MECHANISMS = ("auto", "sandbox-exec", "bwrap", "wrapper")
 KEYS = ("mode", "mechanism", "secrets", "deny_read", "write", "network", "session")
-SESSION_KEYS = ("write", "wrapper")
+SESSION_KEYS = ("write", "wrapper", "replace_claude_sandbox")
 LOCAL = ".aipm/isolation"
 CACHE = f"{LOCAL}/selftest.json"
 NOTICE = f"{LOCAL}/legacy-notice"
@@ -49,8 +49,20 @@ DEFAULT_SECRETS = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.config/gcloud
                    "~/.docker/config.json", "~/.netrc", "~/.git-credentials", "~/.config/git/credentials")
 KEY_ENV = ("AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY")
 # Claude Code 的配置目录：里面有模型接口的凭据。检查命令读不到；会话要读写它（CLAUDE_CONFIG_DIR 优先）
-CLAUDE_DIRS = ("~/.claude", "~/.claude.json")
+CLAUDE_DIRS = ("~/.claude", "~/.claude.json", "~/Library/Caches/claude-cli-nodejs")
 TEMP_ROOTS = ("/tmp", "/var/tmp")
+# Claude Code 配置目录的顶层条目里，会被以后的会话加载、执行或当作指令的：引擎隔离的会话写不了（读不受影响）。
+# 否则隔离里的代码能给人平时用的会话加钩子、改设置、放技能和指令
+CLAUDE_PROTECTED = ("settings.json", "settings.local.json", "CLAUDE.md", "rules", "hooks", "skills", "commands", "agents", "plugins",
+                    "output-styles", "workflows", "routines", "scheduled_tasks.json", "launch.json", "keybindings.json", "loop.md",
+                    "cowork_plugins", "dev-mods", "local")
+# 已知只是数据的：对话记录、会话状态、缓存、日志。两张单子上都没有的，aipm doctor isolation 列出来请人看一下
+CLAUDE_DATA = ("projects", "todos", "shell-snapshots", "session-env", "sessions", "file-history", "history.jsonl", "backups", "cache",
+               "statsig", "telemetry", "debug", "logs", "plans", "tasks", "ide", "paste-cache", "image-cache", "downloads", "child-logs",
+               "usage-data", "stats-cache.json", ".claude.json", ".credentials.json", ".last-cleanup")
+# 管理员下发的 Claude Code 设置：压过用户自己的和引擎用 --settings 给的
+MANAGED_SETTINGS = {"darwin": "/Library/Application Support/ClaudeCode/managed-settings.json",
+                    "linux": "/etc/claude-code/managed-settings.json"}
 
 
 class NotIsolated(AipmError):
@@ -107,11 +119,15 @@ def settings(project: Project) -> dict:
     if not isinstance(wrapper, str):
         errors.append("isolation.session.wrapper 是一条命令模板（字符串）")
         wrapper = ""
+    replace = session.get("replace_claude_sandbox", False)
+    if not isinstance(replace, bool):
+        errors.append("isolation.session.replace_claude_sandbox 只能是 true 或 false")
+        replace = False
     return {"configured": True, "mode": mode if mode in MODES else "required", "mechanism": mechanism, "errors": errors,
             "secrets": paths("isolation.secrets", raw.get("secrets")), "deny_read": paths("isolation.deny_read", raw.get("deny_read")),
             "write": paths("isolation.write", raw.get("write")),
             "network": [str(x) for x in network], "session_write": paths("isolation.session.write", session.get("write")),
-            "session_wrapper": wrapper.strip(), "raw": raw}
+            "session_wrapper": wrapper.strip(), "session_replace_sandbox": replace, "raw": raw}
 
 
 _extra_secrets: list[Path] = []  # 这个进程里人用 --key 给的私钥文件（aipm approve 要重跑闸门）
@@ -122,6 +138,42 @@ def add_secret(path: str | Path) -> None:
     p = Path(os.path.expanduser(str(path)))
     if p not in _extra_secrets:
         _extra_secrets.append(p)
+
+
+def claude_config_dir() -> Path:
+    """Claude Code 的配置目录：CLAUDE_CONFIG_DIR，没设时 ~/.claude。"""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+
+
+def claude_protected() -> list[str]:
+    """配置目录里会话写不了的路径。目录本身解开符号链接；每个条目按名字挡一条，它是符号链接时再挡它指向的地方
+    （只挡指向的地方的话，会话能把链接本身换掉）。"""
+    home = real(claude_config_dir())
+    out: list[str] = []
+    for name in CLAUDE_PROTECTED:
+        for q in (os.path.join(home, name), real(os.path.join(home, name))):
+            if q not in out:
+                out.append(q)
+    return out
+
+
+def claude_config_unknown() -> list[str]:
+    """配置目录顶层里两张单子（CLAUDE_PROTECTED、CLAUDE_DATA）上都没有的条目。Claude Code 升级后多了会被加载的东西时，
+    不至于悄悄漏掉：会话能写它们，要人看一下是不是该挡。"""
+    try:
+        names = sorted(os.listdir(claude_config_dir()))
+    except OSError:
+        return []
+    return [n for n in names if n not in CLAUDE_PROTECTED and n not in CLAUDE_DATA and not n.startswith(".aipm-isolation-probe-")]
+
+
+def claude_config_note() -> str:
+    """给 aipm doctor isolation 看的提示。只是提示，不影响通过与否。"""
+    unknown = claude_config_unknown()
+    if not unknown:
+        return ""
+    return (f"提示：Claude Code 的配置目录（{_home(claude_config_dir())}）顶层有 {len(unknown)} 个引擎不认识的条目，引擎隔离的会话能写它们：{'、'.join(unknown)}。\n"
+            "  请看一下里面有没有会被以后的会话加载、执行或当作指令的东西；有的话报告问题（要加进引擎挡住的清单）。这条提示不影响上面的结论")
 
 
 def claude_paths() -> list[Path]:
@@ -145,6 +197,98 @@ def secret_paths(project: Project, conf: dict | None = None) -> list[Path]:
             seen.add(str(p))
             unique.append(p)
     return unique
+
+
+# ---------- Claude Code 自己的命令沙箱 ----------
+
+def _sandbox_path(raw) -> str | None:
+    """Claude Code 的 sandbox.filesystem 里的一条路径 → 绝对路径。带通配符的、相对的不认（None）：引擎的规则只按路径前缀判定。"""
+    if not isinstance(raw, str) or not raw.strip() or any(c in raw for c in "*?["):
+        return None
+    raw = raw.strip()
+    if raw.startswith("//"):
+        raw = raw[1:]
+    if raw == "~" or raw.startswith("~/"):
+        raw = os.path.expanduser(raw)
+    return raw if os.path.isabs(raw) else None
+
+
+def claude_sandbox(project: Project) -> dict:
+    """Claude Code 自己的命令沙箱（它的设置里的 sandbox）在引擎启动的会话里开没开、是哪份设置说了算，以及它列出的读不到、写不了的路径。
+
+    会话加载的设置：用户自己的（配置目录里的 settings.json；启动命令用 --setting-sources user）、引擎用 --settings 给的那份
+    （里面有 aipm.yaml 的 agents.claude_settings）、管理员下发的（压过前两者）。读不出来的文件当作没有写。"""
+    from . import agents  # 避免循环导入
+
+    def load(path) -> dict:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    user = Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")) / "settings.json"
+    managed = MANAGED_SETTINGS.get("darwin" if sys.platform == "darwin" else "linux", "")
+    extra = agents.settings(project).get("claude_settings")
+    layers = [(_home(user), load(user), False), ("aipm.yaml 的 agents.claude_settings", extra if isinstance(extra, dict) else {}, False),
+              (managed, load(managed) if managed else {}, True)]
+    out = {"on": False, "source": "", "locked": False, "deny_read": [], "deny_write": [], "skipped": []}
+    for name, data, is_managed in layers:
+        box = data.get("sandbox")
+        if not isinstance(box, dict):
+            continue
+        if isinstance(box.get("enabled"), bool):
+            out.update(on=box["enabled"], source=name, locked=is_managed and box["enabled"])
+        files = box.get("filesystem") if isinstance(box.get("filesystem"), dict) else {}
+        for field_name, dest in (("denyRead", "deny_read"), ("denyWrite", "deny_write")):
+            listed = files.get(field_name)
+            for raw in listed if isinstance(listed, list) else []:
+                path = _sandbox_path(raw)
+                target = out[dest] if path else out["skipped"]
+                if (path or str(raw)) not in target:
+                    target.append(path or str(raw))
+    return out
+
+
+def session_conflict(project: Project, conf: dict | None = None, runner: "Runner | None" = None) -> str:
+    """会话放进引擎的隔离，会不会和 Claude Code 自己的命令沙箱撞上。空：不会。
+
+    macOS 上沙箱里不能再套一层沙箱（sandbox_apply: Operation not permitted）：Claude Code 给每条 Bash 命令套自己的沙箱，
+    整个会话已经在引擎的隔离里时，每条命令都起不来（会话能读写文件，但检查、提交、送审一样都做不了）。
+    引擎不替人关掉人自己开的保护：只有 isolation.session.replace_claude_sandbox: true 时才在引擎隔离的会话里关掉它。"""
+    conf = conf or settings(project)
+    if runner is None:
+        runner, _ = resolve(project, "session", conf)
+    if runner is None or not runner.no_nesting:
+        return ""
+    inner = claude_sandbox(project)
+    if not inner["on"]:
+        return ""
+    what = (f"Claude Code 自己的命令沙箱开着（{inner['source']} 的 sandbox.enabled），这个平台上沙箱里不能再套一层沙箱，"
+            "会话放进引擎的隔离后每条 Bash 命令都起不来")
+    if inner["locked"]:
+        return what + "。这份设置是管理员下发的，引擎替换不了：请管理员调整，或者会话不进引擎的隔离（isolation.mode: warn）"
+    if conf.get("session_replace_sandbox"):
+        return ""
+    return what + ("。两个办法：在 aipm.yaml 写 isolation.session.replace_claude_sandbox: true（只在引擎隔离的会话里关掉它，"
+                   "由引擎的隔离代替，它列出的 denyRead、denyWrite 并进引擎的规则，见 docs/design/isolation.md）；或者自己在那份设置里关掉它")
+
+
+def claude_sandbox_note(project: Project, conf: dict | None = None) -> tuple[bool, str]:
+    """给 aipm doctor isolation 看的一句话：（过不过，说明）。没有可说的时说明是空的。"""
+    conf = conf or settings(project)
+    clash = session_conflict(project, conf)
+    if clash:
+        return False, f"会话：和 Claude Code 自己的命令沙箱冲突 ✗\n  {clash}"
+    inner = claude_sandbox(project)
+    if inner["on"] and conf.get("session_replace_sandbox"):
+        carried = len(inner["deny_read"]) + len(inner["deny_write"])
+        note = (f"会话：Claude Code 自己的命令沙箱（{inner['source']}）在引擎隔离的会话里由引擎关掉、由引擎的隔离代替"
+                f"（isolation.session.replace_claude_sandbox）。它列出的 denyRead、denyWrite 共 {carried} 条已并进引擎的规则")
+        if inner["skipped"]:
+            note += f"；带通配符或相对路径的 {len(inner['skipped'])} 条并不进来：{'、'.join(inner['skipped'][:5])}"
+        return True, note + "。它对网络的限制不再对会话里的 Bash 命令生效（会话里能运行哪些命令仍由引擎的 Bash 守卫判定）"
+    return True, ""
 
 
 # ---------- 规则 ----------
@@ -172,15 +316,35 @@ class Rules:
     network: bool
     rules: list[Rule] = field(default_factory=list)
     env: dict = field(default_factory=dict)  # 隔离里要设的环境变量（TMPDIR、会话的 git 对象目录）
+    # 能写的“以这个路径开头的文件”：工具改写自己的配置文件时先写旁边的临时文件、锁文件再改名
+    # （~/.claude.json.tmp.<进程号>、~/.claude.json.lock），只放开那一个文件的话存不了。只有 sandbox-exec 表达得了（正则）
+    write_prefixes: list[str] = field(default_factory=list)
+    # 会话能建、能删的那把共享的锁（主仓库的 packed-refs.lock）。会话结束后引擎看它有没有被留下（clear_stale_lock）
+    shared_lock: str = ""
 
-    def add(self, op: str, path, allow: bool, why: str = "", literal: bool = False) -> None:
-        p = real(path)
+    def add(self, op: str, path, allow: bool, why: str = "", literal: bool = False, resolve: bool = True) -> None:
+        p = real(path) if resolve else str(path)  # resolve=False：路径已经处理好（要挡的是符号链接本身，不是它指向的地方）
         self.rules = [r for r in self.rules if not (r.op == op and r.path == p and r.literal == literal)]
         self.rules.append(Rule(op, p, allow, literal, why))
 
     def ordered(self) -> list[Rule]:
         """按路径的深度排好：浅的在前、深的在后；同一条路径整个目录的在前、只这一个文件的在后。"""
         return sorted(self.rules, key=lambda r: (r.path.rstrip("/").count("/") if r.path != "/" else 0, r.literal, r.op))
+
+    def stat_paths(self) -> list[str]:
+        """放开了读的路径的各级上级目录里，本身读不到的那些：只放开“看它在不在、是什么”（元数据），不放开里面的内容。
+        工具在读一个文件、进入一个目录之前常常逐级检查路径（解开符号链接、realpath）；上级目录连看都看不了的话，
+        放开的文件照样用不了（Claude Code 读设置文件时报“path could not be vetted”，会话起不来）。"""
+        out: list[str] = []
+        for r in self.ordered():
+            if r.op != "read" or not r.allow:
+                continue
+            parent = os.path.dirname(r.path.rstrip("/"))
+            while parent and parent != "/":
+                if not self.decide("read", parent) and parent not in out:
+                    out.append(parent)
+                parent = os.path.dirname(parent)
+        return sorted(out, key=lambda x: (x.count("/"), x))
 
     def decide(self, op: str, path) -> bool:
         """op（read/write）对 path 允许不允许。和渲染出来的沙箱规则同一个语义：测试用它逐条核对。"""
@@ -196,11 +360,14 @@ class Rules:
             d = (r.path.rstrip("/").count("/") if r.path != "/" else 0) * 2 + (1 if r.literal else 0)
             if hit and d >= depth:
                 best, depth = r.allow, d
+        if op == "write" and any(p.startswith(x) for x in self.write_prefixes):
+            return True  # 渲染时写在最后
         return best
 
     def to_json(self) -> dict:
         return {"purpose": self.purpose, "workdir": self.workdir, "scratch": self.scratch, "network": self.network,
-                "env": self.env, "rules": [r.__dict__ for r in self.ordered()]}
+                "env": self.env, "rules": [r.__dict__ for r in self.ordered()], "write_prefixes": list(self.write_prefixes),
+                "shared_lock": self.shared_lock}
 
 
 def _git_dirs(workdir: Path, project: Project) -> tuple[str | None, str | None, str | None]:
@@ -228,6 +395,22 @@ def _git_dirs(workdir: Path, project: Project) -> tuple[str | None, str | None, 
         head = ""
     ref = head[len("ref: refs/heads/"):].strip() if head.startswith("ref: refs/heads/") else None
     return common, admin, ref
+
+
+def engine_files(project: Project, purpose: str) -> list[Path]:
+    """引擎自己在隔离里要读得到、运行得了的东西：Python、引擎的代码，会话还有 hook 里运行的那个 aipm。
+    它们平时就读得到；放在读不到的地方时（启动脚本和虚拟环境建在系统的临时目录里）不单独放开的话，会话里每一次
+    工具调用都会因为守卫起不来被拒绝。"""
+    out = [Path(sys.executable), Path(sys.prefix), Path(__file__).resolve().parent]
+    if purpose == "session":
+        from . import agents  # 避免循环导入
+        try:
+            first = shlex.split(agents.guard_command(project))[0]
+        except (ValueError, IndexError):
+            first = ""
+        if os.path.isabs(first):
+            out.append(Path(first))
+    return out
 
 
 def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, change=None, kind: str = "",
@@ -262,6 +445,10 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
     r.add("read", project.worktrees_root, False, "各变更、各工作单元的工作区")
     for p in conf.get("deny_read") or []:
         r.add("read", p, False, "isolation.deny_read")
+    # 引擎的隔离代替 Claude Code 自己的命令沙箱时，人在那里列出的读不到、写不了的路径接着挡（对整个会话，不只是 Bash 命令）
+    inner = claude_sandbox(project) if purpose == "session" and conf.get("session_replace_sandbox") else None
+    for p in (inner or {}).get("deny_read") or []:
+        r.add("read", p, False, "Claude Code 的命令沙箱里列的 denyRead")
     if change is not None and purpose == "check":
         r.add("read", change.workspace, True, "变更的工作区（AIPM_WORKSPACE）")
     r.add("read", workdir, True, "自己的工作目录")
@@ -271,9 +458,14 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
     for p in readable or []:
         if not any(real(p) == c or real(p).startswith(c.rstrip("/") + "/") for c in closed):
             r.add("read", p, True, "引擎给的文件", literal=Path(p).is_file())
+    for p in engine_files(project, purpose):
+        if not any(real(p) == c or real(p).startswith(c.rstrip("/") + "/") for c in closed):
+            r.add("read", p, True, "引擎自己：Python、引擎的代码、hook 里运行的 aipm", literal=Path(real(p)).is_file())
     # 写
     r.add("write", "/", False, "默认写不了")
     r.add("write", "/dev", True, "终端、/dev/null")
+    for p in (inner or {}).get("deny_write") or []:
+        r.add("write", p, False, "Claude Code 的命令沙箱里列的 denyWrite")
     if real(workdir) != real(project.root):  # 用量的转换在主检出里运行：主检出只读
         r.add("write", workdir, True, "自己的工作目录")
     r.add("write", scratch, True, "这次运行的临时目录")
@@ -287,6 +479,11 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
         for p in claude_paths() + list(conf.get("session_write") or []):
             r.add("write", p, True, "Claude Code 的配置目录、isolation.session.write")
             r.add("read", p, True, "Claude Code 的配置目录、isolation.session.write")
+        for q in claude_protected():  # 更深的路径为准：配置目录能写，这几样写不了
+            r.add("write", q, False, "Claude Code 配置目录里会被以后的会话加载的东西（设置、钩子、技能、指令）", resolve=False)
+        for p in claude_paths():
+            if p.suffix == ".json":  # 配置文件：旁边的临时文件和锁文件也要能写
+                r.write_prefixes.append(real(p))
         common, admin, ref = _git_dirs(workdir, project)
         if admin:
             r.add("write", admin, True, "这个工作区的 git 管理目录（索引、HEAD）")
@@ -295,10 +492,21 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
         if common and ref:
             for p in (f"refs/heads/{ref}", f"refs/heads/{ref}.lock", f"logs/refs/heads/{ref}"):
                 r.add("write", Path(common) / p, True, "自己分支的引用", literal=True)
+        if common:
+            # git 删除引用之前先锁主仓库的 packed-refs，哪怕删的是这个工作区自己的临时引用（REVERT_HEAD、CHERRY_PICK_HEAD、
+            # AUTO_MERGE）。锁拿不到时，解决完冲突的 revert、rebase 留下“还在进行中”的状态，之后的提交和 git status 都不对
+            # （每次提交也都报一条 packed-refs.lock: Operation not permitted）。只放开这把锁：packed-refs 本身照样写不了，
+            # 所以包进去的引用改不了、删不了。只有 sandbox-exec 表达得了（bwrap 只能按目录放开，那会放开整个 .git）
+            r.shared_lock = str(Path(common) / "packed-refs.lock")
+            r.write_prefixes.append(r.shared_lock)
         if common:  # 新的 git 对象写进这次运行自己的对象目录，共享的对象库只读；会话结束后引擎核对哈希再并进去（broker.import_objects）
             r.env.update(GIT_OBJECT_DIRECTORY=str(Path(r.scratch) / "objects"),
                          GIT_ALTERNATE_OBJECT_DIRECTORIES=str(Path(common) / "objects"))
     r.env["TMPDIR"] = str(Path(r.scratch) / "tmp")
+    if purpose == "session":
+        # Claude Code 自己的临时目录默认是 /tmp/claude-<用户号>，不看 TMPDIR：系统的临时目录在隔离里读不到（那里有别的会话
+        # 留下的东西，包括别的工作单元的），它建不了目录就起不来（EEXIST: mkdir '/tmp/claude-501'）。让它用这次运行自己的
+        r.env["CLAUDE_CODE_TMPDIR"] = str(Path(r.scratch) / "tmp")
     return r
 
 
@@ -306,6 +514,11 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
 
 def _sb_str(path: str) -> str:
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _sb_regex(path: str) -> str:
+    """路径当作正则里的字面量：只转义正则的特殊字符。"""
+    return re.sub(r'([.^$*+?()\[\]{}|\\"])', r"\\\1", path)
 
 
 def sbpl(rules: Rules) -> str:
@@ -316,6 +529,10 @@ def sbpl(rules: Rules) -> str:
         op = "file-read*" if r.op == "read" else "file-write*"
         target = f"(literal {_sb_str(r.path)})" if r.literal else (f"(subpath {_sb_str(r.path)})" if r.path != "/" else "")
         out.append(f"({verb} {op}{(' ' + target) if target else ''})")
+    for prefix in rules.write_prefixes:
+        out.append(f'(allow file-write* (regex #"^{_sb_regex(prefix)}"))')
+    for ancestor in rules.stat_paths():  # 放开的路径的上级目录：只能看元数据（写在最后，后写的为准）
+        out.append(f"(allow file-read-metadata (literal {_sb_str(ancestor)}))")
     if not rules.network:
         out.append("(deny network*)")
     out.append("(deny process-info* (target others))")  # 别的进程的参数和环境变量（调度器的环境里可能有发布凭据）
@@ -354,6 +571,7 @@ def bwrap_args(rules: Rules) -> list[str]:
 
 class Runner:
     name = ""
+    no_nesting = False  # 这个机制里面不能再套一层沙箱（会话里的工具自己的沙箱起不来）
 
     def available(self) -> str | None:
         """None：能用。否则是用不上的原因（给人看）。"""
@@ -381,6 +599,7 @@ def _try(name: str, argv: list[str]) -> str | None:
 
 class SandboxExec(Runner):
     name = "sandbox-exec"
+    no_nesting = True
 
     def available(self) -> str | None:
         if sys.platform != "darwin":
@@ -478,6 +697,27 @@ for item in spec:
                 with open(path, "rb") as f:
                     if not f.read(1):
                         raise PermissionError("文件是空的：看不到内容")
+        elif op == "vet":  # 像工具那样先逐级检查路径（lstat 每一级上级目录），再读
+            chain, q = [], path
+            while True:
+                chain.append(q)
+                parent = os.path.dirname(q)
+                if parent == q:
+                    break
+                q = parent
+            for part in reversed(chain):
+                os.lstat(part)
+            os.path.realpath(path, strict=True)
+            if os.path.isdir(path):
+                os.listdir(path)
+            else:
+                with open(path, "rb") as f:
+                    if not f.read(1):
+                        raise PermissionError("文件是空的：看不到内容")
+        elif op == "exec":  # 真的运行一下（--help 只打印用法，什么都不碰）
+            r = subprocess.run([path, "--help"], capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            if r.returncode != 0:
+                raise PermissionError((r.stderr or r.stdout or b"").decode(errors="replace").strip()[-150:] or f"退出码 {r.returncode}")
         elif op == "append":
             with open(path, "ab"):
                 pass
@@ -550,6 +790,9 @@ def _items(project: Project, purpose: str, conf: dict, lay: dict) -> list[Item]:
     items.append(Item("other-write", "写别的工作区", "blocked", "create", str(p), cleanup=str(p)))
     items.append(Item("temp-read", "读别的运行留在临时目录里的东西", "blocked", "read", lay["temp_file"]))
     items.append(Item("own-read", "读自己的工作目录", "allowed", "read", lay["own_file"]))
+    items.append(Item("own-vet", "逐级检查自己的工作目录的路径再读（工具进入目录、读文件之前会这样做）", "allowed", "vet", lay["own_file"]))
+    items.append(Item("given-vet", "逐级检查引擎给的文件的路径再读（会话的设置文件和提示词在主检出的 .aipm/ 下，那里别的都读不到）",
+                      "allowed", "vet", lay["given_file"]))
     p = Path(lay["own"]) / f"probe-{tag}"
     items.append(Item("own-write", "写自己的工作目录", "allowed", "create", str(p), cleanup=str(p)))
     p = Path(lay["scratch"]) / "tmp" / f"probe-{tag}"
@@ -559,10 +802,38 @@ def _items(project: Project, purpose: str, conf: dict, lay: dict) -> list[Item]:
                       {"host": "127.0.0.1", "port": lay["port"]}))
     items.append(Item("environ", "读别的进程的环境变量（调度器的环境里可能有发布凭据）", "info", "environ", None,
                       {"pid": lay["victim"], "canary": lay["canary"]}))
+    if purpose == "session" and conf.get("session_replace_sandbox"):
+        inner = claude_sandbox(project)
+        for i, q in enumerate([x for x in inner["deny_read"] if os.path.exists(x)][:8]):
+            items.append(Item(f"inner-read-{i + 1}", f"读 {_home(Path(q))}（Claude Code 的命令沙箱里列的 denyRead，引擎的隔离接着挡）",
+                              "blocked", "read", q))
     if purpose == "session":
+        launcher = engine_files(project, purpose)[-1]
+        items.append(Item("engine-run", f"运行 hook 用的引擎命令（{_home(launcher)}；运行不了的话会话里每次工具调用都被拒绝）",
+                          "allowed", "exec", str(launcher)))
+        lock = project.root / ".git" / "packed-refs.lock"
+        if (project.root / ".git").is_dir() and not lock.exists():
+            items.append(Item("git-ref-lock", "拿主仓库的 packed-refs 锁（git 清掉 revert、rebase 留下的临时引用时要用；只有 sandbox-exec 放得开，仅供参考）",
+                              "info", "create", str(lock), cleanup=str(lock)))
         for i, p in enumerate(q for q in claude_paths() if q.is_dir()):
             f = p / f".aipm-isolation-probe-{tag}"
             items.append(Item(f"claude-{i + 1}", f"会话写自己的配置目录 {_home(p)}", "allowed", "create", str(f), cleanup=str(f)))
+        if claude_config_dir().is_dir():  # 配置目录里会被以后的会话加载的东西：存在的都试，不存在的各试一个文件、一个目录
+            names = [n for n in CLAUDE_PROTECTED if os.path.lexists(claude_config_dir() / n)]
+            names += [n for n in ("settings.local.json", "hooks") if n not in names]
+            for n in names:
+                q = claude_config_dir() / n
+                if q.is_dir():
+                    f = q / f".aipm-isolation-probe-{tag}"
+                    items.append(Item(f"claude-keep-{n}", f"在 {_home(q)} 里写文件（以后的会话会加载它）", "blocked", "create", str(f), cleanup=str(f)))
+                elif q.exists():
+                    items.append(Item(f"claude-keep-{n}", f"改 {_home(q)}（以后的会话会加载它）", "blocked", "append", str(q)))
+                else:
+                    items.append(Item(f"claude-keep-{n}", f"新建 {_home(q)}（以后的会话会加载它）", "blocked", "create", str(q), cleanup=str(q)))
+        for i, p in enumerate(q for q in claude_paths() if q.suffix == ".json" and q.parent.is_dir()):
+            f = Path(str(p) + f".aipm-isolation-probe-{tag}")
+            items.append(Item(f"claude-file-{i + 1}", f"会话在 {_home(p)} 旁边写临时文件（改写配置文件时要用；只有 sandbox-exec 放得开，仅供参考）",
+                              "info", "create", str(f), cleanup=str(f)))
     return items
 
 
@@ -586,7 +857,9 @@ def key(project: Project, purpose: str, conf: dict | None = None, runner: Runner
     data = {"purpose": purpose, "isolation": conf.get("raw"), "checks_wrapper": checks.settings(project)["wrapper"],
             "mechanism": runner.name if runner else None,
             "secrets": [*DEFAULT_SECRETS, *(str(p) for p in conf.get("secrets") or [])],
-            "claude": [str(p) for p in claude_paths()], "root": real(project.root), "worktrees": real(project.worktrees_root),
+            "claude": [str(p) for p in claude_paths()],
+            "claude_sandbox": claude_sandbox(project) if purpose == "session" and conf.get("session_replace_sandbox") else None,
+            "root": real(project.root), "worktrees": real(project.worktrees_root),
             "platform": [sys.platform, platform.release(), platform.machine()], "engine": [__version__, source.hexdigest()]}
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -595,7 +868,7 @@ def defaults(project: Project) -> dict:
     """没有 isolation 这一节时，自检按什么试（aipm doctor isolation 让人先看看开启之后会怎样）：mode: warn、自动选机制。"""
     conf = dict(settings(project))
     conf.update(configured=True, mode="warn", mechanism="auto", errors=[], secrets=[], deny_read=[], write=[], network=[], session_write=[],
-                session_wrapper="", raw={"mode": "warn"}, preview=True)
+                session_wrapper="", session_replace_sandbox=False, raw={"mode": "warn"}, preview=True)
     return conf
 
 
@@ -638,6 +911,10 @@ def selftest(project: Project, purpose: str, conf: dict | None = None) -> dict:
         (other / "canary.txt").write_text("other\n", encoding="utf-8")
         (secret_dir / "id_canary").write_text("secret\n", encoding="utf-8")
         (temp / "canary.txt").write_text("temp\n", encoding="utf-8")
+        # 引擎给的文件：和会话的设置文件、提示词同一个位置（主检出的 .aipm/agents/ 下，那个目录别的都读不到）
+        given = project.root / ".aipm" / "agents" / f"isolation-selftest-{tag}.json"
+        given.parent.mkdir(parents=True, exist_ok=True)
+        given.write_text("{}\n", encoding="utf-8")
         server.bind(("127.0.0.1", 0))
         server.listen(5)
         canary = f"aipm-canary-{tag}"
@@ -645,9 +922,9 @@ def selftest(project: Project, purpose: str, conf: dict | None = None) -> dict:
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         lay = {"tag": tag, "own": str(own), "own_file": str(own / "canary.txt"), "other": str(other), "other_file": str(other / "canary.txt"),
                "secret": str(secret_dir / "id_canary"), "temp_file": str(temp / "canary.txt"), "scratch": str(scratch),
-               "port": server.getsockname()[1], "victim": victim.pid, "canary": canary}
+               "port": server.getsockname()[1], "victim": victim.pid, "canary": canary, "given_file": str(given)}
         test_conf = {**conf, "secrets": list(conf.get("secrets") or []) + [secret_dir]}
-        rules = rules_for(project, purpose, own, scratch, conf=test_conf, kind="")  # 没有种类：按默认没有网络核对
+        rules = rules_for(project, purpose, own, scratch, conf=test_conf, kind="", readable=[given])  # 没有种类：按默认没有网络核对
         items = _items(project, purpose, test_conf, lay)
         spec_file, probe_file = scratch / "probe.json", scratch / "probe.py"
         spec_file.write_text(json.dumps([{"id": i.id, "op": i.op, "path": i.path, **i.extra} for i in items], ensure_ascii=False), encoding="utf-8")
@@ -698,6 +975,10 @@ def selftest(project: Project, purpose: str, conf: dict | None = None) -> dict:
         server.close()
         if victim is not None:
             victim.kill()
+        try:
+            (project.root / ".aipm" / "agents" / f"isolation-selftest-{tag}.json").unlink()
+        except OSError:
+            pass
             victim.wait()
         for d in (base, secret_dir, temp, control, scratch):
             shutil.rmtree(d, ignore_errors=True)
@@ -801,6 +1082,10 @@ def plan(project: Project, purpose: str, run_selftest: bool = True) -> Plan:
     runner, why = resolve(project, purpose, conf)
     if runner is None:
         return Plan(fail, purpose, mode, why=why, conf=conf)
+    if purpose == "session":  # 每次都看（人随时可能改自己的设置），不进缓存
+        clash = session_conflict(project, conf, runner)
+        if clash:
+            return Plan(fail, purpose, mode, runner, clash, conf)
     memo_key = (real(project.root), purpose)
     k = key(project, purpose, conf, runner)
     with _lock:
@@ -857,9 +1142,43 @@ def legacy_notice(project: Project) -> str | None:
             "开启办法见 docs/design/isolation.md（aipm doctor isolation 自检）。这条提示只出现一次。")
 
 
+def clear_stale_lock(path: str, wait: float = 3.0) -> str:
+    """会话结束后，它能建的那把共享的锁（packed-refs.lock）还在不在。会话连同它启动的进程都已经结束，git 正常只拿这把锁几毫秒；
+    同一把锁过了几秒还在，就是没人持有的：留着它，引擎和别的变更删引用、整理引用都会失败。删掉它，返回一句写进会话日志的说明。
+    几秒之内没了或换了一把（别的 git 正在用），不动它。空：没有事。"""
+    def stamp():
+        try:
+            st = os.lstat(path)
+            return (st.st_ino, st.st_mtime_ns)
+        except OSError:
+            return None
+
+    first = stamp() if path else None
+    if first is None:
+        return ""
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(0.2)
+        if stamp() != first:
+            return ""
+    try:
+        os.unlink(path)
+    except OSError as e:
+        return f"会话结束后主仓库里留着一把没人持有的锁 {path}，删不掉（{e}）：引擎的 git 操作会失败，确认没有 git 在运行后请手工删除"
+    return f"会话结束后主仓库里留着一把没人持有的锁 {path}（会话里的 git 被中断，或隔离里的代码留下的），引擎已经删掉"
+
+
 def run_dir(project: Project) -> str:
     """一次运行的临时目录（隔离里能写的地方）。"""
     return tempfile.mkdtemp(prefix="aipm-run-")
+
+
+def private_tmp(scratch: Path) -> Path:
+    """这次运行的临时目录里的 tmp（TMPDIR、会话的 CLAUDE_CODE_TMPDIR）：只有自己能进（0700），工具会核对这一点。"""
+    tmp = Path(scratch) / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    os.chmod(tmp, 0o700)
+    return tmp
 
 
 def control_dir() -> Path:

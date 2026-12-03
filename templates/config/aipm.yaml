@@ -132,6 +132,11 @@ isolation:
     # isolation.mechanism 是 wrapper 时，会话的启动命令套在这里（占位和 checks.wrapper 一样：{command}、{cwd}、{scratch}、
     # {env_file}、{rules}——引擎生成的规则，JSON）
     wrapper: ""
+    # Claude Code 自己的命令沙箱（它的设置里的 sandbox.enabled）和引擎的隔离套不到一起：macOS 上沙箱里不能再套一层，
+    # 两个都开着时会话里每条 Bash 命令都起不来，引擎发现后不启动会话并说明原因。
+    # true：引擎隔离的会话里关掉它，由引擎的隔离代替；它列出的 denyRead、denyWrite 并进引擎的规则（对整个会话生效），
+    # 它对网络的限制不再对会话里的 Bash 命令生效。false：引擎不动人自己开的保护
+    replace_claude_sandbox: false
 
 # 引擎自己运行的 git 命令。查询超过这个时间、或出错（不是“不存在”）时，依赖它的闸门判定为失败并写明是哪条查询，
 # 不按“没有”处理，更不当成通过或跳过（大仓库上调大它）

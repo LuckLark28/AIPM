@@ -106,9 +106,17 @@ def test_sessions_get_production_permissions_and_only_the_releaser_runs_its_scri
     claude.write_text('#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done\n', encoding="utf-8")  # 把收到的参数逐行打印出来
     claude.chmod(0o755)
     run = script.Run(argparse.Namespace(dir=str(tmp_path / "textkit"), auto_approve=False, approver="alice",
-                                        claude=str(claude), minutes=15, budget="2.00", max_cost="10"))
+                                        claude=str(claude), minutes=15, budget="2.00", max_cost="10",
+                                        replace_claude_sandbox=False))
     run.setup()
     config = yaml.safe_load((run.root / "aipm.yaml").read_text(encoding="utf-8"))
+    # 人自己的 Claude Code 命令沙箱：不加 --replace-claude-sandbox 时脚本不让引擎关掉它
+    assert config["isolation"]["session"]["replace_claude_sandbox"] is False
+    agreed = script.Run(argparse.Namespace(dir=str(tmp_path / "agreed" / "textkit"), auto_approve=False, approver="alice",
+                                           claude=str(claude), minutes=15, budget="2.00", max_cost="10",
+                                           replace_claude_sandbox=True))
+    agreed.setup()
+    assert yaml.safe_load((agreed.root / "aipm.yaml").read_text(encoding="utf-8"))["isolation"]["session"]["replace_claude_sandbox"] is True
     prompt = tmp_path / "prompt.md"
     prompt.write_text("提示词", encoding="utf-8")
     env = dict(run.env, AIPM_ROLE="dev", AIPM_PROMPT_FILE=str(prompt), AIPM_MODEL="m", AIPM_EFFORT="low",

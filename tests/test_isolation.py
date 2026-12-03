@@ -22,6 +22,7 @@ import re
 import shlex
 import sys
 import tempfile
+import threading
 import zlib
 from pathlib import Path
 
@@ -175,7 +176,7 @@ def test_session_rules_for_a_verification_unit(started, monkeypatch):
     assert rules.env["GIT_OBJECT_DIRECTORY"].startswith(real(scratch))
     assert rules.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] == real(P / ".git" / "objects")
     assert rules.network is True
-    assert rules.decide("write", isolation.claude_paths()[0] / "settings.json")  # 会话要写自己的配置目录
+    assert rules.decide("write", isolation.claude_paths()[0] / "projects" / "x.jsonl")  # 会话要写自己的配置目录（对话记录）
 
 
 def test_symlinks_relative_paths_and_special_characters(started, monkeypatch, tmp_path_factory):
@@ -794,3 +795,312 @@ def test_the_legacy_notice_is_not_used_up_by_json_output(started, monkeypatch):
     assert code == 0 and "isolation" not in json.loads(out)["rounds"][0]
     code, out = ws.run("dispatch")
     assert "aipm.yaml 没有 isolation 这一节" in out
+
+
+def test_parents_of_what_is_opened_can_be_checked_but_not_read(started, monkeypatch):
+    """真实的 Claude Code 会话在隔离里起不来过：设置文件单独放开了，可它所在的 .aipm/ 整个读不到，Claude Code 读文件之前
+    逐级检查路径，上级目录连看都看不了就拒绝（path could not be vetted）。放开了读的路径，它读不到的各级上级目录
+    要能看元数据（只是“在不在、是什么”），里面的内容照样读不到。"""
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    P, own = ws.root, ws.wt("test")
+    settings_file = P / ".aipm" / "agents" / "claude-settings.json"
+    prompt = P / ".aipm" / "agents" / "prompts" / "x.md"
+    rules = isolation.rules_for(Project(P), "session", own, Path(tempfile.mkdtemp(prefix="aipm-run-")), readable=[prompt, settings_file])
+    stat = rules.stat_paths()
+    for parent in (P / ".aipm", P / ".aipm" / "agents", P / ".aipm" / "agents" / "prompts", P / ".aipm" / "worktrees",
+                   own.parent):
+        assert real(parent) in stat, parent
+        assert not rules.decide("read", parent)                       # 目录里的内容照样读不到
+    assert not rules.decide("read", P / ".aipm" / "state" / "changes" / CHG / "status.yaml")
+    assert not rules.decide("read", P / ".aipm" / "agents" / "logs" / "x.log")
+    assert real(P / ".aipm" / "state") not in stat                    # 没有放开的东西在它下面：连看都不用给
+    text = isolation.sbpl(rules)
+    lines = text.splitlines()
+    meta = [l for l in lines if "file-read-metadata" in l]
+    assert len(meta) == len(stat) and all(l.startswith("(allow file-read-metadata (literal ") for l in meta), meta
+    last_read_rule = max(i for i, l in enumerate(lines) if "file-read*" in l)
+    assert all(lines.index(l) > last_read_rule for l in meta)         # 写在读的规则之后：后写的为准
+    assert not any("file-read-data" in l or "file-read-metadata (subpath" in l for l in lines)
+    # 项目放在系统的临时目录里时（演练、试用）：临时目录读不到，主检出重新放开，中间那一级也要能看
+    assert all(rules.decide("read", p) or p in stat for p in _parents(real(P)))
+
+
+def _parents(path: str) -> list[str]:
+    out, p = [], os.path.dirname(path)
+    while p and p != "/":
+        out.append(p)
+        p = os.path.dirname(p)
+    return out
+
+
+def test_the_selftest_checks_paths_the_way_tools_do(started, monkeypatch):
+    """自检要测得出上面这类问题：逐级检查自己的工作目录和引擎给的文件的路径再读，都要能用。"""
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    result = isolation.selftest(Project(ws.root), "session")
+    by = {i["id"]: i for i in result["items"]}
+    assert by["own-vet"]["ok"] and by["given-vet"]["ok"], (by["own-vet"], by["given-vet"])
+    assert not list((ws.root / ".aipm" / "agents").glob("isolation-selftest-*.json"))  # 自检放的文件收走了
+
+
+def test_a_session_can_save_its_own_config_file_but_nothing_else_beside_it(started, monkeypatch):
+    """会话改写 ~/.claude.json 时先写旁边的临时文件、锁文件：以它开头的文件能写，家目录里别的照样写不了。"""
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    rules = isolation.rules_for(Project(ws.root), "session", ws.wt("test"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    home = os.path.expanduser("~")
+    target = real(os.path.join(home, ".claude.json"))
+    assert target in rules.write_prefixes and all(x == target or x.endswith('/packed-refs.lock') for x in rules.write_prefixes)
+    assert rules.decide("write", target + ".tmp.123.456") and rules.decide("write", target + ".lock")
+    for other in (".zshrc", ".claude.jso", ".ssh/authorized_keys", ".gitconfig"):
+        assert not rules.decide("write", os.path.join(home, other)), other
+    text = isolation.sbpl(rules)
+    line = next(l for l in text.splitlines() if "regex" in l)
+    assert line == '(allow file-write* (regex #"^' + target.replace(".", "\\.") + '"))', line
+    check = isolation.rules_for(Project(ws.root), "check", ws.wt("test"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not check.write_prefixes and "regex" not in isolation.sbpl(check)   # 检查命令没有这一条
+
+
+def test_a_session_keeps_the_tools_own_temp_files_in_its_own_private_directory(started, monkeypatch):
+    """真实的会话在隔离里起不来过第二次：Claude Code 自己的临时目录默认在 /tmp/claude-<用户号>（不看 TMPDIR），系统的临时目录
+    在隔离里读不到。会话的环境里把它指到这次运行自己的临时目录（只有自己能进）；系统的临时目录照样读不到。"""
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    scratch = Path(tempfile.mkdtemp(prefix="aipm-run-"))
+    rules = isolation.rules_for(Project(ws.root), "session", ws.wt("test"), scratch)
+    assert rules.env["CLAUDE_CODE_TMPDIR"] == rules.env["TMPDIR"] == str(Path(real(scratch)) / "tmp")
+    tmp = isolation.private_tmp(scratch)
+    assert tmp.is_dir() and (tmp.stat().st_mode & 0o777) == 0o700
+    assert rules.decide("write", tmp / "claude-501" / "x") and rules.decide("read", tmp / "claude-501" / "x")
+    assert not rules.decide("read", "/tmp/claude-501/tasks/other.output") and not rules.decide("write", "/tmp/claude-501/x")
+    check = isolation.rules_for(Project(ws.root), "check", ws.wt("test"), scratch)
+    assert "CLAUDE_CODE_TMPDIR" not in check.env
+
+
+
+def test_the_engine_itself_stays_runnable_inside_the_isolation(started, monkeypatch, tmp_path_factory):
+    """真实的会话在隔离里第三次出问题：会话起来了，可每一次工具调用都被拒绝。hook 运行的 aipm 启动脚本放在项目旁边的
+    系统临时目录里，隔离里读不到，守卫起不来就一律拒绝。引擎自己要用的文件（hook 里的 aipm、Python、引擎的代码）
+    放在读不到的地方时要单独放开；它旁边的别的东西照样读不到。自检真的运行一下那个命令。"""
+    from aipm import agents
+
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    outside = tmp_path_factory.mktemp("beside")   # 项目旁边、系统的临时目录里（run_real_change.py 就把启动脚本放在这样的地方）
+    bin_dir = outside / "proj-bin"
+    bin_dir.mkdir()
+    (outside / "other.txt").write_text("x\n", encoding="utf-8")
+    launcher = bin_dir / "aipm"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    (bin_dir / "approver-key").write_text("secret\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "guard_command", lambda project: shlex.quote(str(launcher)))
+    project = Project(ws.root)
+    assert isolation.engine_files(project, "session")[-1] == launcher
+    rules = isolation.rules_for(project, "session", ws.wt("test"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not rules.decide("read", outside / "other.txt")                  # 系统的临时目录照样读不到
+    assert rules.decide("read", launcher) and not rules.decide("write", launcher)
+    assert not rules.decide("read", bin_dir / "approver-key")               # 只放开那一个文件
+    assert real(bin_dir) in rules.stat_paths()
+    assert rules.decide("read", sys.executable) and rules.decide("read", Path(isolation.__file__).parent / "cli.py")
+    check = isolation.rules_for(project, "check", ws.wt("test"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not check.decide("read", launcher)                               # 检查命令用不到 hook 的启动脚本
+    result = isolation.selftest(project, "session")
+    by = {i["id"]: i for i in result["items"]}
+    assert by["engine-run"]["ok"] and by["engine-run"]["result"] == "allowed", by["engine-run"]
+    # 启动脚本坏了（运行不了）时自检报出来，不算通过
+    launcher.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    isolation.forget()
+    result = isolation.selftest(project, "session")
+    by = {i["id"]: i for i in result["items"]}
+    assert not by["engine-run"]["ok"] and not result["ok"], by["engine-run"]
+
+
+def _claude_sandbox_on(monkeypatch, tmp_path_factory, **files) -> Path:
+    """人自己的 Claude Code 设置里开着命令沙箱（配置目录是测试自己的临时目录，不碰真实的）。"""
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    (config / "settings.json").write_text(json.dumps({"sandbox": {"enabled": True, "filesystem": files}}), encoding="utf-8")
+    monkeypatch.setitem(isolation.MANAGED_SETTINGS, "darwin", str(tmp_path_factory.mktemp("managed") / "managed-settings.json"))
+    monkeypatch.setitem(isolation.MANAGED_SETTINGS, "linux", isolation.MANAGED_SETTINGS["darwin"])
+    return config / "settings.json"
+
+
+class NoNesting(Fake):
+    no_nesting = True  # 和 sandbox-exec 一样：里面套不了第二层沙箱
+
+
+def test_the_tools_own_sandbox_inside_the_isolation_stops_sessions_before_they_start(started, monkeypatch, tmp_path_factory):
+    """真实的会话在隔离里第四次出问题：会话起来了、hook 也正常，可每条 Bash 命令都报 sandbox_apply: Operation not permitted。
+    人自己的 Claude Code 设置里开着命令沙箱，macOS 上沙箱里套不了第二层。引擎在启动会话之前就发现，不启动、说明原因和办法；
+    引擎不替人关掉人自己开的保护。"""
+    from aipm import agents
+
+    ws = started
+    marker = ws.root / ".aipm" / "session-ran"
+    use_agents(ws, {"dev": f"touch {marker}", "test": f"touch {marker}"})
+    isolate(ws, monkeypatch, NoNesting())
+    assert ws.run("doctor", "isolation")[0] == 0          # 命令沙箱没开时没有冲突
+    _claude_sandbox_on(monkeypatch, tmp_path_factory)
+    isolation.forget()
+    code, out = ws.run("dispatch")
+    assert code == 1 and not marker.exists(), out
+    assert "会话不运行" in out and "Claude Code 自己的命令沙箱开着" in out and "replace_claude_sandbox: true" in out
+    code, out = ws.run("doctor", "isolation")
+    assert code == 1 and "和 Claude Code 自己的命令沙箱冲突" in out
+    project = Project(ws.root)
+    assert isolation.plan(project, "check").isolated      # 检查命令不受影响
+    settings = json.loads(agents.claude_settings(project).read_text(encoding="utf-8"))
+    assert "sandbox" not in settings                       # 没有人的同意，引擎给会话的设置里不碰它
+    # 里面套得了第二层的机制（假的运行器默认如此）没有这个冲突
+    isolate(ws, monkeypatch, Fake())
+    assert isolation.session_conflict(Project(ws.root)) == ""
+    # warn：照常运行、不进引擎的隔离（命令沙箱还在），写明没有隔离
+    isolate(ws, monkeypatch, NoNesting(), mode="warn")
+    plan = isolation.plan(Project(ws.root), "session")
+    assert plan.status == "unisolated" and "命令沙箱开着" in plan.why
+
+
+def test_replacing_the_tools_sandbox_needs_the_humans_word_and_keeps_what_it_listed(started, monkeypatch, tmp_path_factory):
+    """人在 aipm.yaml 写了 isolation.session.replace_claude_sandbox: true：引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，
+    它列出的读不到、写不了的路径并进引擎的规则（自检去试）；没在引擎的隔离里的会话不关；管理员下发的设置替换不了。"""
+    from aipm import agents
+
+    ws = started
+    guarded = tmp_path_factory.mktemp("host") / "pf.conf"
+    guarded.write_text("规则\n", encoding="utf-8")
+    locked = ws.wt("dev") / "locked.txt"
+    _claude_sandbox_on(monkeypatch, tmp_path_factory, denyRead=[str(guarded), "/dev/tty[p-w]*", "relative/x"], denyWrite=[str(locked)])
+    isolate(ws, monkeypatch, NoNesting(), extra="  session:\n    replace_claude_sandbox: true\n")
+    project = Project(ws.root)
+    assert isolation.session_conflict(project) == ""
+    plan = isolation.plan(project, "session")
+    assert plan.isolated, plan.why
+    rules = isolation.rules_for(project, "session", ws.wt("dev"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not rules.decide("read", guarded) and not rules.decide("write", locked)
+    assert rules.decide("write", ws.wt("dev") / "src" / "a.py")
+    result = isolation.selftest(project, "session")
+    by = {i["id"]: i for i in result["items"]}
+    assert by["inner-read-1"]["ok"] and by["inner-read-1"]["result"] == "blocked", by["inner-read-1"]
+    code, out = ws.run("doctor", "isolation")
+    assert code == 0 and "由引擎的隔离代替" in out and "2 条并不进来" in out and "/dev/tty[p-w]*" in out
+    # 引擎给会话的设置：在隔离里才关；别的设置（agents.claude_settings）照旧
+    isolated = json.loads(agents.claude_settings(project, True).read_text(encoding="utf-8"))
+    assert isolated["sandbox"] == {"enabled": False} and isolated["hooks"]["PreToolUse"]
+    assert "sandbox" not in json.loads(agents.claude_settings(project).read_text(encoding="utf-8"))
+    # 会话真的启动时拿到的就是关掉的那份
+    use_agents(ws, {"dev": f'cp "$AIPM_CLAUDE_SETTINGS" "$TMPDIR/seen" && cat "$TMPDIR/seen"', "test": "true"})
+    code, out = ws.run("dispatch", "--json", "--role", "dev")
+    [got] = [r for r in json.loads(out)["rounds"][0]["results"] if r.get("role") == "dev"]
+    assert got["isolation"] == "isolated", got
+    assert '"enabled": false' in Path(got["log"]).read_text(encoding="utf-8")
+    # 列出的路径变了：自检的缓存不再有效
+    before = isolation.key(project, "session")
+    _claude_sandbox_on(monkeypatch, tmp_path_factory, denyRead=[])
+    assert isolation.key(project, "session") != before
+    # 管理员下发的设置开着：替换不了，会话不进引擎的隔离
+    Path(isolation.MANAGED_SETTINGS["darwin"]).write_text(json.dumps({"sandbox": {"enabled": True}}), encoding="utf-8")
+    isolation.forget()
+    plan = isolation.plan(Project(ws.root), "session")
+    assert plan.status == "refused" and "管理员下发" in plan.why
+    # 写错的值不当成 true
+    isolate(ws, monkeypatch, NoNesting(), extra='  session:\n    replace_claude_sandbox: "yes"\n')
+    assert "只能是 true 或 false" in isolation.plan(Project(ws.root), "session").why
+
+
+def test_a_session_cannot_change_what_later_sessions_load_from_the_config_directory(started, monkeypatch, tmp_path_factory):
+    """引擎隔离的会话能写 Claude Code 的配置目录（存对话记录、会话状态），但写不了里面会被以后的会话加载、执行或当作指令的东西
+    （设置、钩子、技能、指令……）：否则隔离里的代码能给人平时用的会话加钩子。读不受影响；自检真的去试；
+    两张单子上都没有的顶层条目由 aipm doctor isolation 提示，不影响结论。"""
+    ws = started
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    (config / "settings.json").write_text("{}", encoding="utf-8")
+    (config / "skills").mkdir()
+    (config / "skills" / "mine.md").write_text("技能\n", encoding="utf-8")
+    (config / "projects").mkdir()
+    elsewhere = tmp_path_factory.mktemp("linked") / "commands"
+    elsewhere.mkdir()
+    (config / "commands").symlink_to(elsewhere)          # 条目是符号链接：链接本身和它指向的地方都挡
+    isolate(ws, monkeypatch, Fake())
+    project = Project(ws.root)
+    rules = isolation.rules_for(project, "session", ws.wt("dev"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    for name in isolation.CLAUDE_PROTECTED:
+        assert not rules.decide("write", config / name), name
+        assert not rules.decide("write", config / name / "x"), name
+        if name != "commands":  # 这个测试里它指向系统的临时目录，那里本来就读不到
+            assert rules.decide("read", config / name), name
+    assert not rules.decide("write", elsewhere / "x.md")
+    assert os.path.join(real(config), "commands") in isolation.claude_protected() and real(elsewhere) in isolation.claude_protected()
+    for name in ("projects/p/s.jsonl", "todos/t.json", "shell-snapshots/s.sh", ".claude.json", "history.jsonl", "settings.json.bak"):
+        assert rules.decide("write", config / name), name  # 数据照常能写；名字只是相近的不算
+    # 渲染出来的规则同一个意思
+    parsed = _parse_sbpl(isolation.sbpl(rules))
+    assert not _sbpl_decide(parsed, "write", real(config / "settings.json")) and not _sbpl_decide(parsed, "write", real(config) + "/hooks/x.sh")
+    assert _sbpl_decide(parsed, "write", real(config) + "/projects/p/s.jsonl")
+    # 检查命令本来就读不到、写不了整个配置目录
+    check = isolation.rules_for(project, "check", ws.wt("dev"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not check.decide("write", config / "projects" / "x") and not check.decide("read", config / "settings.json")
+    # 自检：存在的每一样都试，不存在的试新建；写配置目录本身仍然能用
+    result = isolation.selftest(project, "session")
+    by = {i["id"]: i for i in result["items"]}
+    assert result["ok"], isolation.report(result)
+    for name in ("settings.json", "skills", "commands", "settings.local.json", "hooks"):
+        item = by[f"claude-keep-{name}"]
+        assert item["expect"] == "blocked" and item["ok"], item
+    assert by["claude-1"]["ok"] and by["claude-1"]["result"] == "allowed"
+    assert (config / "settings.json").read_text(encoding="utf-8") == "{}" and not (config / "hooks").exists()
+    assert sorted(x.name for x in (config / "skills").iterdir()) == ["mine.md"]
+    # 规则漏了这一条的沙箱：自检报出来，不算通过
+    isolate(ws, monkeypatch, Fake(drop=lambda r: r["op"] == "write" and not r["allow"] and r["path"].startswith(real(config))))
+    leaky = isolation.selftest(Project(ws.root), "session")
+    assert not leaky["ok"] and not {i["id"]: i for i in leaky["items"]}["claude-keep-hooks"]["ok"]
+    assert not (config / "hooks").exists()                # 没挡住时写下的探针已经删掉
+    # 不认识的顶层条目：只提示
+    isolate(ws, monkeypatch, Fake())
+    assert isolation.claude_config_unknown() == []
+    (config / "new-loader").mkdir()
+    (config / "todos").mkdir()
+    assert isolation.claude_config_unknown() == ["new-loader"]
+    code, out = ws.run("doctor", "isolation")
+    assert code == 0 and "引擎不认识的条目" in out and "new-loader" in out and "todos" not in out.split("引擎不认识的条目")[1].split("\n")[0]
+
+
+def test_a_session_can_take_the_shared_ref_lock_but_not_change_what_it_guards(started, monkeypatch, tmp_path_factory):
+    """git 删引用之前先锁主仓库的 packed-refs，哪怕删的是工作区自己的临时引用（REVERT_HEAD、CHERRY_PICK_HEAD、AUTO_MERGE）。
+    锁拿不到时，会话里解决完冲突的 revert、rebase 留下“还在进行中”的状态。会话能建、能删这把锁，packed-refs 本身照样写不了；
+    会话结束后锁被留下（没人持有）时引擎删掉它并写进日志，正有 git 在用的不动。"""
+    ws = started
+    isolate(ws, monkeypatch, Fake())
+    project = Project(ws.root)
+    common = Path(real(ws.root / ".git"))
+    rules = isolation.rules_for(project, "session", ws.wt("dev"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert rules.shared_lock == str(common / "packed-refs.lock")
+    assert rules.decide("write", common / "packed-refs.lock")
+    for name in ("packed-refs", "config", "HEAD", "refs/heads/main", "refs/heads/main.lock", "hooks/pre-commit", "index.lock"):
+        assert not rules.decide("write", common / name), name
+    parsed = _parse_sbpl(isolation.sbpl(rules))
+    assert f'(allow file-write* (regex #"^{isolation._sb_regex(str(common / "packed-refs.lock"))}"))' in isolation.sbpl(rules)
+    assert not _sbpl_decide(parsed, "write", str(common / "packed-refs"))
+    # bwrap 只能按目录放开：不放开（否则整个 .git 都能写），Linux 上这个现象还在
+    args = isolation.bwrap_args(rules)
+    assert ["--bind", str(common), str(common)] not in [args[i:i + 3] for i in range(len(args))]
+    # 检查命令不用提交，不放开
+    check = isolation.rules_for(project, "check", ws.wt("dev"), Path(tempfile.mkdtemp(prefix="aipm-run-")))
+    assert not check.decide("write", common / "packed-refs.lock") and check.shared_lock == ""
+    # 会话结束后的收拾
+    lock = tmp_path_factory.mktemp("repo") / "packed-refs.lock"
+    assert isolation.clear_stale_lock(str(lock)) == "" and isolation.clear_stale_lock("") == ""
+    lock.write_text("", encoding="utf-8")
+    note = isolation.clear_stale_lock(str(lock), wait=0.5)
+    assert "没人持有的锁" in note and "已经删掉" in note and not lock.exists()
+    lock.write_text("", encoding="utf-8")      # 正有 git 在用：等的时候它没了，不算留下的
+    threading.Timer(0.2, lock.unlink).start()
+    assert isolation.clear_stale_lock(str(lock), wait=2.0) == "" and not lock.exists()
+    # 会话留下了锁：引擎删掉，会话日志里写明
+    use_agents(ws, {"dev": f"touch {shlex.quote(str(common / 'packed-refs.lock'))} || true", "test": "true"})
+    monkeypatch.setattr(isolation, "clear_stale_lock", lambda path, wait=0.3, _real=isolation.clear_stale_lock: _real(path, wait))
+    (common / "packed-refs.lock").write_text("", encoding="utf-8")   # 假的沙箱只拦 Python 进程，这里直接放一把
+    code, out = ws.run("dispatch", "--json", "--role", "dev")
+    [got] = [r for r in json.loads(out)["rounds"][0]["results"] if r.get("role") == "dev"]
+    assert "没人持有的锁" in Path(got["log"]).read_text(encoding="utf-8") and not (common / "packed-refs.lock").exists()

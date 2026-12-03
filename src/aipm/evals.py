@@ -155,7 +155,7 @@ def _run_once(project: Project, task: dict, command: str) -> list[str]:
         if box.isolated:
             control = isolation.control_dir()
             rules = isolation.rules_for(project, "session", sandbox, scratch, protect_outbox=False, conf=box.conf)
-            (scratch / "tmp").mkdir(exist_ok=True)
+            isolation.private_tmp(scratch)
             if rules.env.get("GIT_OBJECT_DIRECTORY"):
                 objects = Path(rules.env["GIT_OBJECT_DIRECTORY"])
                 objects.mkdir(parents=True, exist_ok=True)

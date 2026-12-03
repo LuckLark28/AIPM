@@ -848,7 +848,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - 子进程离开自己的进程组和会话（`setsid`、守护进程化）之后，超时清理找不到它（14.6）。
 - 网络：没有限制会话能连哪里（`--tools` 去掉了 WebFetch，但放行的程序能联网）。开启隔离之后仍然如此：会话要连模型的接口，网络放开（检查命令默认没有网络，26.2）。
 
-需要更强的隔离时：开启引擎自己的操作系统级的隔离（`aipm.yaml` 的 `isolation`，第 26 节，用 `aipm doctor isolation` 自检）。另一个办法是在 `agents.claude_settings` 里打开 Claude Code 自己的沙箱（`sandbox.enabled`、`sandbox.filesystem`、`sandbox.network.allowedDomains`、`sandbox.allowUnsandboxedCommands: false`；`permissions.blockReadsOutsideWorkingDirectories`；字段以 Claude Code 的文档为准，本项目没有实测过），它对 Bash 启动的所有进程生效；或者把每个会话放进只挂载自己工作区的容器里。引擎的 hook 和这些设置可以同时用：hook 给出带出路的拒绝信息，沙箱兜底。
+需要更强的隔离时：开启引擎自己的操作系统级的隔离（`aipm.yaml` 的 `isolation`，第 26 节，用 `aipm doctor isolation` 自检）。另一个办法是在 `agents.claude_settings` 里打开 Claude Code 自己的沙箱（`sandbox.enabled`、`sandbox.filesystem`、`sandbox.network.allowedDomains`、`sandbox.allowUnsandboxedCommands: false`；`permissions.blockReadsOutsideWorkingDirectories`；字段以 Claude Code 的文档为准，本项目没有实测过），它对 Bash 启动的所有进程生效；或者把每个会话放进只挂载自己工作区的容器里。引擎的 hook 和这些设置可以同时用：hook 给出带出路的拒绝信息，沙箱兜底。但 Claude Code 自己的沙箱和引擎的操作系统级隔离在 macOS 上不能同时用（沙箱里套不了第二层，会话里每条 Bash 命令都起不来）：引擎启动会话前会发现并说明，怎么选见 `docs/design/isolation.md` 的“和 Claude Code 自己的命令沙箱”。
 
 ### 14.6 进程组
 

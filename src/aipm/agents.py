@@ -545,11 +545,14 @@ def guard_command(project: Project) -> str:
     return shlex.quote(found) if found else f"{shlex.quote(sys.executable)} -m aipm"
 
 
-def claude_settings(project: Project) -> Path:
+def claude_settings(project: Project, replace_sandbox: bool = False) -> Path:
     """给 Claude Code 会话的设置文件（--settings "$AIPM_CLAUDE_SETTINGS"）：引擎的三个 hook，加上 agents.claude_settings 里项目自己的设置。
 
     每次启动会话时从主检出的配置重新生成，放在主检出的 .aipm/agents/ 下，会话写不到。工作区里那份 .claude/settings.json
-    会话也写不了（写入守卫），启动命令再用 --setting-sources user 不加载它，hook 就不会被会话自己改掉或绕开。"""
+    会话也写不了（写入守卫），启动命令再用 --setting-sources user 不加载它，hook 就不会被会话自己改掉或绕开。
+
+    replace_sandbox：这次会话在引擎的操作系统级隔离里，而且人在 aipm.yaml 写了 isolation.session.replace_claude_sandbox: true。
+    这时关掉 Claude Code 自己的命令沙箱（沙箱里套不了第二层，开着的话每条 Bash 命令都起不来），由引擎的隔离代替。"""
     aipm = guard_command(project)
     # Claude Code 只把退出码 2 当作拒绝，别的非零退出码照样放行。守卫自己起不来（找不到 aipm、Python 出错）时也要拒绝
     hook = lambda kind: [{"type": "command", "command": f"{aipm} guard {kind} || exit 2"}]
@@ -559,6 +562,8 @@ def claude_settings(project: Project) -> Path:
     extra = dict(settings(project).get("claude_settings") or {})
     for event, entries in (extra.pop("hooks", None) or {}).items():
         hooks.setdefault(event, []).extend(entries or [])
+    if replace_sandbox:
+        extra["sandbox"] = {**(extra["sandbox"] if isinstance(extra.get("sandbox"), dict) else {}), "enabled": False}
     path = project.root / LOCAL_DIR / "claude-settings.json"
     write_text(path, json.dumps({**extra, "hooks": hooks, "disableAllHooks": False}, ensure_ascii=False, indent=2))
     return path
@@ -594,8 +599,11 @@ def launch(project: Project, job: Job) -> dict:
         prompt_file = base / "prompts" / f"{slug}.md"
         prompt_file.write_text(prompt, encoding="utf-8")
         env = session_env(project)
+        # 操作系统级的隔离（第 26 节）：required 而用不上时不启动；隔离时会话里的 aipm 经代理执行
+        plan = isolation.plan(project, "session")
+        replace = plan.isolated and bool(plan.conf.get("session_replace_sandbox"))
         env.update(AIPM_ROLE=job.role, AIPM_STATE_ROOT=str(project.root), AIPM_PROMPT_FILE=str(prompt_file), AIPM_PROMPT=prompt,
-                   AIPM_WORK_ROOT=str(job.cwd), AIPM_CLAUDE_SETTINGS=str(claude_settings(project)))
+                   AIPM_WORK_ROOT=str(job.cwd), AIPM_CLAUDE_SETTINGS=str(claude_settings(project, replace)))
         if job.unit:  # develop 的会话属于哪个工作单元：守卫、任务状态、待办箱按它判定只能做自己单元的事
             env["AIPM_UNIT"] = job.unit
         env["AIPM_SESSION_ARGS"] = session_args
@@ -603,8 +611,6 @@ def launch(project: Project, job: Job) -> dict:
         env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
         if job.change_id:
             env["AIPM_CHANGE"] = job.change_id
-        # 操作系统级的隔离（第 26 节）：required 而用不上时不启动；隔离时会话里的 aipm 经代理执行
-        plan = isolation.plan(project, "session")
         if plan.status == "refused":
             return {"key": job.key, "skipped": plan.label(), "isolation": "refused"}
         session_box = _isolate(project, job, plan, env, prompt_file) if plan.isolated else None
@@ -624,10 +630,13 @@ def launch(project: Project, job: Job) -> dict:
                 session_box["broker"].stop()
                 shutil.rmtree(session_box["control"], ignore_errors=True)
         rejected = session_box["broker"].rejected if session_box is not None else []
+        stale = isolation.clear_stale_lock(session_box["rules"].shared_lock) if session_box is not None else ""
         if session_box is not None:
             shutil.rmtree(session_box["scratch"], ignore_errors=True)
         if rejected:
             output += "\n[隔离：会话写下的这些 git 对象哈希对不上，没有并进共享的对象库：" + "；".join(rejected[:10]) + "]\n"
+        if stale:
+            output += f"\n[隔离：{stale}]\n"
         log = base / "logs" / f"{slug}-{started.replace(':', '')}.log"
         output = output if isinstance(output, str) else str(output)
         usage = read_usage(project, output)  # 用量的格式可以换（审查报告 G8）：读不出来时如实标明，不当成 0
@@ -659,7 +668,7 @@ def _isolate(project: Project, job: Job, plan, env: dict, prompt_file: Path) -> 
     from . import broker  # 避免循环导入
 
     scratch, control = Path(isolation.run_dir(project)), isolation.control_dir()
-    (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+    isolation.private_tmp(scratch)
     rules = isolation.rules_for(project, "session", Path(job.cwd), scratch, change=None,
                                 readable=[prompt_file, Path(env["AIPM_CLAUDE_SETTINGS"])], conf=plan.conf)
     objects = Path(rules.env["GIT_OBJECT_DIRECTORY"]) if rules.env.get("GIT_OBJECT_DIRECTORY") else None

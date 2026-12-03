@@ -871,11 +871,19 @@ def cmd_doctor_isolation(args) -> int:
     else:
         head.append(f"isolation.mode: {conf['mode']}，mechanism: {conf['mechanism']}")
     ok = all(r["ok"] for r in results)
+    notes = []
+    if "session" in purposes:  # Claude Code 自己的命令沙箱和引擎的隔离套不到一起：不在自检的缓存里，每次都看
+        fits, note = isolation.claude_sandbox_note(project, preview or conf)
+        ok = ok and fits
+        notes = [note] if note else []
+        hint = isolation.claude_config_note()  # 配置目录里引擎不认识的条目：只提示
+        notes += [hint] if hint else []
     tail = ("结论：通过，" + ("检查命令和会话会在隔离里运行" if preview is None else "开启之后能在隔离里运行")) if ok else (
         "结论：没通过。" + ("mode: required 时检查命令的闸门失败、归人，会话不启动；mode: warn 时照常运行，各处写明“没有隔离”"
                          if preview is None else "开启之后按 mode 处理"))
-    emit(args, {"configured": preview is None, "mode": conf.get("mode"), "ok": ok, "results": results},
-         "\n".join(head + [isolation.report(r) for r in results] + [tail]))
+    emit(args, {"configured": preview is None, "mode": conf.get("mode"), "ok": ok, "results": results, "claude_sandbox": notes,
+                "claude_config_unknown": isolation.claude_config_unknown() if "session" in purposes else []},
+         "\n".join(head + [isolation.report(r) for r in results] + notes + [tail]))
     return 0 if ok else 1
 
 
