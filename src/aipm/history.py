@@ -337,9 +337,13 @@ def act_for(name: str) -> None:
 
 
 def failed(c: _Command, code: int, error: str | None) -> None:
-    """命令失败了，而它已经写下了一些记录：再记一条，读的人知道这些记录属于一条没有做完的命令。已经写下的状态照样是事实。"""
+    """命令失败了，而它已经写下了一些记录：再记一条，读的人知道这些记录属于一条没有做完的命令。已经写下的状态照样是事实。
+
+    没有错误、退出码是 1：命令做完了，结果是否定的（闸门没有通过这类，cli.EXIT_NO），不是出错。照样记一条（同一个 op 的记录
+    属于一条结果是否定的命令），原因如实写。"""
     if c.wrote and code and c.project is not None:
-        append(c.project, [entry("command_failed", who=dict(c.actor), why=error or "意料之外的错误", code=code)])
+        why = error or ("命令做完了，结果是否定的（例如闸门没有通过）" if code == 1 else "意料之外的错误")
+        append(c.project, [entry("command_failed", who=dict(c.actor), why=why, code=code)])
 
 
 # ---------- 状态文件产生的记录 ----------

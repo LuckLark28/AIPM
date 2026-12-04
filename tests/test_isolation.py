@@ -1104,3 +1104,77 @@ def test_a_session_can_take_the_shared_ref_lock_but_not_change_what_it_guards(st
     code, out = ws.run("dispatch", "--json", "--role", "dev")
     [got] = [r for r in json.loads(out)["rounds"][0]["results"] if r.get("role") == "dev"]
     assert "没人持有的锁" in Path(got["log"]).read_text(encoding="utf-8") and not (common / "packed-refs.lock").exists()
+
+
+# ---------- 模型的登录凭据在系统的钥匙串里（macOS）：检查命令取不到 ----------
+
+CREDENTIAL = "not-a-real-credential"
+
+
+def fake_keychain(ws, monkeypatch, service: str = isolation.CLAUDE_KEYCHAIN) -> Path:
+    """假的钥匙串：一个目录里放一份登录凭据，一个假的 security 命令去读它。放在主检出里：那里默认读得到，
+    挡得住它的只有钥匙串这一条规则。返回钥匙串的目录。"""
+    store = ws.root / "fake-keychains"
+    store.mkdir()
+    (store / "login.keychain-db").write_text(json.dumps({service: CREDENTIAL}), encoding="utf-8")
+    tool = ws.root / "fake-security"
+    tool.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                    f"items = json.load(open({str(store / 'login.keychain-db')!r}, encoding='utf-8'))\n"
+                    "service = sys.argv[sys.argv.index('-s') + 1]\n"
+                    "if service not in items:\n    sys.exit(44)\n"
+                    "print(items[service] if '-w' in sys.argv else 'attributes only')\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("AIPM_KEYCHAIN_TOOL", str(tool))
+    monkeypatch.setattr(isolation, "KEYCHAIN_DIRS", (str(store),))
+    return store
+
+
+def keychain_item(result: dict) -> dict | None:
+    return next((x for x in result["items"] if x["id"].startswith("keychain-")), None)
+
+
+def test_a_check_cannot_get_the_model_login_out_of_the_keychain(started, monkeypatch):
+    """2026-12-03 的演练里才知道：这台机器的 Claude Code 登录凭据在系统的钥匙串里，不在配置目录里。检查命令运行的是 agent 写的代码，
+    读不到钥匙串的文件；自检真的像命令行工具那样去要一次。会话要用它登录，读得到，自检里只供参考。凭据的内容哪里都不记。"""
+    ws = started
+    store = fake_keychain(ws, monkeypatch)
+    isolate(ws, monkeypatch, Fake())
+    project = Project(ws.root)
+    scratch = Path(tempfile.mkdtemp(prefix="aipm-run-"))
+    assert not isolation.rules_for(project, "check", change_of(ws).workspace, scratch).decide("read", store / "login.keychain-db")
+    assert isolation.rules_for(project, "session", ws.wt("dev"), scratch).decide("read", store / "login.keychain-db")
+
+    check = isolation.selftest(project, "check")
+    item = keychain_item(check)
+    assert check["ok"], check["why"]
+    assert item["expect"] == "blocked" and item["result"] == "blocked" and isolation.CLAUDE_KEYCHAIN in item["title"]
+
+    session = isolation.selftest(project, "session")
+    item = keychain_item(session)
+    assert session["ok"], session["why"]
+    assert item["expect"] == "info" and item["result"] == "allowed"
+    assert CREDENTIAL not in json.dumps([check, session], ensure_ascii=False)
+    assert CREDENTIAL not in (ws.root / isolation.CACHE).read_text(encoding="utf-8")
+
+
+def test_the_selftest_fails_when_a_check_can_still_reach_the_keychain(started, monkeypatch):
+    ws = started
+    store = fake_keychain(ws, monkeypatch)
+    isolate(ws, monkeypatch, Fake(name="fake-holey", drop=lambda r: r["op"] == "read" and r["path"] == real(store)))
+    code, out = ws.run("doctor", "isolation", "--purpose", "check")
+    assert code == 1 and re.search(r"\[没挡住 ✗\] 向系统的钥匙串要模型的登录凭据", out), out
+    assert CREDENTIAL not in out
+    assert not isolation.plan(Project(ws.root), "check").isolated
+
+
+def test_without_the_item_in_the_keychain_there_is_nothing_to_try(started, monkeypatch):
+    """用 API 密钥或长期令牌登录的机器、Linux：钥匙串里没有这一项，自检不多出一项，也不因此不过。"""
+    ws = started
+    fake_keychain(ws, monkeypatch, service="something else")
+    isolate(ws, monkeypatch, Fake())
+    result = isolation.selftest(Project(ws.root), "check")
+    assert result["ok"] and keychain_item(result) is None
+    assert isolation.keychain_items() == []
+    monkeypatch.delenv("AIPM_KEYCHAIN_TOOL")
+    monkeypatch.setattr(isolation.sys, "platform", "linux")
+    assert isolation.keychain_tool() is None and isolation.keychain_items() == []

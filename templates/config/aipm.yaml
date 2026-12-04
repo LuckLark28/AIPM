@@ -116,7 +116,7 @@ isolation:
   mechanism: auto
   # 另外读不到的私钥和凭据（文件或目录）。默认已经挡住 ~/.ssh、~/.gnupg、~/.aws、~/.azure、~/.config/gcloud、~/.config/gh、
   # ~/.kube、~/.docker/config.json、~/.netrc、~/.git-credentials，以及 AIPM_SIGNING_KEY、AIPM_BRIDGE_KEY 指向的私钥文件、
-  # 人用 --key 给的私钥文件。检查命令还读不到 Claude Code 的配置目录（模型接口的凭据）
+  # 人用 --key 给的私钥文件。检查命令还读不到 Claude Code 的配置目录和 macOS 的钥匙串 ~/Library/Keychains（模型接口的凭据）
   secrets: []
   # 项目的其它敏感路径（读不到）。相对路径从主检出算
   deny_read: []
@@ -364,15 +364,25 @@ agents:
   # 各角色在 Bash 里还能运行的程序（按词匹配命令的开头，可以用通配符）。没列出的一律不能运行；aipm 和 git 由引擎判定，不用列。
   # 注意：放开测试命令就等于让 agent 运行它自己写的代码（测试、被测的实现），那些代码做什么 hook 管不到。
   # 需要更强的隔离：上面的 isolation 一节（操作系统级的隔离，会话和检查命令都在里面运行，aipm doctor isolation 自检）
+  # 测试命令优先写在下面的 quick_check 里，不要在这里放行不受限的测试命令（例如 "python -m pytest"）：那样会话能把全部测试运行一遍
   bash:
-    dev: []                      # 例如 ["python -m pytest", "npm test", "npx eslint"]
+    dev: []                      # 例如 ["npx eslint", "npx tsc --noEmit"]
     test: []                     # test、e2e 运行测试只能看到自己的工作区：那里没有实现，测试会失败，这是预期的
     e2e: []
     releaser: []                 # 例如 ["bash -n scripts/release/*"]
-    # 按工作单元的名字单独加的（在它的角色的清单之外再加），键写成 unit:<单元>，例如 "unit:web": ["npm test"]
+    # 按工作单元的名字单独加的（在它的角色的清单之外再加），键写成 unit:<单元>，例如 "unit:web": ["npx eslint"]
+  # 会话里运行测试用的“快速检查”命令，和 commands.test（引擎在合并之后运行的全部测试）分开。dev、test、e2e 在会话里只运行和
+  # 自己的改动相关的测试；全部测试由引擎在合并之后运行，没有通过会带着失败的原话退回。写了它：
+  #   - 守卫给 dev、test、e2e 放行这条命令（按词匹配开头，不用再在 bash 里列），后面必须写明运行哪些测试（文件、目录或用例），
+  #     不写明目标的一律拦截；
+  #   - develop 的任务说明里会写明用这条命令、只运行相关的测试。
+  # 什么算快由项目定义：这条命令自己带上该有的限制（排除慢的测试、失败即停、时限）。限制多的写成项目自己的包装脚本，
+  # 放在会话改不了的地方（任务范围之外）。例如 "python -m pytest -q -x --timeout=60" 或 "sh scripts/quick_test.sh"
+  quick_check: ""
   # 除了引擎自己的 AIPM_* 和运行所必需的几个（HOME、PATH、USER、SHELL、TMPDIR、LANG、LC_*、TERM、TZ、CLAUDE_CONFIG_DIR），
   # 会话还能拿到的环境变量。名字，或以 * 结尾的前缀。SSH_AUTH_SOCK、云厂商和 CI 的凭据默认都不传。
   # 用 API 密钥登录 Claude Code 时要列出 ANTHROPIC_API_KEY；公司网络要代理时列出 HTTPS_PROXY 等
+  # 用 claude setup-token 的长期令牌时列出 CLAUDE_CODE_OAUTH_TOKEN（macOS 上会话在隔离里刷新不了钥匙串里的登录凭据，见 isolation.md）
   env: []
   # 合并进引擎生成的 Claude Code 设置文件（AIPM_CLAUDE_SETTINGS）的项目设置。引擎的三个 hook 总在，项目的 hook 加在后面。
   # 操作系统级的隔离用上面的 isolation 一节。另外也可以打开 Claude Code 自己的沙箱（未在本项目实测，字段以 Claude Code 的文档为准），例如：

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -933,3 +934,110 @@ def test_stats_show_how_the_review_went(ws):
     assert change["review_rounds"] == 3 and change["blockers_after_each_review"] == [1, 1, 1]
     assert any("审查了 3 轮" in a for a in data["attention"])
     assert ws.run("stats")[0] == 0
+
+
+# ---------- 会话没有启动起来（登录失效、连不上模型接口……）：不是角色的问题 ----------
+
+SIGN_IN = "Failed to refresh OAuth token: can't save to the Keychain."
+
+
+def dead_agent(message: str = SIGN_IN, code: int = 1) -> str:
+    """像 Claude Code 登录失效时那样：一条出错的结果，模型一个 token 都没有用，退出码非零。"""
+    result = {"result": message, "total_cost_usd": 0, "num_turns": 1, "is_error": True,
+              "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}}
+    return f"echo {shlex.quote(json.dumps(result, ensure_ascii=False))}\nexit {code}"
+
+
+def replace_agent(ws, role: str, body: str) -> None:
+    (ws.root / ".aipm" / "fake" / f"{role}.sh").write_text(RECORD + body + "\n", encoding="utf-8")
+
+
+def agent_state(ws) -> dict:
+    return json.loads((ws.state / "agents" / "state.json").read_text(encoding="utf-8"))
+
+
+def test_only_a_failed_session_that_used_no_tokens_counts_as_never_started():
+    zero = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+    assert agents.never_ran(1, {"tokens": zero, "is_error": True}, f"{SIGN_IN}\n\n[费用 0 美元]\n") == SIGN_IN
+    assert agents.never_ran(1, {"tokens": zero}, "\n[费用 0 美元]\n") == "退出码 1，没有别的输出"
+    assert agents.never_ran(0, {"tokens": zero, "is_error": True}, "额度用完了") == "额度用完了"  # 退出码是 0 但结果是出错
+    assert agents.never_ran(0, {"tokens": zero}, "什么也没做") is None  # 正常结束的不算
+    assert agents.never_ran(1, {"tokens": {**zero, "input": 12}}, "做到一半出错") is None  # 模型运行过：是这次会话的失败
+    assert agents.never_ran(None, {"tokens": zero}, "超时") is None
+    assert agents.never_ran(1, {"unreadable": "输出里没有结果", "assumed_usd": 1.0}, "sh: claude: not found") is None  # 不知道运行了没有
+    assert agents.never_ran(1, {}, "x") is None
+
+
+def test_sessions_that_never_started_are_not_blamed_on_the_roles(started):
+    use_agents(started, {"dev": dead_agent(), "test": dead_agent()})
+    code, out = started.run("dispatch", "--json")
+    data = json.loads(out)
+    assert code == 1  # 结果是否定的：定时任务能告警
+    assert all(r["not_started"] == SIGN_IN and r["ok"] is False for r in data["rounds"][0]["results"])
+    state = agent_state(started)
+    assert state[f"{CHG}:dev:tasks"]["no_progress"] == 0 and state[f"{CHG}:test:tasks"]["no_progress"] == 0
+    assert data["not_started"]["signal"] is None and not list((started.state / "signals").glob("SIG-*.yaml"))  # 一次不提醒
+    assert "没有启动起来" in Path(data["rounds"][0]["results"][0]["log"]).read_text(encoding="utf-8")
+
+    code, out = started.run("dispatch")
+    assert code == 1 and f"dev：没有启动起来（{SIGN_IN}）" in out and "不算 dev 没有进展" in out
+    assert "会话连续 2 次没有启动起来：已提醒人处理（信号 SIG-0001）" in out
+    reminder = yaml.safe_load((started.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    assert reminder["type"] == "reminder" and reminder["change"] is None and reminder["severity"] == "high"
+    assert SIGN_IN in reminder["summary"] and f"{CHG}:dev:tasks" in reminder["summary"]
+    s = started.status()
+    assert s["state"] == "in_progress"  # 变更没有被暂停：问题不在变更里
+    assert agent_state(started)[f"{CHG}:dev:tasks"]["no_progress"] == 0
+
+    # 还是启动不了：照样试（很快、不花钱），不再重复提醒
+    assert started.run("dispatch")[0] == 1
+    assert len(list((started.state / "signals").glob("SIG-*.yaml"))) == 1
+    stats = started.run("stats")[1]
+    assert f"的会话没有启动起来（{SIGN_IN}）" in stats and "被暂停：会话启动不了" in stats
+
+    # 人处理好了登录：照常启动，引擎自己关掉提醒
+    replace_agent(started, "dev", json_agent(0.1))
+    replace_agent(started, "test", json_agent(0.1))
+    code, out = started.run("dispatch", "--json")
+    assert code == 0 and json.loads(out)["not_started"] is None
+    closed = yaml.safe_load((started.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    assert closed["status"] == "dismissed" and closed["dismissed"]["by"] == "engine"
+    assert "_not_started" not in agent_state(started)
+
+
+def test_dispatch_stops_trying_once_a_human_has_been_told(started):
+    use_agents(started, {"dev": dead_agent(), "test": dead_agent()})
+    code, out = started.run("dispatch", "--json", "--rounds", "6")
+    assert code == 1 and len(json.loads(out)["rounds"]) == 2
+    assert [c[0] for c in calls(started)].count("dev") == 2
+
+
+def test_one_session_failing_to_start_does_not_hold_back_the_others(started):
+    use_agents(started, {"dev": dead_agent("model not found"), "test": json_agent(0.1)})
+    code, out = started.run("dispatch", "--json")
+    results = {r["role"]: r for r in json.loads(out)["rounds"][0]["results"]}
+    assert code == 1 and results["dev"]["not_started"] == "model not found" and results["test"]["ok"] and not results["test"]["not_started"]
+    assert list(agent_state(started)["_not_started"]["jobs"]) == [f"{CHG}:dev:tasks"]
+    started.run("dispatch")
+    reminder = yaml.safe_load((started.state / "signals" / "SIG-0001.yaml").read_text(encoding="utf-8"))
+    assert "model not found" in reminder["summary"] and f"{CHG}:test" not in reminder["summary"]
+
+
+def test_a_session_that_never_started_does_not_use_up_a_rework_round(ws):
+    """演练里撞到的：designer 的会话登录不了，引擎带着“根据闸门结果修改 spec”一再启动它，最后记成 designer 没有进展。"""
+    use_agents(ws, {"designer": dead_agent()}, max_no_progress=10)
+    set_config(ws, "max_rework_rounds: 3", "max_rework_rounds: 2")
+    ws.to_design()
+    for _ in range(4):
+        assert ws.run("dispatch")[0] == 1
+    s = ws.status()
+    assert s["state"] == "in_progress" and not (s.get("rework") or {}).get("designer")
+    assert agent_state(ws)[next(k for k in agent_state(ws) if ":designer:" in k)]["no_progress"] == 0
+
+    # 登录好了之后，designer 该有的机会一次不少：起草一次，再被退回 2 次
+    replace_agent(ws, "designer", 'echo "- 又写了一行" >> "$PWD/changes/CHG-0001/spec.md"')
+    before = len(calls(ws))
+    code, out = ws.run("dispatch", "--rounds", "8")
+    assert code == 0, out
+    assert [c[0] for c in calls(ws)][before:] == ["designer"] * 3
+    assert ws.status()["rework"]["designer"]["attempts"] == 2

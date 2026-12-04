@@ -50,7 +50,8 @@ def test_commands(python: str, full: bool) -> dict[str, str]:
     excludes = "" if full else " " + EXCLUDES
     return {"test": f"{python} {PYTEST} --junitxml={{report}}{excludes} tests",
             "test_report": f"{python} {PYTEST} --junitxml={{report}} {{tests}}",
-            "plain": f"{python} {PYTEST}{excludes} tests"}
+            "plain": f"{python} {PYTEST}{excludes} tests",
+            "quick": f"{python} {CHECK_DIR}/quick_test.py"}  # 会话里用的快速检查（agents.quick_check），见 QUICK_TEST
 
 
 # ---------- 需求 ----------
@@ -332,19 +333,24 @@ def fix_files(cwd: Path) -> dict[str, str]:
     return apply_edits(cwd, FIX["edits"])
 
 
-# 真实 agent 模式：实现是 agent 写的，不知道长什么样。演练在人确认发布之前提交一个同类的问题（和 textkit 的做法一样）：
-# 只在真实的连接上（HTTPChannel）出现，单元测试用的假 channel 走不到
-LATENT = '''
+# 真实 agent 模式：实现是 agent 写的，不知道长什么样。演练在人确认发布之前提交一个同类的问题（和 textkit 的做法一样）。
+# 它要过得了发布前的全部检查、上线之后才暴露，所以只在仓库里的测试和发布后检查都不发的那一类请求上出现：
+# 线上的普通用户（健康探测扮演的，User-Agent 是 PROBE_AGENT）没带请求 ID 的请求。发布后检查带着请求 ID，测不出来；
+# 测试里没有这个 User-Agent 的请求。
+# 不能按“是不是真实的连接”来分：waitress 自己的测试（tests/test_channel.py）和 agent 写的测试都起真实的连接，
+# 2026-12-03 第一次真实运行时这样注入的问题在批准发布时就被 R1 拦住了，演练没有走到事故
+PROBE_AGENT = "aipm-drill-probe"
+LATENT = f'''
 
-# 演练注入：上线之后才暴露的问题（单元测试用假的 channel，走不到；真实的连接才会）
+# 演练注入：上线之后才暴露的问题。线上的普通用户（User-Agent 是 {PROBE_AGENT}）没带请求 ID 的请求会报错；
+# 仓库里的测试和发布后检查都不发这样的请求
 _aipm_drill_execute = WSGITask.execute
 
 
 def _aipm_drill_checked_execute(self):  # noqa: E302
-    from .channel import HTTPChannel
-
-    if isinstance(self.channel, HTTPChannel):
-        raise RuntimeError("演练注入：真实请求触发的问题")
+    headers = getattr(self.request, "headers", None) or {{}}
+    if headers.get("USER_AGENT") == "{PROBE_AGENT}" and "X_REQUEST_ID" not in headers:
+        raise RuntimeError("演练注入：线上的普通请求触发的问题")
     return _aipm_drill_execute(self)
 
 
@@ -512,7 +518,7 @@ if "--any" in flags:
         sys.exit(0)
     except OSError:
         sys.exit(1)
-headers = {"User-Agent": "aipm-drill-probe"}
+headers = {"User-Agent": "aipm-drill-probe"}  # 剧本的 PROBE_AGENT：演练注入的问题按它认线上的普通用户
 if "--with-request-id" in flags:
     headers["X-Request-Id"] = "drill-probe-1"
 request = urllib.request.Request(f"http://127.0.0.1:{port}/", headers=headers)
@@ -542,11 +548,59 @@ def check_config(python: str) -> dict:
     return base.check_config(python, CHECK_DIR, pytest_args="-p no:xdist -o addopts= -o pythonpath=src")
 
 
-def ops_files() -> dict[str, str]:
+# 会话里运行测试用的“快速检查”（aipm.yaml 的 agents.quick_check），和引擎在合并之后运行的全部测试（commands.test）分开。
+# 什么算快由项目定义：只运行写明的测试，带好 pytest 的选项和排除，起不了的测试直接拒绝（不等它卡到超时），整次运行有时限。
+# 放在 ops/ 下：agent 改不了。守卫只放行这一条，不再放行任意的 pytest 调用（2026-12-03 的真实演练里 dev 把全部测试连同
+# 起不了的 test_functional.py 运行了一遍，29 个用例逐个等到超时，一次会话多花了约 10 分钟）
+QUICK_TEST_SECONDS = 120
+QUICK_TEST = r'''"""会话里运行测试用的快速检查：只运行写明的、和这次改动相关的测试。全部测试由引擎在合并之后运行。"""
+import os
+import subprocess
+import sys
+
+OPTIONS = __OPTIONS__
+EXCLUDES = __EXCLUDES__       # 这台机器上起不了的测试（不能绑定 unix 套接字）
+SECONDS = __SECONDS__
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def where(arg):
+    """目标里的文件部分，相对项目根目录。"""
+    return os.path.relpath(os.path.join(os.getcwd(), arg.split("::")[0]), ROOT)
+
+
+args = sys.argv[1:]
+targets = [a for a in args if not a.startswith("-") and os.path.exists(os.path.join(os.getcwd(), a.split("::")[0]))]
+if not targets:
+    sys.exit("用法：quick_test.py <测试文件或用例>…（可以带 pytest 的选项）。只运行和这次改动相关的测试；"
+             "全部测试由引擎在合并之后运行，没有通过会带着失败的原话退回")
+ignored = [e.split("=", 1)[1] for e in EXCLUDES if e.startswith("--ignore=")]
+stuck = [t for t in targets if where(t) in ignored]
+if stuck:
+    sys.exit("、".join(stuck) + " 在这台机器上起不了（不能绑定 unix 套接字），会一直卡到超时：不要运行它，也不用改它")
+# 目标换成相对项目根目录的写法，在根目录运行：-o pythonpath=src 和排除的路径都相对根目录
+rest = [where(a) + a[len(a.split("::")[0]):] if a in targets else a for a in args]
+try:
+    done = subprocess.run([sys.executable, "-m", "pytest", *OPTIONS, *EXCLUDES, *rest], cwd=ROOT, timeout=SECONDS)
+except subprocess.TimeoutExpired:
+    sys.exit(f"超过了快速检查的时限（{SECONDS} 秒），已停止。把范围缩小到这次改动涉及的测试文件或用例；"
+             "全部测试由引擎在合并之后运行")
+sys.exit(done.returncode)
+'''
+
+
+def quick_test_script(full: bool) -> str:
+    excludes = [] if full else EXCLUDES.replace("--deselect ", "--deselect=").split()
+    return (QUICK_TEST.replace("__OPTIONS__", repr(PYTEST.split()[2:])).replace("__EXCLUDES__", repr(excludes))
+            .replace("__SECONDS__", str(QUICK_TEST_SECONDS)))
+
+
+def ops_files(full: bool = False) -> dict[str, str]:
     return {f"{RELEASE_DIR}/common.sh": COMMON, f"{RELEASE_DIR}/deploy.sh": DEPLOY, f"{RELEASE_DIR}/rollback.sh": ROLLBACK,
             f"{RELEASE_DIR}/verify.sh": VERIFY, f"{RELEASE_DIR}/health.sh": HEALTH, f"{RELEASE_DIR}/serve.py": SERVE,
             f"{RELEASE_DIR}/probe.py": PROBE, "ops/live.json": json.dumps(LIVE_CONFIG, indent=2) + "\n",
-            f"{CHECK_DIR}/mutate.py": base.MUTATE_SCRIPT, f"{CHECK_DIR}/check_deps.py": base.CHECK_DEPS_SCRIPT}
+            f"{CHECK_DIR}/mutate.py": base.MUTATE_SCRIPT, f"{CHECK_DIR}/check_deps.py": base.CHECK_DEPS_SCRIPT,
+            f"{CHECK_DIR}/quick_test.py": quick_test_script(full)}
 
 
 def claude_md(commands: dict[str, str]) -> str:
@@ -554,9 +608,10 @@ def claude_md(commands: dict[str, str]) -> str:
         # waitress（由 aipm 管理流程）
 
         - 生产级的纯 Python HTTP 服务器，源码在 `src/waitress/`，测试在 `tests/`（pytest，unittest 风格）。
-        - 运行测试：`{commands['plain']}`。必须带 `-o addopts= -o pythonpath=src`：pyproject.toml 的 addopts 里有 `--cov`
-          （这里没装 pytest-cov），导入路径不能用 PYTHONPATH 环境变量（Bash 里不能在命令前设环境变量）。
-          tests/test_functional.py 和 test_server.py 的 TestUnixWSGIServer 在这台机器上起不了（不能绑定 unix 套接字），已经排除，不要去改它们。
+        - 会话里运行测试只有一条命令：`{commands['quick']} <测试文件或用例>`，只运行和这次改动相关的（它带好了 pytest 的选项，
+          有 {QUICK_TEST_SECONDS} 秒的时限）。直接调用 pytest 会被拦截。全部测试由引擎在合并之后运行，不用在会话里运行。
+          tests/test_functional.py 和 test_server.py 的 TestUnixWSGIServer 在这台机器上起不了（不能绑定 unix 套接字），
+          快速检查和引擎的全部测试都已经排除了它们：不要去改它们。
         - 新的配置项要加进 `src/waitress/adjustments.py` 的 `_params` 和类属性；`tests/test_task.py` 里的假对象（DummyAdj、DummyParser 等）
           要跟着带上新属性。
         - 线上服务和发布方式是项目级的，由人维护，agent 不能修改：`{RELEASE_DIR}/deploy.sh <变更 ID>` 发布被确认的提交，

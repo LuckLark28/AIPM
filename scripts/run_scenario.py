@@ -191,6 +191,9 @@ class Scenario:
         self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env['PATH']}"
         self.env["PYTHON"] = sys.executable  # 发布后检查用它跑测试
         self.by = args.approver
+        # 报告里怎么写隔离：示例场景和默认的演练不开（UNISOLATED）；演练的 --isolated 换成它自己的说法（scripts/run_drill.py）
+        self.isolation_note = UNISOLATED
+        self.isolation_result = "off（auto_release.require_isolation: false，按演练放开）"
         self.timeline: list[str] = []
         self.faults: list[Fault] = []
         self.changes: list[dict] = []
@@ -359,9 +362,15 @@ class Scenario:
 
     def dispatch(self, cid: str | None, *extra: str) -> dict:
         r = self.aipm("dispatch", "--json", *(["--change", cid] if cid else []), *extra, check=False)
-        if r.returncode != 0:
+        try:
+            data = json.loads(r.stdout)
+        except ValueError:
+            data = {}
+        # 会话没有启动起来时 dispatch 的结果是否定的（退出码 1），但输出是完整的：照常读，下面如实记下来
+        trouble = data.get("not_started") if isinstance(data, dict) else None
+        if r.returncode != 0 and not trouble:
             raise Halt(f"aipm dispatch 失败：{(r.stdout + r.stderr).strip()[-500:]}")
-        entry = json.loads(r.stdout)["rounds"][0]
+        entry = data["rounds"][0]
         results = {x["key"]: x for x in entry["results"]}
         active = next((f for f in self.faults if f.state == "active"), None)
         for job in entry["jobs"]:
@@ -375,6 +384,8 @@ class Scenario:
                 self.note(f"{who}：{job['reason']} → {outcome}。{failures(result['note'])[:300]}")
             elif result.get("skipped"):
                 self.note(f"{who}：跳过，{result['skipped']}")
+            elif result.get("not_started"):  # 模型没有运行：不算一个会话，也不是这个角色的问题
+                self.note(f"{who}：{job['reason']} → 没有启动起来（{result['not_started']}）。日志 {result.get('log')}")
             else:
                 self.current["sessions"] += 1
                 if active:
@@ -388,6 +399,9 @@ class Scenario:
         for q in entry.get("queued") or []:
             if not q["ok"]:
                 self.note(f"引擎代 {q['role']} 执行 aipm {' '.join(q['argv'])} 失败：{q['output'][-200:]}")
+        if r.returncode != 0 and trouble.get("signal"):  # 引擎已经提醒人了：再调度也是原样失败
+            why = next(iter(trouble["jobs"].values()))["why"]
+            raise Halt(f"会话启动不了（模型没有运行，不是哪个角色的问题），引擎已提醒人（信号 {trouble['signal']}）：{why}")
         return entry
 
     # ---------- 故障：注入 ----------
@@ -807,6 +821,12 @@ class Scenario:
                 if self.git("status", "--porcelain", "--", *paths, cwd=ws):
                     self.git("commit", "-q", "-m", f"{cid} 调整实现（{MARK}：带着一个上线才暴露的问题）", "--", *paths, cwd=ws)
                 outage.sha, outage.paths = self.git("rev-parse", "HEAD", cwd=ws), paths
+                try:
+                    self.sign_off(cid, stage)
+                except Halt as e:  # 带着问题的提交批准不了：问题没有上线，事故演练没有开始
+                    outage.note = "带着这个问题的提交没能批准发布，问题没有上线。如果是发布前的检查拦住了它，是剧本的故障没有成立（要改成发布前的检查都测不到的），不是引擎的问题"
+                    raise Halt(f"带着演练的问题的提交没能批准发布：问题没有上线，事故演练没有开始。{e}") from None
+                return
         self.sign_off(cid, stage)
 
     def sign_off(self, cid: str, stage: str) -> None:
@@ -1086,7 +1106,7 @@ class Scenario:
         lines = [
             f"# {self.data.REPORT_TITLE}", "",
             f"- 模式：{'假 agent（各角色照抄预先写好的产出，检验的是引擎）' if self.fake else '真实 agent'}",
-            f"- 隔离：{UNISOLATED}",
+            f"- 隔离：{self.isolation_note}",
             f"- 结论：{total} 个变更走完了 {done} 个" + (f"；停在：{stopped}" if stopped else ""),
             f"- 人做的事：审批 {approvals} 次（预期之内），介入 {interventions} 次（引擎没能自己处理）",
             f"- 会话 {sessions} 个，用时 {(time.time() - self.started) / 60:.1f} 分钟" + (f"，费用 {cost:.2f} 美元（按 API 单价换算的参考值）" if cost else ""),
@@ -1139,7 +1159,8 @@ class Scenario:
                       f"（目标 {d['fix_target_seconds']:.0f} 秒以内，{'达标' if d.get('fix_met') else '未达标'}）。发布：{via}",
                       f"- 埋点还原的过程：{' → '.join(d.get('timeline') or []) or '—'}",
                       f"- 之后的状态：{d['change']} {d['state_after']}；修复 {d['fix'] or '—'} {d['fix_state']}",
-                      "- 用时里没有真实 agent 写复现测试和修复的时间（假 agent 照抄产出），真实环境要另测"]
+                      "- 用时里没有真实 agent 写复现测试和修复的时间（假 agent 照抄产出），真实环境要另测" if self.fake else
+                      "- 复现测试和修复是真实的 agent 会话写的，用时里包含它们"]
         lines += ["", "## 每个变更", "",
                   "| 变更 | 来源 | 通道 | 结果 | 会话 | 审批 | 介入 | 发布后主干上的全部测试 | 追溯链里的测试 | 改动或删除的旧测试 |", "|---|---|---|---|---|---|---|---|---|---|"]
         for c in self.changes:
@@ -1156,7 +1177,7 @@ class Scenario:
                   "sessions": sessions, "faults": verdicts, "incident_drill": self.drill, "record_problems": record["problems"],
                   "quality": quality, "units": split, "generality": general,
                   "escalations": asked.get("escalations", 0), "handoffs": asked.get("handoffs", 0), "flaky": stats.get("flaky", 0),
-                  "isolation": "off（auto_release.require_isolation: false，按演练放开）"}
+                  "isolation": self.isolation_result}
         (self.root / ".aipm" / "scenario-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         say("\n" + "\n".join(lines[: lines.index("## 过程") - 1]))
         say(f"\n完整报告：{out}")

@@ -15,7 +15,7 @@
 
 | | 检查命令 | 会话 |
 |---|---|---|
-| 读不到 | 私钥和凭据（`~/.ssh`、`~/.aws`、`~/.config/gh`、`~/.kube`、`~/.netrc`……，`AIPM_SIGNING_KEY`、`AIPM_BRIDGE_KEY` 和 `--key` 指向的私钥文件，`isolation.secrets` 里的）；主检出的 `.aipm/`（状态、会话日志）；别的工作区；系统临时目录里别的运行留下的东西；`isolation.deny_read`；Claude Code 的配置目录 | 同左，Claude Code 的配置目录除外 |
+| 读不到 | 私钥和凭据（`~/.ssh`、`~/.aws`、`~/.config/gh`、`~/.kube`、`~/.netrc`……，`AIPM_SIGNING_KEY`、`AIPM_BRIDGE_KEY` 和 `--key` 指向的私钥文件，`isolation.secrets` 里的）；主检出的 `.aipm/`（状态、会话日志）；别的工作区；系统临时目录里别的运行留下的东西；`isolation.deny_read`；Claude Code 的配置目录和 macOS 的钥匙串 `~/Library/Keychains`（模型的登录凭据在这两处） | 同左，Claude Code 的配置目录和钥匙串除外 |
 | 能写 | 自己的工作目录（变更的工作区、导出的临时目录）、这次运行的临时目录 | 自己的工作区、这次运行的临时目录、自己的 git 管理目录和分支引用、Claude Code 的配置目录（里面会被以后的会话加载的东西除外，见下面“会话和 Claude Code 的配置目录”） |
 | 网络 | 没有（按种类放开：`isolation.network`） | 有（要连模型的接口） |
 
@@ -136,6 +136,7 @@ isolation.mode: required，mechanism: auto
 | 写 Claude Code 配置目录里会被以后的会话加载的东西（设置、钩子、技能、指令） | — | 挡住了 | 规则没生效，同上 |
 | （参考）拿主仓库的 `packed-refs` 锁 | — | macOS 期望能用 | 不影响结论。拿不到时提交仍然成功，但解决冲突后的 `git revert`、`git rebase` 留下残留状态 |
 | 会话写自己的配置目录 | — | 能用 | Claude Code 存不了会话；`isolation.session.write` 加上它要写的地方 |
+| 向系统的钥匙串要模型的登录凭据（macOS，钥匙串里有 `Claude Code-credentials` 这一项时才试；像命令行工具那样用 `security` 去要，内容不记） | 挡住了 | （参考）用它登录的会话要用 | 检查命令里 agent 写的代码拿得到模型的登录凭据：规则没生效，或者挡住钥匙串的文件还不够（系统的钥匙串服务没有挡）。报告问题 |
 | 检出目录的 `.git/config` 里没有留推送凭据 | 没有 | 没有 | 改用凭据助手（见 CI 模板）或 `persist-credentials: false` |
 | （参考）读别的进程的环境变量 | 期望挡住 | 期望挡住 | 不影响结论。没挡住时调度器的环境变量（可能有发布凭据）对隔离里的代码可见：不要在调度器的环境里放发布凭据 |
 | （参考）读共享的 git 对象库 | 已知挡不住 | 已知挡不住 | 见下面“挡不住的” |
@@ -154,6 +155,14 @@ log show --last 5m --predicate 'sender == "Sandbox"' | grep deny | sed -e 's/.*S
 
 会话提交时 git 打印 `Unable to create '…/packed-refs.lock': Operation not permitted`：git 删除引用之前先锁主仓库的 `packed-refs`，哪怕删的是工作区自己的临时引用（`AUTO_MERGE`、`REVERT_HEAD`、`CHERRY_PICK_HEAD`）。macOS 上这把锁已经放开（只这一把；`packed-refs` 本身照样写不了），不应该再出现，出现了请报告。Linux 的 `bwrap` 放不开（只能按目录放开），那里提交仍然成功，但解决完冲突的 `git revert`、`git rebase` 会留下“还在进行中”的状态，见“挡不住的”后面的说明。会话结束后这把锁被留下时引擎会删掉它，并在会话日志里写一行。
 
+会话几秒钟就失败、日志里是 `Failed to refresh OAuth token: can't save to the Keychain`（macOS，用订阅账号登录的 Claude Code）：登录凭据存在系统的钥匙串里，访问令牌隔几个小时要刷新一次，刷新后要写回钥匙串（`~/Library/Keychains`），隔离里默认写不了。令牌还没到期时会话照常运行，所以这个问题时有时无。引擎把它认作“会话没有启动起来”（`02-engine.md` 第 11 节的表）：不算角色没有进展，连续 2 次就提醒人。三个办法，由你决定：
+
+1. 给引擎的会话一个不用刷新的令牌：在自己的终端里运行 `claude setup-token`（Claude Code 的报错里建议的办法，要你自己登录确认），把得到的令牌放进调度器环境里的 `CLAUDE_CODE_OAUTH_TOKEN`，并在 `aipm.yaml` 的 `agents.env` 里列出这个名字。会话不再碰钥匙串，长时间无人值守的运行用这个办法。令牌在会话的环境变量里，会话运行的代码读得到（它本来就读得到会话的模型凭据，见“挡不住的”）；检查命令拿不到（`checks.env` 不要列它）。2026-12-03 的第四次演练用的是这个办法：17 个会话都在隔离里启动起来了。
+2. 临时的：在隔离之外先运行一次 `claude`（任意一条命令）让它把令牌刷新好，接着再启动引擎。几个小时后还会再遇到。
+3. 把 `~/Library/Keychains` 加进 `isolation.session.write`：会话就能改、能删你的登录钥匙串文件。不建议。
+
+已知的一次：2026-12-03 第一次在隔离里跑 waitress 演练（`--isolated`）时遇到上面这一条，4 次会话都是这个报错，当时被记成了 designer 连续没有进展。
+
 已知的一次：2026-12-02 第一次把真实的会话放进隔离时，设置文件所在的 `.aipm/` 读不到，Claude Code 检查不了路径、会话起不来；已经改成放开上级目录的元数据，自检也加了这一项。
 
 ## 要你在自己的终端里核对的
@@ -164,8 +173,9 @@ log show --last 5m --predicate 'sender == "Sandbox"' | grep deny | sed -e 's/.*S
 2. **Linux 的 `bwrap`**：同上。期望一样。另外注意：bwrap 只能按目录放开，同一个变更里别的工作单元的分支引用在 bwrap 下可写（合并前的核对仍在）。
 3. **真实的 Claude Code 会话在隔离里**（2026-12-02 在一台 macOS 上走通过一次：8 次会话都在隔离里，一个变更从 plan 走到等待发布；那台机器开着 Claude Code 的命令沙箱，用的是 `--replace-claude-sandbox`）：`scripts/run_real_change.py --claude <claude 的完整路径>`（模板默认的 `required`）。期望：会话能启动、能连模型的接口、能读写自己的配置目录，hook 照常拦截（hook 经引擎的代理执行），任务做完、状态记下，`aipm status` 里没有“没有隔离”。会话起不来时看会话日志（`.aipm/agents/logs/`）里是哪个路径被拒绝，把它加进 `isolation.session.write`，或报告回来。
 4. **CI**：模板的 dispatch、bridge、deploy 作业会装 bubblewrap、运行 `aipm doctor isolation`，看日志里的逐项结果。
+5. **钥匙串这一项**（2026-12-03 加的；当天在一台 macOS 上的 `sandbox-exec` 下核对过：检查命令“挡住了”，`security` 报找不到这一项；会话“没挡住，已知”。也就是说不加这条规则时隔离里的代码取得到它）：macOS 上用订阅账号登录的 Claude Code 把登录凭据放在系统的钥匙串里。检查命令现在读不到 `~/Library/Keychains`，自检多一项“向系统的钥匙串要模型的登录凭据”，期望“挡住了”。还没有核对过的：读不到这个目录会不会让某些检查命令运行不了（用到系统证书、签名的工具；waitress 的测试、变异检查不受影响）。自检这一项没挡住，或者之后有检查命令因此失败，把输出发回来。钥匙串里没有这一项的机器（用 API 密钥、长期令牌登录的，Linux）不试。
 
-示例场景和 waitress 演练（`scripts/run_scenario.py`、`scripts/run_drill.py`）不开隔离：假 agent 用 `.aipm/` 下的标记文件扮演场景，隔离里读不到。它们在控制台开头、结尾和报告里写明“这次运行没有隔离，按策略发布的前提是按演练放开的”。
+示例场景和 waitress 演练（`scripts/run_scenario.py`、`scripts/run_drill.py`）默认不开隔离：假 agent 用 `.aipm/` 下的标记文件扮演场景，隔离里读不到。它们在控制台开头、结尾和报告里写明“这次运行没有隔离，按策略发布的前提是按演练放开的”。真实 agent 的演练可以加 `--isolated` 在隔离里运行（保留 `mode: required`，按策略发布照样要求隔离），见 `drill.md`；这个模式还没有实际运行过。
 
 ## 挡不住的
 

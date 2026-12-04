@@ -312,6 +312,16 @@ def relaunch(change: Change, role: str, failures: dict[str, list[str]]) -> tuple
     return True, f"你上一次没有把这些闸门修到通过，这是第 {limit - left} 次退回，还可以再被退回 {left} 次，用完后变更暂停、交给人"
 
 
+def undo_relaunch(change: Change, role: str, previous: dict | None) -> None:
+    """会话没有启动起来（agents.never_ran）：relaunch 记下的这一次不算，返工的记录回到启动之前的样子（previous）。"""
+    with change.locked_status() as status:
+        table = status.setdefault("rework", {})
+        if previous is None:
+            table.pop(role, None)
+        else:
+            table[role] = previous
+
+
 # ---------- 交给人 ----------
 
 def hand_over(change: Change, what: str, failed: dict[str, list[str]], titles: dict[str, str], note: str = "") -> dict:

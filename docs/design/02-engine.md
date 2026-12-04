@@ -411,6 +411,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 时限 | 单次会话超过 `agents.max_minutes` 即终止：结束它的整个进程组和它派生的进程，先 SIGTERM 后 SIGKILL，确认没有留下进程（14.6） |
 | 并发 | 同时运行的会话数不超过 `agents.max_parallel` |
 | 无进展检测 | 会话前后对相关的仓库内容取指纹。指纹没变，或会话失败、超时，都记为一次无进展 |
+| 会话没有启动起来 | 会话失败了，而且用量里模型一个 token 都没有用（登录失效、连不上模型的接口、额度用完、模型的名字不对……）：模型没有运行，不是角色的活没做好。不记为无进展，不算一次返工（`owners.undo_relaunch`），变更不暂停。同一件事连续 2 次这样，发一条项目级的提醒信号（原话、受影响的事、日志），这次调度不再接着试，`aipm dispatch` 的退出码是 1。之后每次调度照样试（几秒钟、不花钱）；有一轮会话都启动起来了，引擎自己关掉这条提醒。只按用量判定，不认哪一家命令行的报错文字；超时的、读不出用量的不判定（`agents.never_ran`、`agents.startup_check`） |
 | 停下来交给人 | 同一件事连续 `agents.max_no_progress` 次无进展：变更转为暂停，生成一条提醒信号，不再自动重试。这是兜底：闸门失败按归属处理（第 19 节），不等到这里 |
 | 返工有上限 | develop 的角色被退回、plan/design/architect/deploy 的角色带着它该修的闸门失败被再次启动，同一个角色最多 `thresholds.max_rework_rounds` 次（事故的修复用 `monitoring.incident_fix` 里的次数），用完交给人并写明原因。人 `aipm resume` 或回答完上报的问题之后从头算 |
 | 交给人只有一个途径 | 所有暂停都经过 `handoff.pause`：状态里记下哪个闸门（或哪件事）、原话、人能运行的命令（`status.yaml` 的 `paused`），发一条提醒信号（事故引起的回滚用事故信号本身）。有测试扫源码核对没有别处直接改状态（19.4） |
@@ -759,6 +760,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | `git` | 见 14.2 |
 | `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
 | 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
+| 会话里运行测试的命令 | `aipm.yaml` 的 `agents.quick_check`：项目给会话用的“快速检查”，和引擎在合并之后运行的全部测试（`commands.test`）分开。只给做 develop 任务的角色（dev、test、e2e），同样按词匹配开头；**后面必须写明运行哪些测试**（至少一个不以 `-` 开头的参数），不写明的拦截，哪怕 `agents.bash` 里也列了同一条。分工：会话里只运行和自己的改动相关的测试（dev 是改动涉及的模块现有的测试，test、e2e 是自己新写的），全部测试由引擎在合并之后运行、没有通过带着失败的原话退回；配了它，develop 的任务说明里会写明用哪一条（`agents._test_lines`）。什么算快由项目定义（排除慢的测试、时限写在这条命令或项目自己的包装脚本里）。引擎判定不了“目标是不是太大”（写明整个 `tests` 目录也算写明了），也管不到 `agents.bash` 里另外放行的测试命令：测试命令只写在这一处才有约束。代价：改动影响到离得远的模块时，要到合并之后才发现，多一轮返工 |
 
 语法只认简单命令，用 `&&`、`||`、`;`、`|`、换行连接；管道两边各自按上面的规则判定。守卫的切分和 shell 不一致的地方一律拒绝。不认（直接拒绝）：
 
@@ -1070,7 +1072,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 | `question` | 角色上报了要人决定的问题（`aipm escalate`） | 问题的编号（变更里的 `Q-n`，项目级的是那条提醒信号）、阶段、问题（截断）。记在角色名下 |
 | `answer` | 人回答了上报的问题（`aipm answer`，签名核对之后） | 问题的编号、回答（截断）。记在签名的人名下；同一条命令还有一条 `human`（`action: answer`） |
 | `flaky` | 一次测试偶发失败的判定（19.3） | 闸门、测试（用例或登记的测试 ID）、文件、提交、失败和通过各几次、是不是这次变更自己的测试、在哪份代码上、怎么处理的（`let_through` 放过、`sent_back` 退回写它的角色、`handed_over` 交给人）、提醒信号 |
-| `command_failed` | 一条命令写下了记录之后失败了 | 退出码、错误（截断）；读的人据此知道同一个 `op` 的那些记录属于一条没做完的命令。已经写下的状态照样是事实 |
+| `command_failed` | 一条命令写下了记录之后失败了，或做完了但结果是否定的（退出码 1，例如 `aipm submit` 时闸门没有通过） | 退出码、错误（截断；结果是否定的写明是这种情况，不写成出错）；读的人据此知道同一个 `op` 的那些记录属于一条没做完、或结果是否定的命令。已经写下的状态照样是事实 |
 | 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v` |
 
 - 截断：说明、理由、闸门的输出每段最多 300 字（闸门说明 200 字），列表最多 20 项，写明截断前的长度。不存命令的参数（里面有理由、密钥的路径）、签名和被签的内容。
@@ -2028,7 +2030,7 @@ contracts:
 
 | | 检查命令 | 会话 |
 |---|---|---|
-| 读不到 | 私钥和凭据：`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.config/gh`、`~/.kube`、`~/.docker/config.json`、`~/.netrc`、`~/.git-credentials`、`~/.config/git/credentials`，`AIPM_SIGNING_KEY`、`AIPM_BRIDGE_KEY` 指向的私钥文件，这条命令里人用 `--key` 给的私钥文件，`isolation.secrets`；主检出的 `.aipm/`（状态分支的检出、会话日志和提示词、仲裁材料、本机记录）；各工作区（`worktrees_dir`）；系统的临时目录（`/tmp`、`/var/tmp`、`$TMPDIR`：别的运行留下的东西）；`isolation.deny_read`；Claude Code 的配置目录（模型接口的凭据） | 同左，Claude Code 的配置目录除外 |
+| 读不到 | 私钥和凭据：`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.config/gh`、`~/.kube`、`~/.docker/config.json`、`~/.netrc`、`~/.git-credentials`、`~/.config/git/credentials`，`AIPM_SIGNING_KEY`、`AIPM_BRIDGE_KEY` 指向的私钥文件，这条命令里人用 `--key` 给的私钥文件，`isolation.secrets`；主检出的 `.aipm/`（状态分支的检出、会话日志和提示词、仲裁材料、本机记录）；各工作区（`worktrees_dir`）；系统的临时目录（`/tmp`、`/var/tmp`、`$TMPDIR`：别的运行留下的东西）；`isolation.deny_read`；Claude Code 的配置目录和 macOS 的钥匙串 `~/Library/Keychains`（模型接口的凭据） | 同左，Claude Code 的配置目录除外 |
 | 重新放开读 | 主检出（配置、源码、`.git`：git 要用）、自己的工作目录、这次运行的临时目录、变更的工作区（`AIPM_WORKSPACE`）、命令参数里引擎给的文件（`{lines}`、契约的 `{old}`/`{new}`、用量的 `{output}`；`{tests}` 出自 agent 写的追溯链，落在私钥、状态里的不放开） | 主检出、自己的工作区、这次运行的临时目录、这次的提示词文件和引擎生成的 Claude Code 设置文件（只读） |
 | 能写 | 自己的工作目录（工作目录就是主检出时不能写：用量的转换）、这次运行的临时目录（`TMPDIR` 指向它）、`/dev`、`isolation.write` | 自己的工作区、这次运行的临时目录、`/dev`、这个工作区的 git 管理目录（索引、`HEAD`）、自己分支的引用和它的锁、引用日志、Claude Code 的配置目录、`isolation.write`、`isolation.session.write` |
 | 能写的里面仍然不能写 | 工作目录里的 `.git`（指向哪个仓库由引擎定）、`.aipm`（待办箱：不能替别的角色排命令） | 同左；git 管理目录里的 `commondir`、`gitdir`、`config.worktree`、`locked` |

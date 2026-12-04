@@ -8,6 +8,8 @@
   唯一的例外是 diff、show 读变更分支上自己任务范围内的文件（引擎在退回说明里让 test 这样核对合并后的测试文件）。
   写工作区文件的（checkout -- 、restore、rm、mv）每个文件还要过写入守卫。
 - 项目在 aipm.yaml 的 agents.bash 里给这个角色列出的命令（按词匹配前缀，例如 "python -m pytest"），和 cd、pwd、echo、true、false。
+- 项目在 agents.quick_check 里写的“快速检查”测试命令（只给 dev、test、e2e）：同样按词匹配前缀，后面必须写明运行哪些测试。
+  全部测试由引擎在合并之后运行（commands.test），不在会话里运行。
 - 语法只认简单命令和 &&、||、;、|、换行；不认命令替换、反引号、变量展开、子 shell、花括号、后台运行、输入重定向和 here-doc、
   环境变量赋值、写文件的重定向（只能重定向到 /dev/null 或复制文件描述符）、未加引号的 ~ 和 zsh 的 =命令。
 - 路径：命令里出现的路径（符号链接解开之后）必须在这个角色自己的工作区或系统临时目录里。主检出、别的工作区、.aipm/state/ 都不行。
@@ -26,7 +28,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import permissions
+from . import permissions, units
 from .repo import AipmError, Project, git
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、regress、cancel、lane set、deploy run、rollback run、outcome set、
@@ -330,11 +332,12 @@ def decide_bash(who: Who, command: str) -> str | None:
 
 
 def _allowed_text(who: Who) -> str:
-    extra = configured(who.project, who.role, who.unit)
+    extra, quick = configured(who.project, who.role, who.unit), quick_check(who.project, who.role)
     return ("能运行的命令：aipm 里给 agent 用的子命令（aipm status、aipm check、aipm submit、aipm task、aipm cr、aipm review、"
             "aipm test result 等）；git 在自己工作区里的日常操作（status、diff、log、show、add、commit、restore、"
             "checkout <提交> -- <文件>、reset、rebase --onto、revert）；cd、pwd、echo" +
             (f"；项目为 {who.role} 配置的：{'、'.join(extra)}" if extra else "") +
+            (f"；运行测试用 {quick} <要运行的测试文件或用例>（只运行和这次改动相关的，全部测试由引擎在合并之后运行）" if quick else "") +
             "。读文件用 Read、Glob、Grep 工具，写文件用 Edit、Write 工具。需要别的程序，请在任务说明里写明原因，由人在 aipm.yaml 的 agents.bash 里配置")
 
 
@@ -345,6 +348,19 @@ def configured(project: Project, role: str, unit: str | None = None) -> list[str
     table = (project.config.get("agents") or {}).get("bash") or {}
     mine = table.get(f"unit:{unit}") if unit and unit != role else None
     return [str(x) for x in (table.get(role) or [])] + [str(x) for x in (mine or [])] + [str(x) for x in (table.get("all") or [])]
+
+
+def quick_check(project: Project, role: str) -> str:
+    """项目给会话运行测试用的“快速检查”命令（agents.quick_check），和引擎在合并之后运行的全量命令（commands.test）分开。
+    只给做 develop 任务的角色（dev、test、e2e）；没配是空串。它后面必须写明要运行哪些测试：不带目标就是把全部测试运行一遍，
+    那是引擎在合并之后做的事，项目大的时候一次要几十分钟，会话里不做。"""
+    if role not in units.TASK_ROLES:
+        return ""
+    return " ".join(str((project.config.get("agents") or {}).get("quick_check") or "").split())
+
+
+def _matches(argv: list[str], pattern: list[str]) -> bool:
+    return len(argv) >= len(pattern) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, pattern))
 
 
 def _expand(word: str, globby: bool, cwd: Path) -> list[str]:
@@ -388,13 +404,20 @@ def _segment(who: Who, words: list[tuple[str, bool]], cwds: list[Path]) -> list[
     if prog == "git":
         _git(who, args, cwds)
         return cwds
+    argv = [prog, *args]
+    # 配置里的通配符也会匹配 ../：匹配上的词和后面的参数一样要在工作区里
+    in_workspace = lambda rest: _paths(who, [a for a in rest if not a.startswith("-")] + [a.split("=", 1)[1] for a in rest if "=" in a], cwds)
+    quick = quick_check(who.project, who.role).split()
+    if quick and _matches(argv, quick):
+        # 快速检查命令先判定：agents.bash 里即使也列了同一条，不写明运行哪些测试照样不行
+        if not [a for a in argv[len(quick):] if not a.startswith("-")]:
+            raise Refused(f"{' '.join(quick)} 后面要写明运行哪些测试（文件、目录或用例），只运行和这次改动相关的。"
+                          "全部测试由引擎在任务都完成、合并之后运行，没有通过会带着原话退回给你，不用在会话里运行。")
+        in_workspace(argv[1:])
+        return cwds
     for entry in configured(who.project, who.role, who.unit):
-        pattern = entry.split()
-        argv = [prog, *args]
-        if len(argv) >= len(pattern) and all(fnmatch.fnmatchcase(a, p) for a, p in zip(argv, pattern)):
-            # 配置里的通配符也会匹配 ../：匹配上的词和后面的参数一样要在工作区里
-            rest = argv[1:]
-            _paths(who, [a for a in rest if not a.startswith("-")] + [a.split("=", 1)[1] for a in rest if "=" in a], cwds)
+        if _matches(argv, entry.split()):
+            in_workspace(argv[1:])
             return cwds
     hint = {"env": "不允许用 env 设置环境变量或间接运行程序。", "sh": "不允许 sh -c。", "bash": "不允许 bash -c 或运行脚本。",
             "zsh": "不允许 zsh -c。", "xargs": "不允许 xargs。", "find": "不允许 find（-exec 能运行任意程序）。用 Glob 工具找文件。",

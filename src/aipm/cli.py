@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import contextlib
+import copy
 import errno
 import fcntl
 import hashlib
@@ -2326,7 +2327,7 @@ def _dispatch(args, project: Project) -> int:
         return done
 
     rounds, lines = [], []
-    refused_sessions = False
+    refused_sessions = unstarted_sessions = False
     for number in range(1, (args.rounds or 1) + 1):
         lines.append(f"第 {number} 轮：")
         if not args.dry_run:  # 工作区丢了的找回来，关闭了的清理掉
@@ -2410,14 +2411,16 @@ def _dispatch(args, project: Project) -> int:
             entry["waiting"].append({"change_id": None, "reason": hold})
             lines.append(f"  暂不启动会话：{hold}")
             agents.log_event(project, "hold", why=hold)
-        sessions = []
+        sessions, rework_before = [], {}
         for j in (j for j in jobs if j.kind == "agent"):
             if j.sendback is None or not j.change_id:
                 sessions.append(j)
                 continue
             # plan、design、architect、deploy：带着它该修的闸门失败再启动它，算一次返工，次数用完交给人（审查报告 C4）
+            previous = copy.deepcopy((project.change(j.change_id).status.get("rework") or {}).get(j.role))
             go, note = owners.relaunch(project.change(j.change_id), j.role, j.sendback)
             if go:
+                rework_before[j.key] = previous
                 j.details += [note] if note else []
                 sessions.append(j)
             else:
@@ -2463,21 +2466,39 @@ def _dispatch(args, project: Project) -> int:
             count, hit = agents.record(project, job, result)
             quota = agents.quota_text(result.get("quota"), result.get("quota_used"))
             who = job.role if not job.unit or job.unit == job.role else f"{job.role}（{job.unit}）"
+            if result.get("not_started"):
+                # 会话没有启动起来（模型一个 token 都没用）：不是这个角色的活没做好，不算它没有进展，也不算一次返工
+                if job.key in rework_before and job.change_id:
+                    owners.undo_relaunch(project.change(job.change_id), job.role, rework_before[job.key])
+                lines.append(f"  {who}：没有启动起来（{result['not_started']}）。模型一个 token 都没有用，不算 {job.role} 没有进展。日志 {result['log']}")
+                continue
             lines.append(f"  {who}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}{'，' + quota if quota else ''}。日志 {result['log']}")
             if hit:
                 lines.append(f"  {job.role} 连续 {count} 次没有进展：已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
+        launched = [(j, r) for j, r in zip(sessions, results) if not r.get("skipped")]
+        trouble = agents.startup_check(project, launched) if launched else None
+        if trouble and any(r.get("not_started") for _, r in launched):
+            unstarted_sessions = True
+            entry["not_started"] = trouble
+            if trouble.get("raised"):
+                lines.append(f"  会话连续 {agents.NOT_STARTED_LIMIT} 次没有启动起来：已提醒人处理（信号 {trouble['raised']}）。原因消除后再运行 aipm dispatch")
         if sessions:  # 这些角色的问题已经带给它们了
             state = agents.load_state(project)
-            for j in sessions:
-                (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.unit or j.role}", None)
+            for j, r in zip(sessions, results):
+                if not r.get("not_started"):  # 没有启动起来的会话什么也没看到：留着，下次再带给它
+                    (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.unit or j.role}", None)
             agents.save_state(project, state)
         entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
         lines += [f"  {n}" for n in incident.sync(project)]
         store.checkpoint(f"第 {number} 轮")  # 一轮可能要几十分钟，不等整个调度结束才让别处看到
+        if entry.get("not_started", {}).get("signal"):  # 已经提醒过人了还是启动不了：这次调度不再一轮一轮地试
+            break
     final = agents.load_state(project)
     emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "unmetered": final.get("_unmetered") or {},
-                "quota": final.get("_quota") or {}, "quota_used": final.get("_quota_used") or {}}, "\n".join(lines))
-    return EXIT_NO if refused_sessions else 0  # 会话因为隔离用不上没有启动：结果否定，定时任务能告警
+                "quota": final.get("_quota") or {}, "quota_used": final.get("_quota_used") or {},
+                "not_started": final.get("_not_started")}, "\n".join(lines))
+    # 会话因为隔离用不上没有启动、或启动了但没有启动起来：结果否定，定时任务能告警
+    return EXIT_NO if refused_sessions or unstarted_sessions else 0
 
 
 def _mark_answers_delivered(project: Project) -> None:

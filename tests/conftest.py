@@ -362,6 +362,13 @@ class Workspace:
             assert self.run("approve", "--by", "alice")[0] == 0
 
 @pytest.fixture(autouse=True)
+def _no_real_keychain(monkeypatch):
+    """隔离的自检会向系统的钥匙串问模型的登录凭据在不在（macOS）。测试里换成一个什么都找不到的命令：不碰这台机器真的钥匙串，
+    结果也不随这台机器登录没登录而变。要测这一项的测试自己换成假的钥匙串（test_isolation.fake_keychain）。"""
+    monkeypatch.setenv("AIPM_KEYCHAIN_TOOL", shutil.which("false") or "/usr/bin/false")
+
+
+@pytest.fixture(autouse=True)
 def _no_background_git_gc(monkeypatch):
     """git 会在后台自动整理对象库，正好撞上复制快照时会让复制失败。测试里关掉它。"""
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")

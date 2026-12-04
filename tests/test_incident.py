@@ -709,3 +709,38 @@ def test_rolling_back_a_done_release_reopens_it(hotfix, monkeypatch):
     s = hotfix.status()
     assert (s["stage"], s["state"]) == ("deploy", "blocked") and s["blocked_reason"].startswith("已回滚：客户投诉")
     assert git(hotfix.root, "rev-parse", "--verify", f"refs/heads/chg/{CHG}")  # 分支在，文档和工作区找得回来
+
+
+# ---------- 修复变更的 releaser：方案照事故那次的写，健康探测由引擎做 ----------
+
+def fix_release_job(ws):
+    from aipm import agents
+
+    project = Project(ws.root)
+    [job] = [j for j in agents.plan_change(project, project.change(FIX))[0] if j.role == "releaser"]
+    return project, job
+
+
+def test_the_fix_releaser_is_told_to_keep_the_release_plan_and_that_the_engine_probes(outage, monkeypatch):
+    """真实演练里修复的 releaser 在发布后检查里加了健康探测，方案和事故那次的不同了，修复只能等人确认（审计记录 2026-12-03）。
+    任务说明里写明两点：方案保持相同才能不经人确认发布，改了就等人；发布之后的健康探测由引擎做。只在事故的修复变更里写。"""
+    from aipm import agents
+
+    ws = outage
+    assert agents._fix_release_lines(Project(ws.root).change(CHG)) == []  # 普通的变更不写
+    incident_and_rollback(ws)
+    scope_and_work(ws, monkeypatch)
+    assert merge(ws)["ok"]
+    project, job = fix_release_job(ws)
+    same, health = agents.FIX_PLAN_SAME.format(change=CHG), agents.FIX_PLAN_HEALTH
+    assert same in job.details and health in job.details and job.details[0].startswith("这是引擎为事故 SIG-0001 自动建立的修复")
+    assert f"（{CHG}）" in same and "只把变更号换成这一次的" in same and "写明原因" in same and "等人确认之后才执行" in same
+    assert "不需要把健康探测加进发布后检查" in health
+    assert same in agents.prompt_for(project, job) and "## 事故的修复" in agents.prompt_for(project, job)
+    # 没有开按策略发布：方案怎么写都等人确认，不写第一点；健康探测照样由引擎做
+    set_config(ws, "auto_release:\n  incident_hotfix: true", "auto_release:\n  incident_hotfix: false")
+    assert health in fix_release_job(ws)[1].details and same not in fix_release_job(ws)[1].details
+    # 照着写的方案满足 same_release_procedure（releaser 这个辅助函数就是照事故那次的方案只换变更号）
+    set_config(ws, "auto_release:\n  incident_hotfix: false", "auto_release:\n  incident_hotfix: true")
+    assert releaser(ws, monkeypatch)[0] == 0
+    assert policy.procedure_problems(Project(ws.root).change(FIX), git(fix(ws).work, "rev-parse", "HEAD")) == []

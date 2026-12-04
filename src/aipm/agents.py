@@ -322,6 +322,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         if later:
             details.append(f"这一次只做上面 {len(batch)} 个任务（每个会话最多 {per} 个，agents.max_tasks_per_session）。"
                            f"单元 {u.id} 还有 {len(later)} 个任务（{'、'.join(later)}）留给下一次会话：做完这一批、逐个 aipm task done 之后就可以结束")
+        details += _test_lines(project, u)
         details += _rework_lines(project, change, u.id, open_tasks)
         label = "" if u.id == u.role else f"（工作单元 {u.id}，{units.CLASS_TEXT[u.cls]}）"
         job = agent(u.role, f"完成任务 {', '.join(batch)}{label}", "tasks", cwd=develop.wt_path(change, u.id), details=details)
@@ -334,6 +335,42 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if all_done and not requests:
         jobs.append(Job(f"{cid}:engine:merge", "engine", None, cid, root, "全部任务完成：合并各角色的产出并提交出阶段", action="merge_submit"))
     return jobs, waiting
+
+
+def _test_lines(project: Project, unit) -> list[str]:
+    """会话里怎么运行测试：项目配了快速检查命令（agents.quick_check）时，写明用它、只运行和这次改动相关的。
+    全部测试是引擎在合并之后运行的（commands.test）。会话里把它再运行一遍，项目大的时候一次就是几十分钟，结果引擎还要重新核对一遍。
+    范围窄，不是不运行：改动涉及的地方在会话里就能发现的错，留到合并之后才发现要多一轮返工。"""
+    command = guard.quick_check(project, unit.role)
+    if not command:
+        return []
+    mine = ("只运行你这次新写或改过的测试（你的工作区里没有实现，失败是预期的：只确认测试能被收集、失败的原因是缺实现）" if unit.verifies
+            else "只运行这次改动涉及的模块现有的测试")
+    return [f"运行测试用 {command} <测试文件或用例>：{mine}。不要运行全部测试：任务都完成、合并之后引擎会运行全部测试，"
+            "没有通过会带着失败的原话退回给你"]
+
+
+# 事故修复的发布方案（审计记录 2026-12-03：真实演练里修复的 releaser 在发布后检查里加了健康探测，方案和事故那次的不同了，
+# 引擎按策略照常等人确认，一小时的修复目标就靠人什么时候看到）。这两条只在引擎为事故自动建立的修复变更里给 releaser
+FIX_PLAN_SAME = ("发布方案（发布、发布后检查、回滚、演练的命令和它们直接引用的脚本）保持和出事故那次发布"
+                 "（{change}）的相同，引擎才能不经人确认发布这次修复（auto_release 的条件 same_release_procedure）："
+                 "照那次的方案填写，只把变更号换成这一次的，不要增删命令、不要改脚本。确实需要改时在方案的说明里写明原因；"
+                 "改了，这次发布就会等人确认之后才执行")
+FIX_PLAN_HEALTH = ("修复发布之后，引擎会自己运行项目的健康探测（monitoring.health.command）确认服务可用，探测正常才算修复上线。"
+                   "不需要把健康探测加进发布后检查")
+
+
+def _fix_release_lines(change: Change) -> list[str]:
+    from . import health, policy  # 避免循环导入
+
+    if not policy.applies(change):
+        return []
+    project = change.project
+    responsible = ((change.status.get("incident") or {}).get("responsible") or {}).get("change")
+    lines = [FIX_PLAN_SAME.format(change=responsible or "见 aipm status")] if policy.enabled(project) else []
+    if health.settings(project).get("command"):
+        lines.append(FIX_PLAN_HEALTH)
+    return lines
 
 
 STAGE_WORK = {  # plan、design、architect、deploy 这个阶段由谁干活、第一次和之后启动它时说什么
@@ -374,6 +411,8 @@ def _gated(change: Change, stage: str, agent) -> list[Job]:
         reason = again_reason if state_ == "已完成" else first_reason
     else:
         reason = again_reason if (status.get("rework") or {}).get(role) else first_reason
+    if stage == "deploy":
+        details = _fix_release_lines(change) + details
     if mine or rejections:
         job = agent(role, reason, "plan" if stage == "deploy" else "draft", details=details, sendback=mine or None)
         job.findings = findings
@@ -648,11 +687,15 @@ def launch(project: Project, job: Job) -> dict:
         unread = usage.get("unreadable")
         if unread:
             text += f"\n[用量读不出：{unread}。按 {usage['assumed_usd']:g} 美元计入这个变更的费用上限]\n"
+        unstarted = never_ran(code, usage, text)
+        if unstarted:
+            text += "\n[会话没有启动起来：失败了，而且模型一个 token 都没有用。不算这个角色没有进展，也不算一次返工]\n"
         log.write_text(text, encoding="utf-8")
         progressed = fingerprint(project, job) != before
     return {"key": job.key, "role": job.role, "unit": job.unit, "batch": job.batch, "change_id": job.change_id,
             "exit": code, "timed_out": code is None,
             "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
+            "not_started": unstarted,
             "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
             "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
             "session_cost_usd": (billed if reported is None else reported) if resumable else None,
@@ -661,6 +704,81 @@ def launch(project: Project, job: Job) -> dict:
             "guarded": protections(project)["hooked"], "isolation": plan.status,
             "model_configured": model, "effort": effort, "seconds": round(time.time() - clock),
             "lane": status.get("lane"), "stage": status.get("stage")}
+
+
+NOT_STARTED_LIMIT = 2  # 同一件事连续几次没有启动起来就提醒人
+
+
+def never_ran(code: int | None, usage: dict, text: str) -> str | None:
+    """会话失败了，而且模型一个 token 都没有用：会话没有启动起来（登录失效、连不上模型接口、额度用完、模型的名字不对……）。
+    返回会话自己的话，给人看。这不是角色的活没做好：带着同样的任务再启动它只会原样再失败一次，记成“没有进展”还会把账算到角色头上。
+
+    只按用量判定，不认哪一家命令行的报错文字。超时的、读不出用量的不判定：不知道模型运行了没有。"""
+    if code is None or usage.get("unreadable") or (code == 0 and not usage.get("is_error")):
+        return None
+    tokens = usage.get("tokens")
+    if not isinstance(tokens, dict) or not tokens or any(tokens.values()):
+        return None
+    said = next((line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith(("{", "["))), "")
+    return said[:500] or f"退出码 {code}，没有别的输出"
+
+
+def startup_check(project: Project, outcomes: list[tuple[Job, dict]]) -> dict | None:
+    """一轮会话之后：有没有没启动起来的（never_ran）。outcomes 是这一轮真的启动了的会话（Job，结果）。
+
+    同一件事连续 NOT_STARTED_LIMIT 次没有启动起来：提醒人一次。是项目级的提醒，不暂停变更：问题不在变更里，原因消除后
+    调度器照常启动它们，不用人逐个解除暂停。之后有一轮会话都启动起来了，引擎自己关掉这条提醒。
+    返回还没消除的情况（jobs、signal；raised：这一轮刚提醒的信号），没有就返回 None。"""
+    failed = [(j, r) for j, r in outcomes if r.get("not_started")]
+    ran = [j for j, r in outcomes if not r.get("not_started")]
+    closing = None
+    with maintain.project_lock(project):
+        state = load_state(project)
+        trouble = state.get("_not_started") or {"jobs": {}, "signal": None}
+        for j in ran:
+            trouble["jobs"].pop(j.key, None)
+        if ran and not failed:  # 这一轮都启动起来了：别的记录（例如已经取消的变更留下的）也不再作数
+            trouble["jobs"] = {}
+        for j, r in failed:
+            entry = trouble["jobs"].setdefault(j.key, {"count": 0})
+            entry.update(count=entry["count"] + 1, why=r["not_started"], log=r.get("log"), at=now())
+        if trouble["jobs"]:
+            state["_not_started"] = trouble
+        else:
+            closing = trouble.get("signal")
+            state.pop("_not_started", None)
+        save_state(project, state)
+    if closing:
+        _close_reminder(project, closing, "会话又能启动了")
+    if not trouble["jobs"]:
+        return None
+    due = {k: e for k, e in trouble["jobs"].items() if e["count"] >= NOT_STARTED_LIMIT}
+    if due and not trouble.get("signal"):
+        first = next(iter(due.values()))
+        why = f"会话启动不了：{first['why']}"
+        sig = maintain.ingest(project, type="reminder", source="engine", change=None, severity="high",
+                              summary=(f"{why}。连续 {first['count']} 次失败，模型一个 token 都没有用：不是哪个角色的活没做好，"
+                                       f"没有算进它们的无进展和返工次数。受影响：{'、'.join(sorted(due))}。日志 {first.get('log')}。"
+                                       "原因消除后 aipm dispatch 照常启动它们，这条提醒由引擎自己关闭")[:1500])
+        log_event(project, "pause", why=why)
+        with maintain.project_lock(project):
+            state = load_state(project)
+            state.setdefault("_not_started", trouble)["signal"] = sig["id"]
+            save_state(project, state)
+        trouble["signal"] = trouble["raised"] = sig["id"]
+    return trouble
+
+
+def _close_reminder(project: Project, signal_id: str, reason: str) -> None:
+    """引擎关掉自己发的提醒（人已经处理掉的不动）。"""
+    with maintain.project_lock(project):
+        try:
+            s = maintain.signal(project, signal_id)
+        except AipmError:
+            return
+        if s["status"] == "new":
+            s.update(status="dismissed", dismissed={"by": "engine", "at": now(), "reason": reason})
+            maintain._save(project, "signal", s)
 
 
 def _isolate(project: Project, job: Job, plan, env: dict, prompt_file: Path) -> dict:
@@ -1041,13 +1159,14 @@ def _outbox_refusal(project: Project, path: Path, entry: dict) -> str | None:
 
 
 def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
-    """统计连续无进展的次数。返回 (次数, 是否达到上限)。失败和超时即使改了东西也算一次。"""
+    """统计连续无进展的次数。返回 (次数, 是否达到上限)。失败和超时即使改了东西也算一次；没有启动起来的会话（never_ran）不算。"""
     limit = settings(project).get("max_no_progress", 2)
     with maintain.project_lock(project):
         state = load_state(project)
         entry = state.setdefault(job.key, {"runs": 0, "no_progress": 0})
         entry["runs"] += 1
-        entry["no_progress"] = 0 if (result["ok"] and result["progressed"]) else entry["no_progress"] + 1
+        if not result.get("not_started"):  # 没有启动起来的会话不算这件事没有进展（startup_check 另外记、另外提醒人）
+            entry["no_progress"] = 0 if (result["ok"] and result["progressed"]) else entry["no_progress"] + 1
         entry["last"] = {k: result[k] for k in ("exit", "timed_out", "progressed", "log", "started_at")}
         entry.pop("session", None)  # 失败或超时的会话不接续，下次从头开始
         entry.pop("session_cost_usd", None)
@@ -1106,7 +1225,7 @@ def log_event(project: Project, type: str, job: Job | None = None, **fields) -> 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
     fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "seconds", "turns", "cost_usd", "tokens",
                                          "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log",
-                                         "usage", "usage_problem", "cost_assumed_usd", "guarded", "isolation")}
+                                         "usage", "usage_problem", "cost_assumed_usd", "guarded", "isolation", "not_started")}
     if job.change_id:
         change = project.change(job.change_id)
         fields["lane"], fields["stage_after"] = fields["lane"] or change.status["lane"], change.status["stage"]
@@ -1189,6 +1308,8 @@ def stats(project: Project, change_id: str | None = None) -> dict:
             attention.append(f"{r['at']} 暂缓启动会话：{r.get('why')}")
         elif r["type"] == "session" and r.get("timed_out"):
             attention.append(f"{r['at']} {who} 超时（{r.get('reason')}）。日志 {r.get('log')}")
+        elif r["type"] == "session" and r.get("not_started"):
+            attention.append(f"{r['at']} {who} 的会话没有启动起来（{r['not_started']}）。日志 {r.get('log')}")
         elif r["type"] == "session" and not r.get("ok"):
             attention.append(f"{r['at']} {who} 失败，退出码 {r.get('exit')}（{r.get('reason')}）。日志 {r.get('log')}")
         elif r["type"] == "session" and not r.get("progressed"):

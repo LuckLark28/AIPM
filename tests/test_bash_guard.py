@@ -525,3 +525,67 @@ def test_round_two_self_check_more_bypasses(merged, command):
 ])
 def test_round_two_everyday_forms_still_pass(merged, command):
     ok(merged, "test", command)
+
+
+# ---------- 会话里运行测试：只放行项目的快速检查，全部测试由引擎在合并之后运行 ----------
+
+def quick(ws, command: str = "python3 -m pytest -q", bash: str | None = None) -> None:
+    config = ws.root / "aipm.yaml"
+    text = config.read_text(encoding="utf-8")
+    assert text.count('  quick_check: ""') == 1
+    text = text.replace('  quick_check: ""', f"  quick_check: {json.dumps(command)}")
+    if bash:
+        text = text.replace("    dev: []                      # 例如", f"    dev: [{json.dumps(bash)}]  # 例如")
+    config.write_text(text, encoding="utf-8")
+
+
+def test_the_quick_test_command_must_name_what_to_run(started):
+    """agents.quick_check：dev、test、e2e 能运行它，但后面必须写明运行哪些测试。不写明目标就是把全部测试运行一遍，
+    那是引擎在合并之后做的事；别的写法的测试命令没有放行。"""
+    t = started
+    quick(t)
+    for role in ("dev", "test"):
+        ok(t, role, "python3 -m pytest -q tests/unit")
+        ok(t, role, "python3 -m pytest -q -x tests/unit/onboarding/case.txt::test_one -k name")
+        for bare in ("python3 -m pytest -q", "python3 -m pytest -q -x --maxfail=1", "python3 -m pytest -q 2>&1"):
+            reason = no(t, role, bare)
+            assert "写明运行哪些测试" in reason and "全部测试由引擎在任务都完成、合并之后运行" in reason
+        # 没有放行的写法：拒绝的说明里告诉它用哪一条
+        assert "运行测试用 python3 -m pytest -q <要运行的测试文件或用例>" in no(t, role, "python3 -m pytest tests")
+        assert "运行测试用 python3 -m pytest -q" in no(t, role, "pytest -q tests")
+        no(t, role, "python3 -m pytest -q ../../outside")  # 目标照样要在工作区里
+        no(t, role, "python3 -m pytest -q --rootdir=/etc tests")
+    # 只给做 develop 任务的角色：审查和写方案的角色不运行被审的代码
+    for role in ("reviewer", "architect", "releaser"):
+        assert "运行测试用" not in no(t, role, "python3 -m pytest -q tests/unit")
+
+
+def test_listing_the_quick_test_command_in_bash_too_does_not_lift_the_rule(started):
+    t = started
+    quick(t, bash="python3 -m pytest")
+    assert "写明运行哪些测试" in no(t, "dev", "python3 -m pytest -q")
+    ok(t, "dev", "python3 -m pytest -q tests/unit")
+    assert guard.quick_check(Project(t.root), "dev") == "python3 -m pytest -q" and guard.quick_check(Project(t.root), "reviewer") == ""
+
+
+def test_develop_tasks_say_which_tests_to_run_and_who_runs_the_rest(started):
+    """配了快速检查：dev 的任务说明写明只运行改动涉及的模块现有的测试，test 只运行自己新写的；两边都写明全部测试由引擎在合并之后运行。
+    没配就不写这一条（提示词里的分工照样在）。"""
+    from aipm import agents
+
+    t = started
+    jobs = {j.role: j for j in agents.plan(Project(t.root))[0] if j.role in ("dev", "test")}
+    assert set(jobs) == {"dev", "test"} and not any("运行测试用" in d for j in jobs.values() for d in j.details)
+    for role in ("dev", "test", "e2e"):
+        text = (agents.resource_root() / "templates" / "prompts" / f"{role}.md").read_text(encoding="utf-8")
+        assert "## 运行测试" in text and "引擎在合并之后" in text and "不要在会话里把全部测试运行一遍" in text
+    quick(t, "python3 ops/quick_test.py")
+    project = Project(t.root)
+    jobs = {j.role: j for j in agents.plan(project)[0] if j.role in ("dev", "test")}
+    [dev_line] = [d for d in jobs["dev"].details if "运行测试用" in d]
+    [test_line] = [d for d in jobs["test"].details if "运行测试用" in d]
+    assert "python3 ops/quick_test.py <测试文件或用例>" in dev_line and "只运行这次改动涉及的模块现有的测试" in dev_line
+    assert "python3 ops/quick_test.py <测试文件或用例>" in test_line and "只运行你这次新写或改过的测试" in test_line
+    for line in (dev_line, test_line):
+        assert "不要运行全部测试" in line and "合并之后引擎会运行全部测试" in line and "带着失败的原话退回" in line
+    assert dev_line in agents.prompt_for(project, jobs["dev"])

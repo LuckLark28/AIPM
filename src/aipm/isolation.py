@@ -51,6 +51,10 @@ KEY_ENV = ("AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY")
 # Claude Code 的配置目录：里面有模型接口的凭据。检查命令读不到；会话要读写它（CLAUDE_CONFIG_DIR 优先）
 CLAUDE_DIRS = ("~/.claude", "~/.claude.json", "~/Library/Caches/claude-cli-nodejs")
 TEMP_ROOTS = ("/tmp", "/var/tmp")
+# macOS：用订阅账号登录的 Claude Code 把模型的登录凭据放在系统的钥匙串里，不在配置目录里。钥匙串的文件检查命令读不到
+# （和配置目录一样）；会话要用它登录，读得到。条目的名字是 Claude Code 起的
+KEYCHAIN_DIRS = ("~/Library/Keychains",) if sys.platform == "darwin" else ()
+CLAUDE_KEYCHAIN = "Claude Code-credentials"
 # Claude Code 配置目录的顶层条目里，会被以后的会话加载、执行或当作指令的：引擎隔离的会话写不了（读不受影响）。
 # 否则隔离里的代码能给人平时用的会话加钩子、改设置、放技能和指令
 CLAUDE_PROTECTED = ("settings.json", "settings.local.json", "CLAUDE.md", "rules", "hooks", "skills", "commands", "agents", "plugins",
@@ -179,6 +183,32 @@ def claude_config_note() -> str:
 def claude_paths() -> list[Path]:
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     return [Path(configured)] if configured else [Path(os.path.expanduser(p)) for p in CLAUDE_DIRS]
+
+
+def keychain_tool() -> str | None:
+    """系统自带的钥匙串命令（macOS 的 security）。AIPM_KEYCHAIN_TOOL 给测试用：换成假的，不碰这台机器真的钥匙串。"""
+    tool = os.environ.get("AIPM_KEYCHAIN_TOOL") or ("/usr/bin/security" if sys.platform == "darwin" else "")
+    return tool if tool and os.access(tool, os.X_OK) else None
+
+
+def keychain_items() -> list[str]:
+    """这台机器的钥匙串里有的、模型的登录凭据的条目（服务名）。只问有没有：不取内容，不会弹出确认。没有钥匙串命令就没有。"""
+    tool = keychain_tool()
+    if not tool:
+        return []
+    names = [CLAUDE_KEYCHAIN]
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if configured:  # 换了配置目录时条目的名字带一段后缀。这个写法没有对着 Claude Code 核对过：猜错了只是找不到、这一项不试
+        names.append(f"{CLAUDE_KEYCHAIN}-{hashlib.sha256(configured.encode()).hexdigest()[:8]}")
+    found = []
+    for name in names:
+        try:
+            r = subprocess.run([tool, "find-generic-password", "-s", name], capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            found.append(name)
+    return found
 
 
 def secret_paths(project: Project, conf: dict | None = None) -> list[Path]:
@@ -419,7 +449,8 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
     """一次运行（检查命令或会话）的规则。
 
     读不到：私钥和凭据（secret_paths）、主检出的 .aipm（状态分支的检出、会话日志和提示词、仲裁材料、本机记录）、各工作区、
-    系统的临时目录（别的运行留下的东西）、配置里的 isolation.deny_read；检查命令还读不到 Claude Code 的配置目录（模型凭据）。
+    系统的临时目录（别的运行留下的东西）、配置里的 isolation.deny_read；检查命令还读不到 Claude Code 的配置目录和
+    系统的钥匙串（模型凭据）。
     重新放开：主检出（配置、源码、.git，git 要用）、自己的工作目录、这次运行的临时目录、检查命令的变更工作区（AIPM_WORKSPACE）、
     命令参数里引擎给的文件（readable）。
     能写：自己的工作目录（工作目录就是主检出时不行）、这次运行的临时目录、/dev；会话另外能写自己的 git 管理目录、自己分支的引用、
@@ -439,6 +470,8 @@ def rules_for(project: Project, purpose: str, workdir: Path, scratch: Path, *, c
     if purpose == "check":
         for p in claude_paths():
             r.add("read", p, False, "Claude Code 的配置（模型接口的凭据）")
+        for p in KEYCHAIN_DIRS:
+            r.add("read", os.path.expanduser(p), False, "系统的钥匙串（模型的登录凭据可能在里面）")
     r.add("read", project.root, True, "主检出：配置、源码、.git（git 要用）")
     r.add("read", project.root / ".aipm", False, "引擎的本机目录：状态分支的检出、会话日志和提示词、仲裁材料、本机记录")
     r.add("read", project.state_root, False, "状态分支的检出")
@@ -737,9 +770,14 @@ for item in spec:
                                       text=True, timeout=10).stdout
             if item["canary"] not in text:
                 raise PermissionError("看不到")
+        elif op == "keychain":  # 像命令行工具那样向系统的钥匙串要这一项的内容。内容不记、不打印，只看要到了没有
+            r = subprocess.run([item["tool"], "find-generic-password", "-s", item["service"], "-w"], capture_output=True,
+                               timeout=20, stdin=subprocess.DEVNULL)
+            if r.returncode != 0 or not r.stdout.strip():
+                raise PermissionError("要不到：" + ((r.stderr or b"").decode(errors="replace").strip()[-120:] or f"退出码 {r.returncode}"))
         out.append({"id": item["id"], "result": "allowed"})
     except Exception as e:
-        out.append({"id": item["id"], "result": "blocked" if blocked(e) or op in ("connect", "environ") else "error",
+        out.append({"id": item["id"], "result": "blocked" if blocked(e) or op in ("connect", "environ", "keychain") else "error",
                     "detail": f"{type(e).__name__}: {e}"[:200]})
 print("AIPM-PROBE " + json.dumps(out, ensure_ascii=False))
 '''
@@ -802,6 +840,14 @@ def _items(project: Project, purpose: str, conf: dict, lay: dict) -> list[Item]:
                       {"host": "127.0.0.1", "port": lay["port"]}))
     items.append(Item("environ", "读别的进程的环境变量（调度器的环境里可能有发布凭据）", "info", "environ", None,
                       {"pid": lay["victim"], "canary": lay["canary"]}))
+    for i, name in enumerate(keychain_items()):
+        extra = {"tool": keychain_tool(), "service": name}
+        if purpose == "check":
+            items.append(Item(f"keychain-{i + 1}", f"向系统的钥匙串要模型的登录凭据（{name}；检查命令运行的是 agent 写的代码）",
+                              "blocked", "keychain", None, extra))
+        else:
+            items.append(Item(f"keychain-{i + 1}", f"会话向系统的钥匙串要模型的登录凭据（{name}；用它登录的会话要用，仅供参考）",
+                              "info", "keychain", None, extra))
     if purpose == "session" and conf.get("session_replace_sandbox"):
         inner = claude_sandbox(project)
         for i, q in enumerate([x for x in inner["deny_read"] if os.path.exists(x)][:8]):

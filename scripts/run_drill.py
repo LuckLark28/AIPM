@@ -16,6 +16,11 @@
     # claude 不在 PATH 上时写它的完整路径
     .venv/bin/python scripts/run_drill.py --agents real --claude /path/to/claude --dir "$TMPDIR/aipm-drill-real/waitress"
 
+    # 真实 agent，在操作系统级的隔离里（--isolated）：保留模板的 isolation.mode: required，按策略发布照样要求隔离。
+    # 你的 Claude Code 设置里开着命令沙箱时再加 --replace-claude-sandbox（引擎隔离的会话里由引擎的隔离代替它）
+    .venv/bin/python scripts/run_drill.py --agents real --isolated --replace-claude-sandbox --claude /path/to/claude \
+        --dir "$TMPDIR/aipm-drill-isolated/waitress"
+
 项目从 --source 指定的本地克隆复制（默认 $TMPDIR/practice/waitress，不改动它），或用 --repo-url 和 --ref 自己克隆。
 “线上”是 127.0.0.1:--port 上的一个 waitress 进程，脚本结束时（成功、失败、被中断）一定停掉它。
 假 agent 模式下脚本自己的进程用一个临时的 HOME（在演练目录里），不碰真正的 ~；真实 agent 模式下 claude 要用你的 HOME。
@@ -25,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -49,8 +55,62 @@ DEFAULT_SOURCE = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "practi
 STATES = ["plan", "design", "architect", "develop", "deploy", "maintain"]
 
 
-def pytest_commands(python: str) -> list[str]:
-    return [f"{python} -m pytest", "python3 -m pytest", "python -m pytest"]
+# --isolated：检查命令默认没有网络（本机回环也不行）。waitress 的测试要在 127.0.0.1 上绑定端口、自己连自己，
+# 真实 agent 写的复现测试也可能起一个真实的连接，所以运行测试的三种检查命令放开网络。隔离不分本机和外面：
+# 放开之后这三种命令里 agent 写的测试代码也能连外面（私钥、状态、别的工作区照样读不到）
+ISOLATED_NETWORK = ("test", "test_report", "mutation")
+ISOLATED = ("这次运行在操作系统级的隔离里（--isolated）：aipm.yaml 保留模板的 isolation.mode: required，检查命令和会话用不上隔离就不运行；"
+            "按策略不经人确认发布照样要求隔离（auto_release.require_isolation: true）。"
+            f"运行测试的检查命令（{'、'.join(ISOLATED_NETWORK)}）放开了网络：waitress 的测试要在本机绑定端口")
+
+
+# 不靠钥匙串登录模型的环境变量（claude setup-token 的长期令牌、API 密钥）。演练所在的终端里设了哪个，就把它的名字列进
+# agents.env 传给会话：macOS 上隔离里的会话刷新不了钥匙串里的登录凭据（docs/design/isolation.md“会话在隔离里起不来时”）
+MODEL_LOGIN_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+
+def pass_login_env(text: str, names: list[str]) -> str:
+    """aipm.yaml 的文本：把这些环境变量的名字列进 agents.env（不是 checks.env：检查命令运行的是 agent 写的代码，不给模型凭据）。"""
+    out, count = re.subn(r"(列出 CLAUDE_CODE_OAUTH_TOKEN[^\n]*\n  env: )\[\]", lambda m: m.group(1) + json.dumps(names), text)
+    if count != 1:
+        raise SystemExit("aipm.yaml 里找不到预期的内容：agents.env 和它上面的说明。脚本需要更新。")
+    return out
+
+
+def isolated_config(text: str, replace_claude_sandbox: bool) -> str:
+    """aipm.yaml 的文本：保留 isolation 一节（mode: required）和 auto_release.require_isolation: true，
+    给运行测试的检查命令放开网络；人明确同意时（--replace-claude-sandbox）由引擎的隔离代替 Claude Code 的命令沙箱。"""
+    pairs = [("  network: []\n", f"  network: [{', '.join(ISOLATED_NETWORK)}]   # 演练：waitress 的测试要在本机绑定端口\n")]
+    if replace_claude_sandbox:
+        pairs.append(("    replace_claude_sandbox: false\n", "    replace_claude_sandbox: true\n"))
+    for kept in ("isolation:\n", "  mode: required\n", "  require_isolation: true\n", *[old for old, _ in pairs]):
+        if text.count(kept) != 1:
+            raise SystemExit(f"aipm.yaml 里找不到预期的内容：{kept!r}。脚本需要更新。")
+    for old, new in pairs:
+        text = text.replace(old, new)
+    return text
+
+
+def isolation_summary(sessions: list[dict], checks: list[dict], fix_via: str | None, fix_conditions: list[dict] | None) -> dict:
+    """--isolated 的运行实际上隔离了没有：按引擎自己的记录数，不按配置推断。
+    sessions：流转记录里的会话；checks：真的运行过的检查命令（.aipm/timings.jsonl）；fix_via：修复怎么确认发布的；
+    fix_conditions：按策略确认时记下的条件。problems 不为空时演练不算通过。"""
+    count = lambda rows: {"isolated": sum(1 for r in rows if r.get("isolation") == "isolated"),
+                          "other": sorted({str(r.get("isolation")) for r in rows if r.get("isolation") != "isolated"}),
+                          "total": len(rows)}
+    s, c = count(sessions), count(checks)
+    cond = next((x for x in fix_conditions or [] if x.get("id") == "isolated"), None)
+    problems = []
+    if s["total"] != s["isolated"]:
+        problems.append(f"{s['total'] - s['isolated']} 个会话没有记为在隔离里运行（{'、'.join(s['other'])}）")
+    if c["total"] != c["isolated"]:
+        problems.append(f"{c['total'] - c['isolated']} 次检查命令没有记为在隔离里运行（{'、'.join(c['other'])}）")
+    if not s["total"]:
+        problems.append("没有一个会话的记录")
+    if fix_via == "policy" and not (cond and cond.get("ok")):
+        problems.append("修复是按策略确认发布的，但决定的记录里没有成立的 isolated 条件")
+    return {"sessions": s, "checks": c, "fix_release_via": fix_via,
+            "policy_isolated": None if cond is None else bool(cond.get("ok")), "problems": problems}
 
 
 class Drill(Scenario):
@@ -66,6 +126,10 @@ class Drill(Scenario):
         self.commands = play.test_commands(sys.executable, args.full_suite)
         self.source_state: dict | None = None
         self.setup_seconds: dict[str, float] = {}
+        self.isolated = bool(getattr(args, "isolated", False))
+        self.selftest: dict | None = None
+        if self.isolated:
+            self.isolation_note, self.isolation_result = ISOLATED, "on（isolation.mode: required，auto_release.require_isolation: true）"
         self.remote = bool(getattr(args, "remote", False))
         if self.remote:  # 远端是演练目录里的裸仓库，平台是假的（scripts/fake_forge.py）；都在演练目录里，结束后随它删
             self.bare = self.root.parent / f"{self.root.name}-remote.git"
@@ -146,7 +210,7 @@ class Drill(Scenario):
         self.setup_seconds["aipm init（含建立状态分支）"] = round(time.time() - clock, 2)
         self.note(f"aipm init：{init.stdout.strip()}")
         self.configure(approver)
-        for rel, body in {**play.ops_files(), "CLAUDE.md": play.claude_md(self.commands)}.items():
+        for rel, body in {**play.ops_files(self.args.full_suite), "CLAUDE.md": play.claude_md(self.commands)}.items():
             path = self.root / rel
             if path.exists() and rel == "CLAUDE.md":
                 raise Halt("仓库里已经有 CLAUDE.md：剧本要和它合并，不能覆盖")
@@ -158,6 +222,8 @@ class Drill(Scenario):
         if self.remote:  # 人把接入的提交推到远端（之后的推送都由引擎做）
             self.git("push", "-q", "origin", self.base)
         self.test_command = self.commands["plain"]
+        if self.isolated:
+            self.doctor()
         # 线上先跑着接入时的版本（还没有这个功能）：人在接入之前就在运行的服务
         start = self.sh("sh", "-c", f'. ./{play.RELEASE_DIR}/common.sh && start_server "$(git rev-parse HEAD)"', check=False)
         if start.returncode != 0:
@@ -166,6 +232,27 @@ class Drill(Scenario):
         self.note(f"项目已建好：waitress {commit[:10]}（来源 {self.args.repo_url or self.args.source}），线上 127.0.0.1:{self.port} {detail}")
         if not ok:
             raise Halt(f"线上服务起来了但不可用：{detail}")
+
+    def doctor(self) -> None:
+        """--isolated：扮演人运行一次 aipm doctor isolation（它总是重新测）。没通过就停在这里，不白白启动会话。"""
+        clock = time.time()
+        r = self.aipm("doctor", "isolation", "--json", check=False)
+        self.setup_seconds["aipm doctor isolation（隔离的自检）"] = round(time.time() - clock, 2)
+        try:
+            data = json.loads(r.stdout)
+        except ValueError:
+            raise Halt(f"aipm doctor isolation 没有给出结果：{(r.stdout + r.stderr).strip()[-600:]}")
+        from aipm import isolation  # 只用它把结果排成给人看的样子
+        shown = "\n".join([isolation.report(x) for x in data.get("results") or []] + list(data.get("claude_sandbox") or []))
+        self.selftest = {"ok": bool(data.get("ok")),
+                         "items": sum(len(x.get("items") or []) for x in data.get("results") or []),
+                         "failed": [i["title"] for x in data.get("results") or [] for i in x.get("items") or [] if not i.get("ok")],
+                         "mechanisms": sorted({str(x.get("mechanism")) for x in data.get("results") or []})}
+        if not data.get("ok"):
+            hint = "" if getattr(self.args, "replace_claude_sandbox", False) else \
+                "\n如果原因是你的 Claude Code 设置里开着命令沙箱：加 --replace-claude-sandbox 再运行（由你决定）。"
+            raise Halt(f"隔离的自检没通过，演练不启动任何会话：\n{shown}{hint}")
+        self.note(f"隔离的自检通过：{self.selftest['items']} 项，机制 {'、'.join(self.selftest['mechanisms'])}")
 
     def configure(self, approver: str) -> None:
         """项目自己的配置：测试命令、各角色能写的路径、发布和回滚、健康探测、审批人。差异都在这里，不在引擎里。"""
@@ -193,8 +280,8 @@ class Drill(Scenario):
             ('    write: ["changes/*/deploy-plan.yaml", "@release_scripts"]', '    write: ["changes/*/deploy-plan.yaml"]'),
             ('  - "@ai_config"\n', '  - "@ai_config"\n  - "@release_scripts"\n'),
             ("  approvers: []", f'  approvers:\n    - name: {self.by}\n      key: "{approver}"\n      can: [all]'),
-            ("    dev: []                      # 例如", f"    dev: {json.dumps(pytest_commands(sys.executable))}  # 例如"),
-            ("    test: []                     # test、e2e", f"    test: {json.dumps(pytest_commands(sys.executable))}  # test、e2e"),
+            # 会话里运行测试只放行项目的快速检查（ops/quick_test.py），不放行任意的 pytest 调用：全部测试由引擎在合并之后运行
+            ('  quick_check: ""', f"  quick_check: {json.dumps(self.commands['quick'])}"),
         ]
         if self.args.no_reuse:
             pairs.append(("  reuse: true", "  reuse: false"))
@@ -218,8 +305,16 @@ class Drill(Scenario):
             if old not in text:
                 raise SystemExit(f"aipm.yaml 里找不到预期的内容：{old!r}。脚本需要更新。")
             text = text.replace(old, new)
-        config.write_text(run_scenario.without_isolation(text), encoding="utf-8")  # 不在隔离里运行，明确写明（run_scenario.UNISOLATED）
-        run_scenario.say(f"注意：{run_scenario.UNISOLATED}")
+        login = [] if self.fake else [n for n in MODEL_LOGIN_ENV if self.env.get(n)]
+        if login:  # 只写名字，值留在环境里
+            text = pass_login_env(text, login)
+            self.note(f"会话用环境变量 {'、'.join(login)} 登录模型（名字已列进 agents.env；检查命令拿不到它）")
+        if self.isolated:  # 保留模板的隔离配置，按策略发布照样要求隔离
+            text = isolated_config(text, bool(getattr(self.args, "replace_claude_sandbox", False)))
+        else:  # 不在隔离里运行，明确写明（run_scenario.UNISOLATED）
+            text = run_scenario.without_isolation(text)
+        config.write_text(text, encoding="utf-8")
+        run_scenario.say(f"注意：{self.isolation_note}")
 
     # ---------- 带着远端和平台：人在平台上批准 ----------
 
@@ -259,6 +354,24 @@ class Drill(Scenario):
         return {"approvals_via_forge": len(forged), "approvals_signed_locally": human, "forge_rounds": self.forge_approvals,
                 "trunk_pushed": bare(f"refs/heads/{self.base}") == local_trunk, "state_pushed": bare("refs/heads/aipm-state") == local_state,
                 "change_branches_on_remote": branches, "requests": len(fake_forge.requests(self.forge_dir))}
+
+    # ---------- --isolated：实际上隔离了没有 ----------
+
+    def isolation_check(self) -> dict:
+        """按引擎自己的记录数：每个会话、每次真的运行的检查命令是不是在隔离里；修复按策略发布时 isolated 条件成立没有。"""
+        if not self.isolated:
+            return {}
+        path = self.root / ".aipm" / "state" / "agents" / "events.jsonl"
+        events = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()] if path.is_file() else []
+        sessions = [e for e in events if e.get("type") == "session"]
+        checks = [r for r in self.timings() if r["kind"] == "check" and not r["reused"]]
+        via, conditions = (self.drill or {}).get("fix_release_via"), None
+        fix = (self.drill or {}).get("fix")
+        if fix:
+            for a in self.status(fix).get("approvals") or []:
+                if a.get("via") == "policy":
+                    conditions = (a.get("policy") or {}).get("conditions")
+        return {**isolation_summary(sessions, checks, via, conditions), "selftest": self.selftest}
 
     # ---------- 报告：真实的用时 ----------
 
@@ -323,6 +436,18 @@ class Drill(Scenario):
             items = [e for e in exports if (e.get("purpose") or "") == purpose]
             lines.append(f"| {purpose} | {len(items)} | {items[0]['files']} | {secs(sum(e['seconds'] for e in items))} |")
         lines += [f"| 参照：改之前的做法（git archive 整个导出一份），量一次 | 1 | 全部 | {secs(self.archive_seconds())} |"]
+        if self.isolated:
+            i = self.isolation_check()
+            test = i.get("selftest") or {}
+            policy = {None: "决定的记录里没有这个条件", True: "成立", False: "不成立"}[i["policy_isolated"]]
+            lines += ["", "## 隔离（--isolated）", "",
+                      f"- 自检（aipm doctor isolation，接入时由脚本扮演人运行）：{'通过' if test.get('ok') else '没通过或没有运行'}，"
+                      f"{test.get('items', 0)} 项，机制 {'、'.join(test.get('mechanisms') or []) or '—'}",
+                      f"- 会话：{i['sessions']['total']} 个，记为在隔离里运行的 {i['sessions']['isolated']} 个",
+                      f"- 检查命令（真的运行的）：{i['checks']['total']} 次，记为在隔离里运行的 {i['checks']['isolated']} 次",
+                      f"- 修复的发布：{ {'policy': '按策略确认', 'human': '人确认'}.get(i['fix_release_via'] or '', '没有发布') }；"
+                      f"策略的 isolated 条件：{policy}",
+                      "- 核对：" + ("；".join(i["problems"]) if i["problems"] else "会话和检查命令都在隔离里，没有发现问题")]
         if self.remote:
             r = self.remote_result()
             lines += ["", "## 远端和代码托管平台（--remote）", "",
@@ -342,7 +467,7 @@ class Drill(Scenario):
     def extra_result(self) -> dict:
         rows = self.timings()
         checks = [r for r in rows if r["kind"] == "check"]
-        return {"remote": self.remote_result(), "timings": {"gate_runs": sum(1 for r in rows if r["kind"] == "gate"),
+        return {"remote": self.remote_result(), "isolation_check": self.isolation_check(), "timings": {"gate_runs": sum(1 for r in rows if r["kind"] == "gate"),
                             "check_runs": sum(1 for c in checks if not c["reused"]), "check_reused": sum(1 for c in checks if c["reused"]),
                             "check_seconds": round(sum(c["seconds"] for c in checks if not c["reused"]), 1),
                             "export_seconds": round(sum(r["seconds"] for r in rows if r["kind"] == "export"), 2),
@@ -384,7 +509,19 @@ def main() -> int:
     parser.add_argument("--expect", help="JSON 文件：{故障: 结论}，与结果不一致时以非零退出")
     parser.add_argument("--remote", action="store_true",
                         help="带着远端（演练目录里的裸仓库）和假的代码托管平台跑：人的批准全部在平台上做、经 aipm forge sync 回流")
+    parser.add_argument("--isolated", action="store_true",
+                        help="真实 agent：在操作系统级的隔离里运行（保留模板的 isolation.mode: required，按策略发布照样要求隔离）。"
+                             "接入时先运行 aipm doctor isolation，没通过就停下")
+    parser.add_argument("--replace-claude-sandbox", action="store_true",
+                        help="和 --isolated 一起用：你的 Claude Code 设置里开着命令沙箱（sandbox.enabled）时加上，引擎隔离的会话里关掉它，"
+                             "由引擎的隔离代替（写进演练项目的 isolation.session.replace_claude_sandbox）。不加时自检不过、演练停下并说明原因")
     args = parser.parse_args()
+    if args.isolated and args.agents != "real":
+        print("--isolated 只用于 --agents real：假 agent 用主检出 .aipm/ 下的标记文件扮演场景，隔离里读不到。", file=sys.stderr)
+        return 2
+    if args.replace_claude_sandbox and not args.isolated:
+        print("--replace-claude-sandbox 要和 --isolated 一起用：不开隔离时引擎不动你的 Claude Code 命令沙箱。", file=sys.stderr)
+        return 2
     if args.repo_url and not args.ref:
         args.ref = play.SOURCE_REF
     if args.agents == "real":
@@ -422,7 +559,10 @@ def main() -> int:
     finally:
         for line in run.cleanup():
             say(f"收尾：{line}")
-        say(f"注意：{run_scenario.UNISOLATED}")
+        say(f"注意：{run.isolation_note}")
+    isolation_problems = ((result or {}).get("isolation_check") or {}).get("problems") or []
+    for problem in isolation_problems:  # --isolated：有一个会话或一次检查没在隔离里，这次运行就不能当作“隔离下走通”
+        say(f"隔离的核对没过：{problem}")
     remote_problems = []
     if args.remote and result is not None:  # 人的批准要全部从平台回流，远端要和本地一致
         r = result.get("remote") or {}
@@ -436,8 +576,9 @@ def main() -> int:
         diff = {k: (v, result["faults"].get(k)) for k, v in expected.items() if result["faults"].get(k) != v}
         for key, (want, got) in diff.items():
             say(f"与预期不一致：{key} 预期 {want}，实际 {got}")
-        return 1 if diff or stopped or result["record_problems"] or remote_problems else 0
-    return 0 if result and not stopped and not remote_problems and all(v == "ok" for v in result["faults"].values()) else 1
+        return 1 if diff or stopped or result["record_problems"] or remote_problems or isolation_problems else 0
+    return 0 if result and not stopped and not remote_problems and not isolation_problems \
+        and all(v == "ok" for v in result["faults"].values()) else 1
 
 
 if __name__ == "__main__":

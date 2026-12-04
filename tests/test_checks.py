@@ -53,6 +53,7 @@ SITES = {
     # 操作系统级的隔离（第 26 节）：试一下机制能不能用、自检（在隔离里运行引擎自己的探测程序）、代理（以会话的身份执行 aipm 自己）
     ("isolation", "_try"): "engine",
     ("isolation", "selftest"): "engine",
+    ("isolation", "keychain_items"): "engine",  # 问系统的钥匙串有没有模型的登录凭据这一项（security，只问有没有，不取内容）
     ("broker", "serve"): "engine",
 }
 SPAWN = {("proc", "run"), ("subprocess", "run"), ("subprocess", "Popen"), ("subprocess", "call"), ("subprocess", "check_output"),

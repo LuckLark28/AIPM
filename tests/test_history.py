@@ -311,6 +311,22 @@ def test_a_command_that_fails_after_writing_says_so(ws, monkeypatch):
     assert failed["type"] == "command_failed" and failed["op"] == created["op"] and "模拟" in failed["why"]
 
 
+def test_a_command_that_finished_with_a_negative_result_is_not_recorded_as_an_error(ws, monkeypatch):
+    """2026-12-03 的演练里：designer 的 aipm submit 因为独立审查还没做（D4）没有通过，记录里写的是“意料之外的错误”。"""
+    original = cli.cmd_signal_ingest
+
+    def write_then_say_no(args):
+        original(args)
+        return cli.EXIT_NO
+
+    monkeypatch.setattr(cli, "cmd_signal_ingest", write_then_say_no)
+    before = len(rows(ws))
+    assert ws.run("signal", "ingest", "--type", "feedback", "--summary", "x", "--source", "s")[0] == 1
+    created, failed = new_rows(ws, before)
+    assert failed["type"] == "command_failed" and failed["op"] == created["op"] and failed["code"] == 1
+    assert "结果是否定的" in failed["why"] and "意料之外" not in failed["why"]
+
+
 @pytest.mark.tampers_state  # 清空了记录
 def test_engine_decisions_do_not_read_the_record(ws):
     """记录被清空也不影响引擎的判断：状态文件才是依据。"""
