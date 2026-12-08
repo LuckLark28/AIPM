@@ -786,6 +786,8 @@ def describe(e: dict) -> str:
         return f"上报问题 {e.get('question')}" + (f"（{e.get('stage')} 阶段）" if e.get("stage") else "") + f"：{e.get('text')}"
     if t == "answer":
         return f"回答 {e.get('question')}：{e.get('text')}"
+    if t == "open_question":
+        return f"回答待定问题 {e.get('question')}（{e.get('stage')} 阶段）：{e.get('text')} → {e.get('answer')}"
     if t == "flaky":
         word = {"let_through": "放过", "sent_back": "退回写它的角色", "handed_over": "交给人"}.get(e.get("verdict"), e.get("verdict"))
         return (f"{e.get('gate')} 偶发失败 {e.get('test')}：失败 {e.get('failed')} 次、通过 {e.get('passed')} 次"

@@ -23,7 +23,18 @@ lanes:
     rank: 1
     stages: [plan, architect, develop, deploy]
     intent_template: intent-lite.md
-    human_gates: [architect, deploy]   # architect 出口合并审批 intent 和 tech-plan
+    # 人批准需求（plan 出口）和发布。技术方案靠独立审查和闸门把关，只在命中下面的条件时要人审批（docs/design/01-protocol.md 第 7 节）。
+    # 想让人在 architect 出口一次审需求和技术方案的项目，可以写成 [architect, deploy]：那次批准同时记下 intent.md 和 tech-plan.md
+    human_gates: [plan, deploy]
+    # 和 feature 的后两条一样。改契约、不向后兼容在这条通道里本来就不允许（limits 和升级规则），不用列。
+    conditional_gates:
+      architect:
+        - id: new-dependency
+          when: {declared_new_dependency: true}
+          reason: 引入了新的外部依赖或服务
+        - id: large-plan
+          when: {tasks_over: 8}
+          reason: 方案规模较大
     limits:
       forbid_paths: ["@contracts", "@sensitive"]
       forbid: [new_acceptance_criteria]

@@ -55,6 +55,10 @@
      "then": {"required": ["question", "text"], "properties": {"actor": {"properties": {"kind": {"const": "role"}}}}}},
     {"if": {"properties": {"type": {"const": "answer"}}},
      "then": {"required": ["question", "text"], "properties": {"actor": {"properties": {"kind": {"const": "human"}}}}}},
+    {"if": {"properties": {"type": {"const": "open_question"}}},
+     "then": {"required": ["change", "question", "doc", "stage", "text", "answer", "chose"],
+              "properties": {"actor": {"properties": {"kind": {"const": "human"}}}, "doc": {"enum": ["intent.md", "spec.md"]},
+                             "stage": {"enum": ["plan", "design"]}, "chose": {"enum": ["suggestion", "option", "other"]}}}},
     {"if": {"properties": {"type": {"const": "flaky"}}},
      "then": {"required": ["change", "gate", "test", "failed", "passed", "verdict"],
               "properties": {"verdict": {"enum": ["let_through", "sent_back", "handed_over"]}}}}

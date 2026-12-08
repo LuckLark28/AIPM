@@ -66,7 +66,10 @@ def minor(tmp_path, monkeypatch, capsys) -> DevWorkspace:
 def fill_minor(ws) -> None:
     ws.write_body("intent.md", LITE_BODY)
     ws.write_trace(success_criteria=LITE_SC)
-    code, out = ws.run("submit")  # plan 没有人工闸门，直接进 architect
+    code, out = ws.run("submit")  # minor 在 plan 由人批准需求
+    assert code == 0, out
+    assert (ws.status()["stage"], ws.status()["state"]) == ("plan", "awaiting_approval")
+    code, out = ws.run("approve", "--by", "alice")
     assert code == 0, out
     assert ws.status()["stage"] == "architect"
     ws.write_body("tech-plan.md", MINOR_PLAN)
@@ -75,7 +78,7 @@ def fill_minor(ws) -> None:
 
 
 def test_open_questions_stop_a_minor_change_at_plan_until_a_human_answers(minor):
-    """minor 的 plan 没有人工闸门。需求里有要人回答的问题时，不能带着问题进技术方案：没有角色答得了。"""
+    """需求里有要人回答的问题时，批准不了，也就进不了技术方案：没有角色答得了。手工勾选、写答案的老写法照样能用。"""
     asked = LITE_BODY + "\n## 待定问题\n\n- [ ] 已经完成引导的用户要不要再进一次？\n"
     minor.write_body("intent.md", asked)
     minor.write_trace(success_criteria=LITE_SC)
@@ -100,7 +103,7 @@ def verify(ws, *extra) -> tuple[int, dict]:
 
 # ---------- minor ----------
 
-def test_minor_lane_uses_lite_intent_and_one_combined_approval(minor):
+def test_minor_lane_uses_lite_intent_and_approves_the_requirement(minor):
     assert "简版" in (minor.dir / "intent.md").read_text(encoding="utf-8")
     minor.write_trace(success_criteria=LITE_SC)
     assert "问题" in "\n".join(minor.check()["P1"]["messages"])  # 正文还是模板
@@ -110,15 +113,58 @@ def test_minor_lane_uses_lite_intent_and_one_combined_approval(minor):
     assert all(c["status"] == "pass" for k, c in checks.items() if k not in ("V7", "V8")), checks  # 这个夹具放弃了 V7
 
     minor.commit_all("方案")
-    assert minor.run("submit")[0] == 0
-    assert (minor.status()["stage"], minor.status()["state"]) == ("architect", "awaiting_approval")
-    assert minor.run("approve", "--by", "alice")[0] == 0
+    assert minor.run("submit")[0] == 0  # 技术方案靠评审和闸门把关，不等人
     s = minor.status()
-    assert s["stage"] == "develop"
-    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "tech-plan.md"]  # 一次审两份
+    assert (s["stage"], s["state"]) == ("develop", "in_progress")
+    assert [(a["artifact"], a["stage"]) for a in s["approvals"]] == [("intent.md", "plan")]  # 人只在需求上批过一次
     # 审批之后简版 intent 同样受保护
     (minor.dir / "intent.md").write_text((minor.dir / "intent.md").read_text(encoding="utf-8") + "\n改\n", encoding="utf-8")
     assert minor.check()["G1"]["status"] == "fail"
+
+
+def test_a_minor_tech_plan_that_adds_a_dependency_waits_for_a_human(minor):
+    """minor 的技术方案平时不等人，但引入新的外部依赖时要人看一眼：这一次只批技术方案，需求已经批过了。"""
+    fill_minor(minor)
+    minor.write_body("tech-plan.md", MINOR_PLAN.replace("- 新增外部依赖或服务：无", "- 新增外部依赖或服务：Redis，用于缓存引导进度"))
+    minor.review_clean()
+    minor.commit_all("方案")
+    code, out = minor.run("submit")
+    assert code == 0 and "引入了新的外部依赖或服务" in out, out
+    s = minor.status()
+    assert (s["stage"], s["state"]) == ("architect", "awaiting_approval")
+    assert minor.run("approve", "--by", "alice")[0] == 0
+    s = minor.status()
+    assert s["stage"] == "develop"
+    assert [(a["artifact"], a["stage"]) for a in s["approvals"]] == [("intent.md", "plan"), ("tech-plan.md", "architect")]
+    assert minor.check()["G3"]["status"] == "pass"
+
+
+def test_a_lane_without_a_plan_gate_approves_the_requirement_together_with_the_tech_plan(tmp_path, monkeypatch, capsys):
+    """项目自己把 minor 改回在技术方案出口审批时，需求和技术方案一起批，需求不会没人看过就放过去。"""
+    repo(tmp_path, monkeypatch)
+    lanes = tmp_path / "lanes.yaml"
+    text = lanes.read_text(encoding="utf-8")
+    assert "human_gates: [plan, deploy]" in text
+    lanes.write_text(text.replace("human_gates: [plan, deploy]", "human_gates: [architect, deploy]", 1), encoding="utf-8")
+    git(tmp_path, "commit", "-q", "-am", "minor 在技术方案出口审批")
+    assert cli.main(["new", "--title", "修正引导页跳转", "--lane", "minor", "--by", "alice"]) == 0
+    ws = DevWorkspace(tmp_path, capsys)
+
+    ws.write_body("intent.md", LITE_BODY)
+    ws.write_trace(success_criteria=LITE_SC)
+    assert ws.run("submit")[0] == 0
+    assert (ws.status()["stage"], ws.status()["state"]) == ("architect", "in_progress")  # plan 不等人
+    ws.write_body("tech-plan.md", MINOR_PLAN)
+    ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST)
+    ws.review_clean()
+    ws.commit_all("方案")
+    assert ws.run("submit")[0] == 0
+    assert (ws.status()["stage"], ws.status()["state"]) == ("architect", "awaiting_approval")
+    assert ws.run("approve", "--by", "alice")[0] == 0
+    s = ws.status()
+    assert s["stage"] == "develop"
+    assert [a["artifact"] for a in s["approvals"]] == ["intent.md", "tech-plan.md"]  # 一次审两份
+    assert ws.check()["G3"]["status"] == "pass"
 
 
 def test_minor_can_reference_an_existing_acceptance_criterion(minor):
@@ -191,7 +237,8 @@ def test_confirmed_lite_intent_stays_minor(minor):
     checklist = "\n## 4. 确认不触及\n\n- [x] 不修改 `contracts/`\n- [x] 不新增验收标准\n- [x] 不涉及认证、支付相关路径\n"
     minor.write_body("intent.md", LITE_BODY + checklist)
     minor.write_trace(success_criteria=LITE_SC)
-    assert minor.run("submit")[0] == 0 and minor.status()["lane"] == "minor" and minor.status()["stage"] == "architect"
+    assert minor.run("submit")[0] == 0 and minor.status()["lane"] == "minor"
+    assert (minor.status()["stage"], minor.status()["state"]) == ("plan", "awaiting_approval")
 
 
 def test_contract_change_escalates_minor_to_feature(minor):

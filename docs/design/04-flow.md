@@ -55,7 +55,7 @@ flowchart LR
 | 通道 | plan | design | architect | deploy |
 |---|---|---|---|---|
 | hotfix | 无此阶段 | 无此阶段 | 无此阶段 | 人确认 |
-| minor | 自动 | 无此阶段 | 人审批（intent 和技术方案一起审） | 人确认 |
+| minor | 人审批（简版 intent） | 无此阶段 | 自动（靠独立审查和闸门）；新增外部依赖、任务数超过阈值时人审批 | 人确认 |
 | feature | 人审批 | 人审批 | 按条件触发 | 人确认 |
 | critical | 人审批 | 人审批 | 人审批 | 人确认 |
 
@@ -87,10 +87,11 @@ flowchart TD
     S["aipm submit"] --> G{"机器闸门<br/>A1–A6 通过？"}
     G -->|"否"| FIX["留在 architect，修改后重新提交"]
     G -->|"是"| L{"通道"}
-    L -->|"critical / minor"| HUMAN["等待人审批"]
+    L -->|"critical"| HUMAN["等待人审批"]
     L -->|"feature"| C{"命中任一条件？<br/>修改了契约<br/>有不向后兼容的改动<br/>新增外部依赖或服务<br/>任务数超过阈值<br/>判定不了"}
     C -->|"是"| HUMAN
     C -->|"否"| CLEAN{"上游文档和契约<br/>都已提交？"}
+    L -->|"minor"| CLEAN
     HUMAN -->|"approve"| CLEAN
     HUMAN -.->|"reject"| FIX
     CLEAN -->|"否"| COMMIT["拒绝推进，列出未提交的文件"]

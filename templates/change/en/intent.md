@@ -63,6 +63,13 @@ origin_refs: []          # signal or candidate IDs this came from
 
 ## 7. Open questions <!-- @open-questions -->
 
-<!-- Questions only a person can answer. The design stage cannot be left while any is unanswered. -->
+<!-- Questions only a person can answer. One unchecked checkbox per question. The plan stage cannot be left while any is unanswered.
+     When there are several possible answers, put one "Option" line under the question for each; for the one you recommend,
+     add a "Suggested by the AI" line whose value is exactly that option. A question without options is just the question
+     (it may still have a "Suggested by the AI" line). A person answers with aipm open-question resolve; the engine ticks the box
+     and adds an "Answer" line under it. Delete option and suggestion lines you do not use. -->
 
 - [ ]
+  - Option <!-- @option -->:
+  - Option <!-- @option -->:
+  - Suggested by the AI <!-- @suggestion -->:

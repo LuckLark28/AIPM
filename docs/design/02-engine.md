@@ -44,6 +44,8 @@
 | `aipm review show` | 任何（代码审查对 test、e2e 拒绝） | 审查状态、逐条的结论、每条意见、回应和确认 |
 | `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
 | `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
+| `aipm open-question list` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1） |
+| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1） |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各单元的工作区：实现类（dev）合并整个变更分支；验证类（test、e2e）只拿上游文档和契约（做成一个提交），不拿别的单元的产出 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6） |
@@ -87,7 +89,7 @@
 | `D1` | design | 每条 SC 被至少一条 AC 覆盖 | designer |
 | `D2` | design | 每条 AC 有前置条件、操作、预期结果（按字段的标识认，第 24 节）；spec 的结构没有问题 | designer |
 | `D3` | design | 待定问题为空：`@open-questions` 那一节，加上文档里别处没勾的复选框（第 24 节） | 人（走审批：提交时转给人回答） |
-| `D4` | design | spec 经独立审查（第 22 节）：intent 的每条成功标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，审查之后 spec、intent、追溯链没有再改（等审批时人只回答了待定问题除外）；审查记录和流转记录对得上 | 拆开（`split:review`）：没审、在等、内容变了、审查者漏了条目或依据核对不上 → 引擎请 reviewer 审；不满足、阻断意见 → designer；轮数用完、记录被绕过引擎改过 → 人 |
+| `D4` | design | spec 经独立审查（第 22 节）：intent 的每条成功标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，审查之后 spec、intent、追溯链没有再改（等审批时人只回答了待定问题除外，`aipm open-question resolve` 只改这一节，24.2.1）；审查记录和流转记录对得上 | 拆开（`split:review`）：没审、在等、内容变了、审查者漏了条目或依据核对不上 → 引擎请 reviewer 审；不满足、阻断意见 → designer；轮数用完、记录被绕过引擎改过 → 人 |
 | `A1` | architect | 追溯链完整（协议层第 5 节的七条规则）；列出了工作单元时，单元和任务的写法对得上、任务不依赖别的单元的任务（第 23 节）；tech-plan 的结构没有问题（第 24 节） | architect |
 | `A2` | architect | 内置的三种契约文件语法合法（配置的种类没有语法检查，第 24 节） | architect |
 | `A3` | architect | 并行任务的文件范围不重叠；列出了工作单元时，不同单元的任务有依赖也不能重叠（第 23 节） | architect |
@@ -355,7 +357,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动（暂缓、待人处理的汇总和调度器状态、讨论会话的入口、批准时重新审查、会话接续的规则、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、回答待定问题的命令、需求候选带需求文档、系统健康的汇总、项目配置的读写、修改请求同意时作废的范围、minor 通道在需求上批准）列在那份文档的第 9 节，都还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有两项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）。其余的（暂缓、待人处理的汇总和调度器状态、讨论会话的入口、批准时重新审查、会话接续的规则、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、系统健康的汇总、项目配置的读写、修改请求同意时作废的范围）还没有实现。
 
 ## 11. 调度器
 
@@ -758,7 +760,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 | 程序 | 规则 |
 |---|---|
-| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）。只允许人运行的（`approve`、`reject`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
+| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）、`open-question list`。只允许人运行的（`approve`、`reject`、`answer`、`open-question resolve`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
 | `git` | 见 14.2 |
 | `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
 | 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
@@ -876,13 +878,14 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 15.1 谁能签
 
-- `aipm.yaml` 的 `approvals.approvers`：每人一项 `name`、`key`（OpenSSH 公钥）、`can`（`all`，或动作的名字：`approve`、`reject`、`deploy`、`rollback`、`resume`、`regress`、`cancel`、`lane`、`outcome`、`candidate`、`signal`、`cr`、`task`、`hotfix`、`review`、`answer`；只允许批准某个阶段写 `approve:deploy`）。
+- `aipm.yaml` 的 `approvals.approvers`：每人一项 `name`、`key`（OpenSSH 公钥）、`can`（`all`，或动作的名字：`approve`、`reject`、`deploy`、`rollback`、`resume`、`regress`、`cancel`、`lane`、`outcome`、`candidate`、`signal`、`cr`、`task`、`hotfix`、`review`、`answer`、`open-question`；只允许批准某个阶段写 `approve:deploy`）。
+- `open-question` 是回答需求文档里的待定问题（24.2.1）。能批准一个阶段的人（`approve` 或 `approve:<阶段>`）也能回答这个阶段的待定问题，不用另外登记：这个阶段批准之前问题必须答完，答案写在文档里，批准时签的文档哈希就包含了答案，回答的人和批准的人本来就该是同一类人。只回答、不批准的人单独给 `open-question`（或 `open-question:<阶段>`）。它和 `answer` 分开：`answer` 回答的是角色上报的问题，答案是给角色的信息，不进文档；`open-question` 改的是要被批准的文档。
 - 配置只从主检出读，agent 改不了（写入守卫、Bash 守卫都不让碰主检出）；`aipm.yaml`、`lanes.yaml` 属于 AI 配置，改动要人工评审。同一把密钥登记了几个名字时，`--by` 从中选一个；不给时用第一个。
 - 签名用 OpenSSH 的 `ssh-keygen -Y sign`（命名空间 `aipm`），不引入新的依赖。人用 `--key <私钥文件>`（或在 ssh-agent 里的密钥对应的公钥文件）或环境变量 `AIPM_SIGNING_KEY`。agent 会话拿不到：`AIPM_SIGNING_KEY`、`SSH_AUTH_SOCK` 不传给会话，读文件守卫和 Bash 守卫不让它读到主目录里的私钥，`aipm approve` 这类命令在 Bash 守卫里就被拦住。放行的程序执行的代码不受这些限制，签名成立的前提见 15.5。
 
 ### 15.2 什么要签，签什么
 
-- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
+- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）、`open-question resolve`（回答需求文档里的待定问题，签的内容里有文档改之前和改之后的哈希；回答同样不是批准）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
 - 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。
 - 存在哪：审批和驳回（含发布确认）的每条记录在 `status.yaml` 的 `approvals` 里带 `signed: {payload, signature}`；所有人的动作都追加到状态分支的 `audit/human.jsonl`；人裁决、落实变更请求时的签名还存在请求的 `resolution.signed`、`resolution.applied_signed` 里。引擎自己写的审批记录带 `via`：`cr` 是变更请求落实时记的批准（核对那个请求以这个版本落实了），`engine` 是退回、升级通道时作废之前的批准，`policy` 是事故修复按主检出的 `auto_release` 策略确认发布（不签名，带着当时的策略和每个条件的结果，`G3` 按依据核对、发布前重新判定，17.3）。它们都不进人的动作日志。
 
@@ -1068,11 +1071,12 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 | `transition` | 变更的通道、阶段或状态变了 | `from`、`to`（各是通道、阶段、状态）、原因；离开等审批时带上当时要人看的原因（`settled`，含要人回答的待定问题） |
 | `approval` | 审批记录新增（批准、驳回、作废、按策略确认） | 阶段、决定、文档、提交、`via`、`by`；签名只存摘要 `audit`（签名的 SHA-256 前 16 位，对照 `audit/human.jsonl`） |
 | `update` | `status.yaml` 其余字段变了（任务、测试、返工、合并进来的提交、发布和回滚记录、事故证据……） | `fields`：逐字段的 `from`/`to`，末尾追加的列表只写追加的项 |
-| `human` | 人做了一件只能由人做的事（签名核对过之后） | `action`（approve、reject、resume、regress、cancel、lane、outcome、candidate、signal、cr、task、hotfix、review、deploy、rollback）、阶段、决定、理由、`audit` |
+| `human` | 人做了一件只能由人做的事（签名核对过之后） | `action`（approve、reject、resume、regress、cancel、lane、outcome、candidate、signal、cr、task、hotfix、review、deploy、rollback、answer、open-question）、阶段、决定、理由、`audit` |
 | `gates` | 引擎据以行动的一次闸门运行 | 阶段、`purpose`、是否通过、每个闸门的编号、结果、说明（截断）、当时变更工作区的提交 |
 | `cr`、`signal`、`candidate`、`review`、`followup` | 变更请求、信号、候选、审查记录、事故的后续记录新建或变化 | 新建时是内容（截断），之后是 `fields` 的变化；信号引用它说的变更和归入的候选，候选引用来源信号和被批准成的变更，后续记录引用原变更、修复变更和出问题的提交 |
 | `question` | 角色上报了要人决定的问题（`aipm escalate`） | 问题的编号（变更里的 `Q-n`，项目级的是那条提醒信号）、阶段、问题（截断）。记在角色名下 |
 | `answer` | 人回答了上报的问题（`aipm answer`，签名核对之后） | 问题的编号、回答（截断）。记在签名的人名下；同一条命令还有一条 `human`（`action: answer`） |
+| `open_question` | 人回答了需求文档里的一个待定问题（`aipm open-question resolve`，签名核对之后） | 问题的编号、文档、阶段、问题原文和答案（截断）、`chose`（`suggestion` 选了 AI 的建议，`option` 选了别的候选，`other` 自己写的），`refs.commits` 是引擎做的那个提交。记在签名的人名下；同一条命令还有一条 `human`（`action: open-question`）。它不改 `status.yaml`，重放时不影响流转 |
 | `flaky` | 一次测试偶发失败的判定（19.3） | 闸门、测试（用例或登记的测试 ID）、文件、提交、失败和通过各几次、是不是这次变更自己的测试、在哪份代码上、怎么处理的（`let_through` 放过、`sent_back` 退回写它的角色、`handed_over` 交给人）、提醒信号 |
 | `command_failed` | 一条命令写下了记录之后失败了，或做完了但结果是否定的（退出码 1，例如 `aipm submit` 时闸门没有通过） | 退出码、错误（截断；结果是否定的写明是这种情况，不写成出错）；读的人据此知道同一个 `op` 的那些记录属于一条没做完、或结果是否定的命令。已经写下的状态照样是事实 |
 | 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v` |
@@ -1754,7 +1758,7 @@ contracts:
 ```
 
 - 小节的标识（每种文档各自的一套，`docs.SECTIONS`）：intent 的 `who`、`value`、`scenario`、`success-criteria`、`non-goals`、`assumptions`、`open-questions`，简版的 `problem`、`basis`、`lite-confirm`；spec 的 `details`、`acceptance-criteria`、`ui`、`brand`、`security`、`non-functional`、`assumptions`、`open-questions`；tech-plan 的 `overview`、`contract-changes`、`migration-rollback`、`tasks`、`test-design`、`monitoring`、`risks`。
-- 字段的标识（`docs.FIELDS`，只有引擎读的字段）：`precondition`、`action`、`expected`（在 `### AC-n` 条目里）、`statement`（在 `### SC-n` 条目里）、`new-dependencies`（在 `@contract-changes` 里）、`migration-steps`、`rollback-steps`、`staged-rollout`（在 `@migration-rollback` 里）。
+- 字段的标识（`docs.FIELDS`，只有引擎读的字段）：`precondition`、`action`、`expected`（在 `### AC-n` 条目里）、`statement`（在 `### SC-n` 条目里）、`new-dependencies`（在 `@contract-changes` 里）、`migration-steps`、`rollback-steps`、`staged-rollout`（在 `@migration-rollback` 里）、`option`、`suggestion`、`answer`（在 `@open-questions` 里某个问题的下面，24.2.1）。
 - `### SC-n`、`### AC-n`、`### T-nn`、`### TS-nn`、`M-n` 这些条目编号本来就和语言无关，照旧。
 
 **模板**：`aipm.yaml` 的 `docs.templates`：`zh`（内置中文，默认，`templates/change/`）、`en`（内置英文，`templates/change/en/`），或项目里的一个目录（只从主检出读；里面没有的文件用内置中文的）。两套内置模板的每个标题和引擎读的字段都带标识；`aipm new`、进入 design、architect 时从配置的那一套复制。回答里的词（安全与合规的“是”、契约改动的“否”、依赖的“无”）在模板目录的 `vocabulary.yaml` 里（`yes`、`no`、`none`，键和词要加引号：YAML 会把不加引号的 yes、no 读成真假值）；中文的词总认得。引擎的说明里提到一节时用模板里的显示名加标识（`docs.label`，例如 `“Open questions”（@open-questions）`）。
@@ -1775,6 +1779,49 @@ contracts:
 **换语言判定一样**：`tests/test_doc_ids.py` 的 `test_gates_decide_the_same_for_chinese_and_english_documents` 用同样内容的一份中文旧文档和一份英文模板写的文档，对 11 种改动（原样、必答的一节空了、少一节、有待定问题、验收标准少一个字段、安全与合规回答“是”、声明不兼容、声明不兼容并写了迁移方案、依赖没填、依赖是 Redis、少一个监控项）逐个比较 plan、design、architect 每个闸门和通道规则读文档的几处，结果一样，而且每种改动都真的改变了期望的那个判定。
 
 **这一批没做的**：引擎自己输出的提示信息（闸门的说明、命令的输出、拒绝的理由、提醒信号、合并请求的描述）仍然是中文，没有翻译（量太大）。闸门说明里提到小节时带着标识和模板里的显示名，英文模板的项目里角色看得到英文的标题和标识。角色的提示词（`templates/prompts/`）仍是中文，提到小节的地方都带标识（有测试）。场景里扮演人的脚本照旧写中文文档。
+
+### 24.2.1 待定问题的候选答案和回答（`aipm open-question`）
+
+人不手动编辑方案之后（[03-workbench.md](03-workbench.md) 3.3），回答待定问题要有一个命令。实现在 `src/aipm/questions.py`，命令在 `cli.cmd_open_question_list`、`cmd_open_question_resolve`。
+
+**写法**：一个问题是待定问题那一节里的一个复选框。问题下面缩进的字段行属于这个问题，直到下一个问题或下一个标题：
+
+```markdown
+## 8. 待定问题 <!-- @open-questions -->
+
+- [ ] 引导要不要支持跳过？
+  - 候选 <!-- @option -->：要，随时可以跳过
+  - 候选 <!-- @option -->：不要，三步走完
+  - AI 的建议 <!-- @suggestion -->：要，随时可以跳过
+```
+
+- `@option` 是一个候选答案，可以写几行；`@suggestion` 是 AI 的建议，有候选时要和其中一个候选一字不差。候选、建议都可以没有：没有候选的问题由人自己写答案（`--text`）。
+- 人回答之后，引擎把复选框勾上，在问题下面加一行 `- 答案 <!-- @answer -->：…`。字段名取配置的模板目录里 `vocabulary.yaml` 的 `answer`（中文是“答案”，英文是 “Answer”）；引擎靠标识认，字段名只是给人看的。
+- 老写法照样认：`- [ ] 问题`，没有候选；人手工勾上、把答案写在问题后面（`- [x] 问题？答案`）也算回答了。
+- 和 24.2 的规则一样，写错了是结构问题，读这份文档的闸门失败（intent 是 `P1`，spec 是 `D2`）：这三个字段写在问题外面、写到别的小节；同一个问题下面两个 `@suggestion` 或两个 `@answer`；列了候选，建议却不是其中之一。`@option` 在同一个问题下面重复是正常的，不算重复。
+- 模板里的骨架（一个空的复选框，下面是空的候选和建议）不算问题，`D3` 不会因为它失败。
+- `D3` 和审批前的核对照旧：文档里任何地方没勾的、有文字的复选框都是没回答的问题（`P3` 同样）。候选、建议、答案都不是复选框，不影响这一条。
+
+**编号**：`<文档>:<问题原文的 SHA-256 前 8 位>`，例如 `spec.md:3f2a9c1b`。原文先把连续的空白合成一个空格。不用序号：AI 在讨论里增删了问题，序号会指到别的问题上；原文改了，编号也跟着变，人照着旧编号回答会被拒绝，不会答到另一个问题上。不用 `#` 做分隔，zsh 会把它当通配符。
+
+**`aipm open-question list [--change] [--json]`**：只读，谁都能运行（agent 也能，Bash 守卫放行）。输出变更现在的阶段和状态、现在能不能回答（`can_resolve`、`why_not`），和每个问题的 `id`、`doc`、`text`、`answered`、`answer`（引擎写回的答案；老写法是 `null`）、`options`（每个带 `suggested`）、`suggestion`、`in_section`、`resolvable`、`why_not`。同样的内容在 cli 之外用 `questions.listing(change)` 取，待人处理的汇总（[03-workbench.md](03-workbench.md) 9.2）之后用它。
+
+**`aipm open-question resolve <编号> --text "<答案>" | --option <N> [--by] [--key]`**：人（要签名，权限见 15.1）。按顺序核对，有一条不过就失败（退出码 2），文档不动：
+
+1. agent 会话里拒绝：`_refuse_agents`，Bash 守卫也不放行（14.1）。
+2. 变更在 plan 或 design 阶段，等待审批。别的时候问题还在讨论（进行中），或者已经批准过了。
+3. 找得到这个编号（找不到时列出没回答的编号）；还没回答；在待定问题那一节里（节外的复选框要改正文，会让审查作废，命令不改，让 AI 挪进来或者驳回）；文档没有结构问题；同一个问题没写两次。
+4. 答案一行、不空、不超过 2000 字、不含 `<!--`、`-->`，不是整个写在尖括号里的占位。`--option N` 取第 N 个候选的原文。
+5. 这份文档没有被批准过；在 git 仓库里时，这份文档没有没提交的改动（回答单独做成一个提交，不夹带别的改动）。
+6. 算出改之后的文档，再核对一遍：没有结构问题；去掉待定问题一节之后一字没变；问题的集合没变，只有这一个变成已回答；答案读得回来。
+
+然后签名（被签的内容：变更、阶段、编号、文档、改之前和改之后的哈希、答案），在变更的锁里再核对一次状态和文档没变，写文件，在变更的工作区里提交（`aipm: <谁> 回答 <变更> 的待定问题（<文档> <编号>）`，只提交这一个文件；提交失败就把文件改回去）。记录：`audit/human.jsonl` 一条，流转记录一条 `human`（`action: open-question`）和一条 `open_question`（18.1）。不改 `status.yaml`：回答不是批准，变更还在等审批，批准仍要 `aipm approve`。
+
+**为什么独立审查不作废**：等审批时，spec 的审查指纹不看待定问题那一节（`review.stale`，闸门 `D4` 的例外）。命令只改这一节，第 6 步核对了这一点。答完之后 AI 或人改了文档别的地方，审查照样作废。答案要求正文跟着改的，在讨论里让 AI 改，按改了内容处理。
+
+**不支持的**：改一个已经给过的答案（拒绝，提示在讨论里让 AI 改，或者驳回）；回答节外的复选框；一次回答几个问题（一个问题一条命令、一个提交）。
+
+**测试**：`tests/test_open_questions.py`。design 阶段审查通过、有一个待定问题，用命令回答之后批准成功（`test_answering_at_design_keeps_the_review_and_then_approval_goes_through`）；回答之后改了别处，审查作废、批准不了（`test_an_edit_elsewhere_after_answering_still_voids_the_review`）；失败的路径各有一个测试（状态不对、agent 会话、没有签名、编号不存在、已经回答过、文档结构有问题、节外的问题、有没提交的改动、答案不合规定、权限）。
 
 ### 24.3 用量的格式（G8）
 

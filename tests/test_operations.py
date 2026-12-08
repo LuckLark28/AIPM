@@ -304,6 +304,19 @@ def test_upgrade_reports_gaps_stages_new_templates_and_changes_nothing(dev):
     assert c["change"] == CHG and c["redo"] == "可以接着做，不用重做"
 
 
+def test_upgrade_stages_the_lanes_template_when_minor_still_approves_at_architect(dev):
+    """minor 的审批点从技术方案出口移到了需求：老项目的 lanes.yaml 不会被改，升级时把新模板放进待对照目录，由人决定。"""
+    lanes = dev.root / "lanes.yaml"
+    old = lanes.read_text(encoding="utf-8").replace("human_gates: [plan, deploy]", "human_gates: [architect, deploy]", 1)
+    lanes.write_text(old, encoding="utf-8")
+    code, out = dev.run("upgrade", "--json")
+    assert code == 0, out
+    assert "lanes.yaml" in {t["file"] for t in json.loads(out)["templates"]}
+    staged = (dev.root / ".aipm" / "upgrade" / "lanes.yaml").read_text(encoding="utf-8")
+    assert yaml.safe_load(staged)["lanes"]["minor"]["human_gates"] == ["plan", "deploy"]
+    assert lanes.read_text(encoding="utf-8") == old  # 项目自己的文件没动
+
+
 @pytest.mark.tampers_state
 def test_upgrade_says_which_step_an_in_progress_change_must_redo(dev):
     # 旧版本写下的状态里有新版本不认的字段：G0 会失败，要先改好

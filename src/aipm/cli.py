@@ -31,8 +31,8 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, develop, docs, gates, guard, isolation, lanes, md, permissions, quality, review, signing, units
-from .repo import (STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
+from . import broker, develop, docs, gates, guard, isolation, lanes, md, permissions, quality, questions, review, signing, units
+from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
 IMPLEMENTED_STAGES = ("plan", "design", "architect", "develop", "deploy")
@@ -451,7 +451,8 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         if stage in ("design", "architect"):  # 审批 spec、技术方案的人要看到独立审查的逐条结论、意见和回应
             notes += review.lines(change, "spec" if stage == "design" else "plan")
         if questions:
-            notes.append("回答待定问题：在文档里把 [ ] 改成 [x] 并写上答案，提交后再 aipm approve")
+            notes.append(f"回答待定问题：aipm open-question list --change {change.id} 列出每个问题的编号和候选答案，"
+                         f"aipm open-question resolve <编号> --text <答案>（或 --option <第几个候选>）逐个回答，答完再 aipm approve")
     else:
         notes = [f"{stage} 阶段闸门通过，本阶段无需人工审批", *_advance(change, status)]
     with history.because(f"{stage} 阶段闸门通过，提交"):
@@ -559,7 +560,8 @@ def _approve(change: Change, status: dict, args, signer=None) -> tuple[int, dict
     questions = gates.open_questions(change) if stage in ("plan", "design") else []
     if questions:  # 批准之后文档不能再改，所以要先答完
         raise AipmError(f"{change.id} 还有 {len(questions)} 个待定问题没有回答，不能批准：\n  " + "\n  ".join(questions)
-                        + "\n在文档里把 [ ] 改成 [x] 并写上答案，再运行 aipm approve。答不了、需要重写时用 aipm reject。")
+                        + f"\n用 aipm open-question resolve <编号> --text <答案> 逐个回答（编号见 aipm open-question list --change {change.id}），"
+                        "再运行 aipm approve。答不了、需要重写时用 aipm reject。")
     results = gates.run(change, stage)  # 提交之后文档可能又被改过
     if not gates.passed(results):
         with history.gate_purpose("approve"):  # 据此拒绝批准：记进流转记录（没有签名，记为没有签名的命令）
@@ -2768,6 +2770,81 @@ def _answer_project(args, project: Project, text: str) -> int:
     return 0
 
 
+def _question_lines(items: list[dict]) -> list[str]:
+    lines = []
+    for q in items:
+        mark = "已回答" if q["answered"] else "没回答"
+        lines.append(f"  [{mark}] {q['id']}  {q['text']}")
+        for n, o in enumerate(q["options"], 1):
+            lines.append(f"      {n}. {o['text']}" + ("（AI 的建议）" if o["suggested"] else ""))
+        if q["suggestion"] and not q["options"]:
+            lines.append(f"      AI 的建议：{q['suggestion']}")
+        if q["answered"] and q["answer"]:
+            lines.append(f"      答案：{q['answer']}")
+        if not q["answered"] and not q["resolvable"]:
+            lines.append(f"      不能用命令回答：{q['why_not']}")
+    return lines
+
+
+def cmd_open_question_list(args) -> int:
+    """只读：一个变更现在的需求文档（intent.md、spec.md）里的待定问题（02-engine.md 24.2.1）。"""
+    change = Project(find_project_root()).resolve_change(args.change)
+    items = questions.listing(change)
+    status = change.status
+    blocked = questions.state_problem(status)
+    left = [q for q in items if not q["answered"]]
+    head = (f"{change.id}（{status['stage']} / {status['state']}）：待定问题 {len(items)} 个，没回答的 {len(left)} 个"
+            + ("" if not left else "。用 aipm open-question resolve <编号> --text <答案>（或 --option <第几个候选>）回答"
+               if blocked is None else f"。{blocked}"))
+    emit(args, {"change_id": change.id, "stage": status["stage"], "state": status["state"], "can_resolve": blocked is None,
+                "why_not": blocked, "questions": items}, "\n".join([head, *_question_lines(items)]))
+    return 0
+
+
+def cmd_open_question_resolve(args) -> int:
+    """人回答需求文档里的一个待定问题（要签名）：引擎把那一项勾上、在下面写上答案，在变更的工作区里单独提交。
+    只动待定问题那一节，所以独立审查不作废（review.stale）；回答不是批准，批准仍要 aipm approve。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    status = change.status
+    problem = questions.state_problem(status)
+    if problem:
+        raise AipmError(f"{change.id} {problem}。")
+    plan = questions.prepare(change, args.question, args.text, args.option)
+    stage = status["stage"]
+    by, signed = signing.human(project, args, "open-question", {
+        "change": change.id, "stage": stage, "question": args.question, "artifact": plan.doc,
+        "before": hashlib.sha256(plan.before.encode("utf-8")).hexdigest(), "after": hashlib.sha256(plan.after.encode("utf-8")).hexdigest(),
+        "reason": plan.answer}, stage)
+    commit = None
+    with change._lock():  # 签名之后再核对一次：这期间文档、状态都没有变
+        now_status = change.status
+        if (now_status["stage"], now_status["state"]) != (stage, status["state"]) or change.read(plan.doc) != plan.before:
+            raise AipmError(f"{change.id} 在签名期间变了（状态或 {plan.doc} 的内容），没有回答。重新运行 aipm open-question list 看看")
+        path = change.path(plan.doc)
+        path.write_text(plan.after, encoding="utf-8")
+        if project.uses_git:
+            rel = f"changes/{change.id}/{plan.doc}"
+            r = git_run(change.workspace, *ENGINE_COMMIT, "commit", "-q", "--no-verify", "-m",
+                        f"aipm: {by} 回答 {change.id} 的待定问题（{plan.doc} {args.question}）", "--", rel)
+            if r.returncode != 0:
+                path.write_text(plan.before, encoding="utf-8")
+                raise AipmError(f"回答写进了 {plan.doc}，但提交失败，已经改回去：{(r.stderr or r.stdout).strip()[:300]}")
+            commit = git(change.workspace, "rev-parse", "HEAD")
+    history.record(project, "open_question", change=change.id, question=args.question, doc=plan.doc, stage=stage,
+                   text=plan.question["text"], answer=plan.answer, chose=plan.chose, refs=history._refs(commits=commit),
+                   why=f"{by} 回答 {plan.doc} 的待定问题：{plan.question['text']} → {plan.answer}")
+    left = questions.unanswered(change)
+    tail = (f"还有 {len(left)} 个没回答：{'、'.join(q['id'] for q in left)}" if left else
+            f"待定问题都答完了，可以 aipm approve --change {change.id}")
+    emit(args, {"change_id": change.id, "question": args.question, "doc": plan.doc, "answer": plan.answer, "chose": plan.chose,
+                "commit": commit, "left": [q["id"] for q in left]},
+         f"{change.id}：{by} 回答了 {plan.doc} 的待定问题“{plan.question['text']}”：{plan.answer}"
+         + (f"（已提交 {commit[:10]}）" if commit else "") + f"。{tail}")
+    return 0
+
+
 def cmd_cancel(args) -> int:
     change, by = _human_change(args, "cancel", reason=args.reason)
     with change.locked_status() as status:
@@ -3111,6 +3188,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--text", required=True, help="回答")
     s.add_argument("--by")
     s.set_defaults(func=cmd_answer)
+    oq = sub.add_parser("open-question", help="需求文档（intent.md、spec.md）里的待定问题：列出、回答（回答仅限人，要签名）").add_subparsers(
+        dest="open_question_command", required=True)
+    s = oq.add_parser("list", parents=[common, target], help="列出待定问题：编号、原文、是否已回答、答案、候选答案和 AI 的建议（只读）")
+    s.set_defaults(func=cmd_open_question_list)
+    s = oq.add_parser("resolve", parents=[common, target, signer],
+                      help="回答一个待定问题（仅限人，要签名，只在 plan、design 等审批时）：勾上那一项、写上答案并提交。不作废独立审查，也不是批准")
+    s.add_argument("question", metavar="文档:编号", help="问题的编号，见 aipm open-question list，例如 spec.md:3f2a9c1b")
+    how = s.add_mutually_exclusive_group(required=True)
+    how.add_argument("--text", help="答案（一行）")
+    how.add_argument("--option", type=int, metavar="N", help="选第 N 个候选答案（从 1 数）")
+    s.add_argument("--by")
+    s.set_defaults(func=cmd_open_question_resolve)
 
     for name, fn, text in (("resume", cmd_resume, "解除暂停（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）")):
         s = sub.add_parser(name, parents=[common, target, signer], help=text)

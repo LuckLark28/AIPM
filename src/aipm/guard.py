@@ -32,7 +32,8 @@ from . import permissions, units
 from .repo import AipmError, Project, git
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、regress、cancel、lane set、deploy run、rollback run、outcome set、
-# candidate approve/reject、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）只能由人或引擎运行
+# candidate approve/reject、answer、open-question resolve、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）
+# 只能由人或引擎运行
 AGENT_AIPM = {
     ("status",), ("check",), ("submit",), ("stats",), ("task", "start"), ("task", "done"), ("test", "result"),
     ("cr", "new"), ("cr", "list"), ("cr", "show"), ("cr", "arbitrate"), ("cr", "resolve"), ("cr", "apply"),
@@ -40,7 +41,7 @@ AGENT_AIPM = {
     ("review", "reopen"), ("review", "done"), ("review", "verdict"),
     ("candidate", "brief"), ("candidate", "new"), ("candidate", "list"), ("candidate", "show"), ("candidate", "merge"),
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
-    ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",),
+    ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",), ("open-question", "list"),
 }
 # 只有审查的角色能运行的：给结论、结束一轮、确认意见解决没有。角色不能给自己的产出下审查结论（引擎这边 review.py 也核对）
 REVIEWER_ONLY = {("review", "verdict"), ("review", "done"), ("review", "resolve"), ("review", "reopen")}
@@ -442,7 +443,7 @@ def _aipm(who: Who, args: list[str]) -> None:
     head = tuple(positional[:2])
     if not any(head[:len(k)] == k for k in AGENT_AIPM):
         name = " ".join(head) or "（没有子命令）"
-        raise Refused(f"aipm {name} 不是 agent 能运行的命令：审批、驳回、恢复、退回、取消、指定通道、发布、回滚、评估成功标准、"
+        raise Refused(f"aipm {name} 不是 agent 能运行的命令：审批、驳回、回答待定问题、恢复、退回、取消、指定通道、发布、回滚、评估成功标准、"
                       "批准或否决候选、调度这些只能由人执行（要用审批人的密钥签名）。需要人决定的事，写进你的产出或提审查意见、变更请求。"
                       + _allowed_text(who))
     if head in REVIEWER_ONLY and who.role != "reviewer":

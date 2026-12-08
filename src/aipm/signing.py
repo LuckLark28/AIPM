@@ -27,7 +27,9 @@ from .repo import AipmError, Project, append_line, now
 NAMESPACE = "aipm"
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")  # 写进 allowed_signers 的名字：不能有空格、逗号、引号
 ACTIONS = ("approve", "reject", "deploy", "rollback", "resume", "regress", "cancel", "lane", "outcome", "candidate",
-           "signal", "cr", "task", "hotfix", "review", "answer")
+           "signal", "cr", "task", "hotfix", "review", "answer", "open-question")
+# 能批准一个阶段的人也能回答这个阶段的待定问题（批准之前必须答完，答案随批准一起定下来）；只回答、不批准的人单独给 open-question
+IMPLIED_BY = {"open-question": "approve"}
 # 桥接：把代码托管平台上人的批准、要求修改转成签名的审批记录（第 21 节）。只能明确写 bridge（或 bridge:<阶段>），
 # all 不包含它；有它的那一项不能再有别的权限：桥接密钥只放在 CI 的专用作业里，它签的是“平台上谁同意了”，不是自己的决定
 BRIDGE = "bridge"
@@ -70,6 +72,8 @@ def may(project: Project, name: str, action: str, stage: str | None = None) -> b
             if BRIDGE in a["can"] or (stage and f"{BRIDGE}:{stage}" in a["can"]):
                 return True
         elif "all" in a["can"] or action in a["can"] or (stage and f"{action}:{stage}" in a["can"]):
+            return True
+        elif action in IMPLIED_BY and (IMPLIED_BY[action] in a["can"] or (stage and f"{IMPLIED_BY[action]}:{stage}" in a["can"])):
             return True
     return False
 

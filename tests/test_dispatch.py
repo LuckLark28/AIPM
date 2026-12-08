@@ -170,6 +170,29 @@ def test_change_started_from_a_candidate_gets_a_planner(ws):
     assert planned(ws, "--change", "CHG-0002", "--role", "planner") == [("CHG-0002", "planner", "根据来源信号和候选起草 intent")]
 
 
+def test_minor_plan_waits_for_the_human_who_asked_and_a_drafted_one_waits_for_approval(ws):
+    """minor 在 plan 由人批准需求：人提的需求不启动 planner；从候选来的由 planner 起草，闸门通过后引擎提交，转给人批准。"""
+    from conftest import Workspace
+    from test_lanes import LITE_BODY, LITE_SC
+    assert ws.run("new", "--title", "修正引导页跳转", "--lane", "minor", "--by", "alice")[0] == 0
+    assert planned(ws, "--change", "CHG-0002") == []
+    assert "需要和提需求的人对话" in waiting(ws)
+
+    new_candidate(ws, ingest(ws, "注册后跳到了首页"), title="修正注册后的跳转", extra=("--lane", "minor"))
+    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
+    drafted = Workspace(ws.root, ws.capsys, "CHG-0003")
+    assert drafted.status()["lane"] == "minor"
+    assert planned(ws, "--change", "CHG-0003") == [("CHG-0003", "planner", "根据来源信号和候选起草 intent")]
+
+    drafted.write_body("intent.md", LITE_BODY)  # planner 起草的结果
+    drafted.write_trace(success_criteria=LITE_SC)
+    assert planned(ws, "--change", "CHG-0003") == [("CHG-0003", None, "这个阶段的闸门都通过了，引擎提交出阶段")]
+    dispatch(ws, "--change", "CHG-0003")
+    s = drafted.status()
+    assert (s["stage"], s["state"]) == ("plan", "awaiting_approval")
+    assert planned(ws, "--change", "CHG-0003") == [] and "等人审批 plan 阶段" in waiting(ws)
+
+
 def test_signals_go_to_the_triager_and_incidents_to_humans(ws):
     ingest(ws, "引导太长")
     sid = ingest(ws, "接口 500", type="incident", severity="high")

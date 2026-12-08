@@ -183,15 +183,14 @@ def minor_live(minor, monkeypatch):
     ws.write_body("intent.md", lite)
     ws.write_trace(success_criteria=MEASURABLE)
     code, out = ws.run("submit")
-    assert code == 0 and ws.status()["stage"] == "architect", out
+    assert code == 0 and ws.status()["state"] == "awaiting_approval", out  # minor 在 plan 由人批准需求
+    assert ws.run("approve", "--by", "alice")[0] == 0 and ws.status()["stage"] == "architect"
     ws.write_body("tech-plan.md", PLAN_BODY)  # 带监控项 M-1 的那一节
     ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST, monitors=MONITORS)
     ws.review_clean()
     ws.commit_all("方案")
     code, out = ws.run("submit")
-    assert code == 0, out
-    if ws.status()["state"] == "awaiting_approval":
-        assert ws.run("approve", "--by", "alice")[0] == 0
+    assert code == 0 and ws.status()["stage"] == "develop", out  # 技术方案不等人
     assert ws.run("develop", "start")[0] == 0
     ws.finish_all_work(monkeypatch)
     assert ws.run("develop", "merge")[0] == 0

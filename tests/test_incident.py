@@ -344,7 +344,7 @@ def test_a_failed_minor_release_is_not_done(minor, monkeypatch):
     from test_lanes import fill_minor
     fill_minor(minor)
     minor.commit_all("方案")
-    assert minor.run("submit")[0] == 0 and minor.run("approve", "--by", "alice")[0] == 0
+    assert minor.run("submit")[0] == 0 and minor.status()["stage"] == "develop"  # 需求已在 plan 批过，技术方案不等人
     assert minor.run("develop", "start")[0] == 0
     minor.finish_all_work(monkeypatch)
     assert minor.run("develop", "merge")[0] == 0
