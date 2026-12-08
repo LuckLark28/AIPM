@@ -4216,14 +4216,28 @@ def _discussion_only(args, argv: list[str]) -> None:
                         "（status、check、open-question list……），批准、驳回、回答问题和改状态的命令由人在讨论之外做")
 
 
+_built: tuple[argparse.ArgumentParser, dict[int, str]] | None = None
+
+
+def _parser() -> tuple[argparse.ArgumentParser, dict[int, str]]:
+    """一个进程里只建一次解析器（建一次要加上千个子解析器）。调度器代执行待办箱、测试会在同一个进程里调用很多次 main。
+    另外记下建的时候每个命令函数在这个模块里的名字：解析出来的函数按名字换成模块里现在的那个（测试会替换命令函数）。"""
+    global _built
+    if _built is None:
+        _built = build_parser(), {id(v): k for k, v in globals().items() if k.startswith("cmd_")}
+    return _built
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if os.environ.get(broker.ENV):  # 会话在隔离里：命令交给隔离外面的代理，以这个会话的身份执行（第 26 节）
         return broker.client(argv)
     try:
-        args = build_parser().parse_args(argv)
+        parser, names = _parser()
+        args = parser.parse_args(argv)
     except SystemExit as e:  # 参数不对：调度器代执行待办箱里的命令时，不能让它把调度器也退出了
         return e.code if isinstance(e.code, int) else 2
+    args.func = globals().get(names.get(id(args.func), ""), args.func)
     session, code, error = None, 2, None
     if getattr(args, "key", None):  # 人用 --key 给的私钥：这条命令里运行的检查命令（approve 要重跑闸门）读不到它（第 26 节）
         isolation.add_secret(args.key)

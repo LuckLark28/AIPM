@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import permissions, units
-from .repo import AipmError, Project, git
+from .repo import AipmError, Project, git, spawn_fast
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
 # candidate approve/reject、answer、open-question resolve、config set、config approver、dispatch、new（含 new --draft）、draft new/discard、
@@ -526,7 +526,8 @@ class _Git:
         self._tips: list[str] | None = None
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(self.cwd), *args], capture_output=True, text=True, timeout=20)
+        argv, fast = spawn_fast(["git", "-C", str(self.cwd), *args])
+        return subprocess.run(argv, capture_output=True, text=True, timeout=20, **fast)
 
     def commit(self, rev: str) -> str | None:
         r = self.run("rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")

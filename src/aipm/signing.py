@@ -38,7 +38,7 @@ _verified: dict[tuple, str | None] = {}  # 同一份内容在一个进程里只�
 
 
 def conf(project: Project) -> dict:
-    return project.config.get("approvals") or {}
+    return project.setting("approvals") or {}
 
 
 def enabled(project: Project) -> bool:
@@ -137,7 +137,8 @@ def canonical(payload: dict) -> str:
 
 
 def _sign(key: str, data: str) -> str:
-    r = subprocess.run([_keygen(), "-Y", "sign", "-q", "-f", key, "-n", NAMESPACE], input=data.encode(), capture_output=True, timeout=300)
+    r = subprocess.run([_keygen(), "-Y", "sign", "-q", "-f", key, "-n", NAMESPACE], input=data.encode(), capture_output=True, timeout=300,
+                       close_fds=False)  # 完整路径、不逐个关闭文件描述符：用 posix_spawn 启动（repo.spawn_fast）
     if r.returncode != 0 or b"BEGIN SSH SIGNATURE" not in r.stdout:
         raise AipmError(f"用 {key} 签名失败：{r.stderr.decode(errors='replace').strip() or '没有输出'}")
     return r.stdout.decode()

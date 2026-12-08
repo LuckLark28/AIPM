@@ -11,6 +11,7 @@ import pytest
 
 from aipm import cli, guard
 from aipm.repo import Project
+from conftest import cached_state
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 
 IMPL, CASE = "src/onboarding/impl.txt", "tests/unit/onboarding/case.txt"
@@ -19,14 +20,17 @@ IMPL, CASE = "src/onboarding/impl.txt", "tests/unit/onboarding/case.txt"
 @pytest.fixture
 def merged(started, monkeypatch):
     """dev 写了实现、test 写了测试，引擎把两边合并进了变更分支。test 的工作区里仍然没有实现。"""
-    started.finish_all_work(monkeypatch)
-    code, out = started.run("develop", "merge")
-    assert code == 0, out
-    config = started.root / "aipm.yaml"
-    text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace("    dev: []                      # 例如", '    dev: ["python3 -m pytest"]  # 例如')
-                      .replace("    test: []                     # test、e2e", '    test: ["python3 -m pytest"]  # test、e2e'),
-                      encoding="utf-8")
+    def build():
+        started.finish_all_work(monkeypatch)
+        code, out = started.run("develop", "merge")
+        assert code == 0, out
+        config = started.root / "aipm.yaml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text.replace("    dev: []                      # 例如", '    dev: ["python3 -m pytest"]  # 例如')
+                          .replace("    test: []                     # test、e2e", '    test: ["python3 -m pytest"]  # test、e2e'),
+                          encoding="utf-8")
+
+    cached_state("bash-guard-merged", started.root, build)
     return started
 
 

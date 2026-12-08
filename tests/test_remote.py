@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import time
@@ -71,7 +72,7 @@ def pushes(monkeypatch):
     real = subprocess.run
 
     def run(argv, *a, **kw):
-        engine = isinstance(argv, list) and argv and argv[0] == "git" and "user.name=t" not in argv  # 测试自己的 git 带着这个身份
+        engine = isinstance(argv, list) and argv and os.path.basename(argv[0]) == "git" and "user.name=t" not in argv  # 测试自己的 git 带着这个身份
         if engine and ("push" in argv or "fetch" in argv):
             seen.append((list(argv), dict(kw.get("env") or {})))
         return real(argv, *a, **kw)

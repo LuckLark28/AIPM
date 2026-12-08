@@ -15,7 +15,7 @@ from aipm.repo import Project
 from test_deploy import set_config, write_release_plan  # noqa: F401
 from test_develop import CHG, DevWorkspace, commit_file, git
 from test_incident import SCRIPTS as STACK
-from conftest import PLAN_BODY, TRACE_REST
+from conftest import PLAN_BODY, TRACE_REST, cached_state
 from test_lanes import HOTFIX, LITE_BODY, MINOR_REST, INVARIANT_AC, hotfix, minor  # noqa: F401
 from test_release import fail
 
@@ -62,14 +62,17 @@ def ship(ws, monkeypatch) -> str:
 @pytest.fixture
 def two_releases(hotfix, monkeypatch):
     """CHG-0001（带问题）和之后的 CHG-0002（无关）都在线上，探测配好，CHG-0001 的问题在线上暴露。"""
-    first = ship(hotfix, monkeypatch)
-    assert hotfix.run(*HOTFIX)[0] == 0
-    second = DevWorkspace(hotfix.root, hotfix.capsys, SECOND)
-    ship(second, monkeypatch)
-    (hotfix.root / ".aipm" / "probe.sh").write_text(PROBE, encoding="utf-8")
-    (hotfix.root / ".aipm" / "bad").write_text(first + "\n", encoding="utf-8")
-    set_config(hotfix, '    command: ""                  # 退出码 0 表示可用', "    command: 'sh .aipm/probe.sh'   # 退出码 0 表示可用")
-    (hotfix.root / ".aipm" / "broken").write_text("x", encoding="utf-8")
+    def build():
+        first = ship(hotfix, monkeypatch)
+        assert hotfix.run(*HOTFIX)[0] == 0
+        second = DevWorkspace(hotfix.root, hotfix.capsys, SECOND)
+        ship(second, monkeypatch)
+        (hotfix.root / ".aipm" / "probe.sh").write_text(PROBE, encoding="utf-8")
+        (hotfix.root / ".aipm" / "bad").write_text(first + "\n", encoding="utf-8")
+        set_config(hotfix, '    command: ""                  # 退出码 0 表示可用', "    command: 'sh .aipm/probe.sh'   # 退出码 0 表示可用")
+        (hotfix.root / ".aipm" / "broken").write_text("x", encoding="utf-8")
+
+    cached_state("two-releases", hotfix.root, build)
     return hotfix
 
 
@@ -177,32 +180,36 @@ MONITORS = TRACE_REST["monitors"]  # M-1：SC-1，目标 >= 0.35，事故阈值 
 def minor_live(minor, monkeypatch):
     """minor 通道的变更发布上线（发布命令成功即完成），追溯链里登记了监控项。"""
     ws = minor
-    set_config(ws, 'command: ""                # 例如 "scripts/metric.sh {query}"', 'command: "cat metrics/{query}"')
-    lite = LITE_BODY.replace("- 是否可度量：否\n- 原因：以对应的测试通过为准",
-                             "- 是否可度量：是\n- 指标：d7_retention\n- 目标：≥ 35%\n- 观察窗口：7 天")
-    ws.write_body("intent.md", lite)
-    ws.write_trace(success_criteria=MEASURABLE)
-    code, out = ws.run("submit")
-    assert code == 0 and ws.status()["state"] == "awaiting_approval", out  # minor 在 plan 由人批准需求
-    assert ws.run("approve", "--by", "alice")[0] == 0 and ws.status()["stage"] == "architect"
-    ws.write_body("tech-plan.md", PLAN_BODY)  # 带监控项 M-1 的那一节
-    ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST, monitors=MONITORS)
-    ws.review_clean()
-    ws.commit_all("方案")
-    code, out = ws.run("submit")
-    assert code == 0 and ws.status()["stage"] == "develop", out  # 技术方案不等人
-    assert ws.run("develop", "start")[0] == 0
-    ws.finish_all_work(monkeypatch)
-    assert ws.run("develop", "merge")[0] == 0
-    ws.review_pass("code")
-    assert ws.run("submit")[0] == 0
-    write_release_plan(ws)
-    ws.commit_all("发布方案")
-    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
-    code, out = ws.run("deploy", "run", "--by", "alice")
-    assert code == 0, out
-    assert ws.status()["state"] == "done" and "maintain" not in ws.status()["lane"]
-    (ws.root / "metrics").mkdir()
+
+    def build():
+        set_config(ws, 'command: ""                # 例如 "scripts/metric.sh {query}"', 'command: "cat metrics/{query}"')
+        lite = LITE_BODY.replace("- 是否可度量：否\n- 原因：以对应的测试通过为准",
+                                 "- 是否可度量：是\n- 指标：d7_retention\n- 目标：≥ 35%\n- 观察窗口：7 天")
+        ws.write_body("intent.md", lite)
+        ws.write_trace(success_criteria=MEASURABLE)
+        code, out = ws.run("submit")
+        assert code == 0 and ws.status()["state"] == "awaiting_approval", out  # minor 在 plan 由人批准需求
+        assert ws.run("approve", "--by", "alice")[0] == 0 and ws.status()["stage"] == "architect"
+        ws.write_body("tech-plan.md", PLAN_BODY)  # 带监控项 M-1 的那一节
+        ws.write_trace(acceptance_criteria=INVARIANT_AC, **MINOR_REST, monitors=MONITORS)
+        ws.review_clean()
+        ws.commit_all("方案")
+        code, out = ws.run("submit")
+        assert code == 0 and ws.status()["stage"] == "develop", out  # 技术方案不等人
+        assert ws.run("develop", "start")[0] == 0
+        ws.finish_all_work(monkeypatch)
+        assert ws.run("develop", "merge")[0] == 0
+        ws.review_pass("code")
+        assert ws.run("submit")[0] == 0
+        write_release_plan(ws)
+        ws.commit_all("发布方案")
+        assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+        code, out = ws.run("deploy", "run", "--by", "alice")
+        assert code == 0, out
+        assert ws.status()["state"] == "done" and "maintain" not in ws.status()["lane"]
+        (ws.root / "metrics").mkdir()
+
+    cached_state("minor-live", ws.root, build)
     return ws
 
 

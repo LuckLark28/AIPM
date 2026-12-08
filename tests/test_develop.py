@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from aipm import cli
+from aipm.repo import spawn_fast
 
 from conftest import PLAN_BODY, Workspace, cached_state
 
@@ -19,8 +20,8 @@ TEST_COMMAND = "test -f src/onboarding/impl.txt && test -f tests/unit/onboarding
 
 
 def git(root, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                       capture_output=True, text=True)
+    argv, fast = spawn_fast(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
+    r = subprocess.run(argv, capture_output=True, text=True, **fast)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 

@@ -19,6 +19,7 @@ import yaml
 
 from aipm import release, steps
 from aipm.repo import Project
+from conftest import cached_state
 from test_deploy import deploying, set_config  # noqa: F401
 from test_develop import CHG, dev, git, started  # noqa: F401
 from test_health import break_production, go_live
@@ -93,8 +94,11 @@ def test_every_step_is_covered():
 
 @pytest.fixture
 def online(deploying):
-    go_live(deploying)
-    hooks(deploying)
+    def build():
+        go_live(deploying, cache=True)
+        hooks(deploying)
+
+    cached_state("online", deploying.root, build)
     return deploying
 
 

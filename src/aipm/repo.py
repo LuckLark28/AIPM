@@ -7,12 +7,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -112,13 +113,32 @@ def parse_yaml(text: str | bytes):
     return yaml.load(text, Loader=_Loader)
 
 
-def load_yaml(path: Path):
+def _load_yaml_shared(path: Path):
+    """解析结果本身，和别的调用方共用：只能读，不能改。"""
     raw = path.read_bytes()
     hit = _parsed.get(str(path))
     if hit is None or hit[0] != raw:
         hit = (raw, parse_yaml(raw))
         _parsed[str(path)] = hit
-    return copy.deepcopy(hit[1])  # 调用方会修改返回值，不能共用同一个对象
+    return hit[1]
+
+
+def load_yaml(path: Path):
+    return _copy(_load_yaml_shared(path))  # 调用方会修改返回值，不能共用同一个对象
+
+
+_IMMUTABLE = (str, int, float, bool, type(None), bytes, date)  # datetime 是 date 的子类
+
+
+def _copy(value):
+    """解析结果的深拷贝。YAML 里出来的几乎只有字典、列表和不可变的值，逐层复制比 copy.deepcopy 快几倍；别的类型交给它。"""
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy(v) for v in value]
+    if isinstance(value, _IMMUTABLE):
+        return value
+    return copy.deepcopy(value)
 
 
 _writes = 0  # 这个进程写过几次文件。没写过的命令不用去提交，也就不用调用 git
@@ -261,12 +281,25 @@ def set_git_timeout(seconds, retries=None) -> None:
         pass
 
 
+@lru_cache(maxsize=8)
+def _which(program: str, path: str | None) -> str:
+    return shutil.which(program, path=path) or program
+
+
+def spawn_fast(argv: list[str]) -> tuple[list[str], dict]:
+    """引擎频繁运行的短命令（git、ssh-keygen）：程序名换成完整路径，不逐个关闭文件描述符。两样都满足时 macOS 上用 posix_spawn
+    启动，不用 fork：fork 要复制整个进程的内存映射，进程越大越慢（调度器、测试进程里一次 git 从十几毫秒变成几十毫秒）。
+    不关闭文件描述符不会泄漏：Python 打开的文件描述符默认不可继承（PEP 446），子进程拿不到。按调用时的 PATH 找程序。"""
+    return [_which(argv[0], os.environ.get("PATH")), *argv[1:]], {"close_fds": False}
+
+
 def _spawn_git(argv: list[str], *, input=None, binary: bool = False, timeout: float, env: dict | None = None):
     """引擎运行 git 的唯一一处（测试把它换成超时、出错）。信息取英文，好认出“不存在”；不读标准输入，要凭据时直接失败。"""
     full = {**(env or os.environ), "LC_ALL": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}
     kwargs = {} if binary else {"text": True, "errors": "replace"}
+    argv, fast = spawn_fast(argv)
     return subprocess.run(argv, input=input, capture_output=True, timeout=timeout, env=full,
-                          stdin=None if input is not None else subprocess.DEVNULL, **kwargs)
+                          stdin=None if input is not None else subprocess.DEVNULL, **kwargs, **fast)
 
 
 def git_run(root: Path, *args: str, input=None, binary: bool = False, timeout: float | None = None,
@@ -351,7 +384,7 @@ class Project:
     def __post_init__(self) -> None:
         # git 查询的超时（aipm.yaml 的 git.timeout_seconds）。每条命令开始时建一次 Project，按主检出的配置设置
         try:
-            conf = self.config.get("git") or {}
+            conf = self.setting("git") or {}
             set_git_timeout(conf.get("timeout_seconds") or 60, conf.get("timeout_retries"))
         except (OSError, yaml.YAMLError, AttributeError):
             pass
@@ -359,6 +392,13 @@ class Project:
     @property
     def config(self) -> dict:
         return with_contract_files(load_yaml(self.root / "aipm.yaml") or {})
+
+    def setting(self, key: str, default=None):
+        """aipm.yaml 顶层的一项，复制一份返回。只读一项时用它，不用复制整份配置（配置有几十 KB，一条命令要读上千次）。"""
+        raw = _load_yaml_shared(self.root / "aipm.yaml") or {}
+        if key == "paths":
+            raw = with_contract_files(raw)
+        return _copy(raw.get(key, default))
 
     @property
     def lanes(self) -> dict:
@@ -374,11 +414,11 @@ class Project:
 
     @property
     def base(self) -> str:
-        return self.config.get("base_branch", "main")
+        return self.setting("base_branch", "main")
 
     @property
     def worktrees_root(self) -> Path:
-        return self.root / (self.config.get("worktrees_dir") or WORKTREES_DIR)
+        return self.root / (self.setting("worktrees_dir") or WORKTREES_DIR)
 
     @property
     def state_root(self) -> Path:

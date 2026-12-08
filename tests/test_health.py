@@ -5,6 +5,7 @@ import json
 
 import yaml
 
+from conftest import cached_state
 from test_deploy import deploying, set_config  # noqa: F401
 from test_develop import CHG, dev, started  # noqa: F401
 from test_maintain import sig  # noqa: F401
@@ -18,12 +19,16 @@ def watch(ws) -> None:
     set_config(ws, '    command: ""                  # 退出码 0 表示可用', f"    command: '{PROBE}'   # 退出码 0 表示可用")
 
 
-def go_live(ws) -> None:
-    """走完发布：人确认，然后真的执行发布方案。"""
-    watch(ws)
-    ws.commit_all("健康探测")
-    release(ws)
-    assert ws.run("deploy", "run", "--by", "alice")[0] == 0
+def go_live(ws, cache: bool = False) -> None:
+    """走完发布：人确认，然后真的执行发布方案。
+    cache：ws 正是 deploying 夹具刚给出的状态时传 True，走完的结果存成快照，别的测试直接复制（之前改过什么的不能传）。"""
+    def build():
+        watch(ws)
+        ws.commit_all("健康探测")
+        release(ws)
+        assert ws.run("deploy", "run", "--by", "alice")[0] == 0
+
+    cached_state("went-live", ws.root, build) if cache else build()
 
 
 def check(ws, at: str) -> tuple[int, dict]:
@@ -46,7 +51,7 @@ def test_probe_needs_a_command(deploying):
 
 
 def test_one_failed_probe_is_not_an_incident(deploying):
-    go_live(deploying)
+    go_live(deploying, cache=True)
     assert check(deploying, "2026-03-02T00:00:00Z")[0] == 0
     break_production(deploying)
     code, r = check(deploying, "2026-03-02T00:01:00Z")
@@ -59,7 +64,7 @@ def test_one_failed_probe_is_not_an_incident(deploying):
 
 
 def test_recent_release_is_rolled_back_and_recovery_is_confirmed(deploying):
-    go_live(deploying)
+    go_live(deploying, cache=True)
     released = deploying.status()["releases"][0]["at"][:10]
     t = lambda clock: f"{released}T{clock}Z"  # 探测发生在发布当天稍后
     assert check(deploying, t("23:50:00"))[0] == 0
@@ -85,7 +90,7 @@ def test_recent_release_is_rolled_back_and_recovery_is_confirmed(deploying):
 
 
 def test_old_release_is_not_blamed_and_not_rolled_back(deploying):
-    go_live(deploying)
+    go_live(deploying, cache=True)
     break_production(deploying)
     check(deploying, "2030-01-01T00:00:00Z")
     code, r = check(deploying, "2030-01-01T00:01:00Z")
@@ -107,7 +112,7 @@ def test_old_release_is_not_blamed_and_not_rolled_back(deploying):
 
 
 def test_rollback_that_does_not_restore_service_is_left_open(deploying):
-    go_live(deploying)
+    go_live(deploying, cache=True)
     released = deploying.status()["releases"][0]["at"][:10]
     set_config(deploying, f"    command: '{PROBE}'", "    command: 'test ! -f .aipm/broken'")  # 回滚了也好不了
     break_production(deploying)

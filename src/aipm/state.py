@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .repo import AipmError, Project, find_project_root, now, write_text, writes
+from .repo import AipmError, Project, find_project_root, now, spawn_fast, write_text, writes
 
 DEFAULT_BRANCH = "aipm-state"
 MARKER = "aipm-state.yaml"  # 有它说明状态目录已经建好，旧位置的文件不再导入
@@ -54,9 +54,9 @@ class NotPushed(AipmError):
 
 
 def settings(project: Project) -> tuple[str, str]:
-    conf = project.config.get("state") or {}
+    conf = project.setting("state") or {}
     branch = str(conf.get("branch") or DEFAULT_BRANCH)
-    if branch == project.config.get("base_branch", "main") or branch.startswith(("chg/", "wt/")):
+    if branch == project.setting("base_branch", "main") or branch.startswith(("chg/", "wt/")):
         raise AipmError(f"aipm.yaml 的 state.branch 是 {branch}，它是代码分支的名字。状态分支要单独起名，例如 {DEFAULT_BRANCH}。")
     return branch, str(conf.get("remote") or "")
 
@@ -64,8 +64,8 @@ def settings(project: Project) -> tuple[str, str]:
 def _git(cwd: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
     # 定时任务和 CI 里没有人能回答提示：要凭据时直接失败，不要挂住
     try:
-        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL,
+        argv, fast = spawn_fast(["git", "-C", str(cwd), *args])
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, **fast,
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "LANGUAGE": "C"})  # 信息取英文：认得出“远端没有这个分支”
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"git {' '.join(args[:2])} 超过 {timeout} 秒没有结束")
