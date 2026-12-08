@@ -48,7 +48,8 @@
 | `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1） |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各单元的工作区：实现类（dev）合并整个变更分支；验证类（test、e2e）只拿上游文档和契约（做成一个提交），不拿别的单元的产出 |
-| `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6） |
+| `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6）。`regress` 之后各角色新开会话（11.5）。人主动暂缓的变更，`resume` 回到暂缓之前的状态，什么计数都不清（19.7） |
+| `aipm suspend [--change] --reason "<理由>"` | 人（要签名，`can` 里是 `suspend` 或 `all`） | 人主动暂缓一个上线之前（plan 到 deploy）的变更：转为暂停，暂停原因是“暂缓”，不关工作区、不清计数，调度器不再为它启动角色，正在运行的会话跑完当前这一次。恢复用 `aipm resume`（19.7） |
 | `aipm lane verify [--apply]` | CI、任何 | 用相对主干的实际改动套通道升级规则和硬限制；`--apply` 时直接升级并回退阶段 |
 | `aipm lane set <lane> --reason` | 人（要签名） | 手动改通道（降级的唯一途径） |
 | `aipm guard write` / `bash` / `read` | hook | 写文件、运行 Bash 命令、读文件之前判断当前角色能不能做（第 14 节） |
@@ -357,7 +358,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有两项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）。其余的（暂缓、待人处理的汇总和调度器状态、讨论会话的入口、批准时重新审查、会话接续的规则、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、系统健康的汇总、项目配置的读写、修改请求同意时作废的范围）还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有四项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）。其余的（待人处理的汇总和调度器状态、讨论会话的入口、批准时重新审查、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、系统健康的汇总、项目配置的读写、修改请求同意时作废的范围）还没有实现。
 
 ## 11. 调度器
 
@@ -421,7 +422,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 交给人只有一个途径 | 所有暂停都经过 `handoff.pause`：状态里记下哪个闸门（或哪件事）、原话、人能运行的命令（`status.yaml` 的 `paused`），发一条提醒信号（事故引起的回滚用事故信号本身）。有测试扫源码核对没有别处直接改状态（19.4） |
 | 驳回之后 | 人驳回某个阶段后，再启动这个阶段的角色时，任务说明里带上驳回人和理由，直到这个阶段通过审批或因退回而作废 |
 | 审查谈不拢 | 一种审查（spec、技术方案、代码）审了 `thresholds.max_review_rounds` 轮（默认 3，按引擎记录的 `aipm review done` 次数算）仍不通过（不满足的条目、未解决的阻断意见）：审查的闸门（D4、A4、V10）归人，变更暂停，生成提醒信号并列出原话，由人裁决（`aipm review resolve`、或人重新审一轮，要签名）。作者和 reviewer 每轮都有动作，无进展检测发现不了这种情况。人 `aipm resume` 之后轮数从头计 |
-| 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>` |
+| 恢复 | 人看过日志后 `aipm resume`，计数清零。项目级的事（如整理信号）用 `aipm dispatch --retry <标识>`。人主动暂缓（`aipm suspend`）之后的 `aipm resume` 不清任何计数，回到暂缓之前的状态（19.7） |
+| 人主动暂缓 | 状态是 `blocked`，调度器不为它启动角色。正在运行的会话跑完当前这一次，引擎不去结束它；`aipm status` 的 `running_sessions` 列出这个变更还在本机运行的会话（19.7） |
 | 不能嵌套 | agent 会话里不能运行调度器 |
 
 `--rounds N` 让一次调用连续推进几轮，例如“三个角色完成任务 → 引擎合并并提交”。没有可以自动推进的事时提前结束。
@@ -467,9 +469,28 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
 | 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定。计入的是报告了的费用加上读不出用量的会话的估算（24.3），暂停原因里写明其中估算的部分 |
 | 不白启动 | 待办箱修掉了“做完了却被重复启动”；无进展检测兜底 |
-| 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。失败或超时的会话不接续。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节） |
-| 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成 |
+| 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节）。接续只为省 token，省不了或会变差就新开，规则见下面的“会话接续” |
+| 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成。改了这个保留时长，`agents.resume_within_minutes` 要跟着改 |
 | 产出与变更大小相称 | 写进了所有角色的通用规则。一段多余的文档，后面每个角色都要读一遍 |
+
+**会话接续**（`agents.resume_decision`，工作台设计 [03-workbench.md](03-workbench.md) 9.5）。接续省钱靠提示缓存：缓存从每次请求开始时计时，过期后接续要把整段旧对话按全价重发，比新开更贵，旧对话里还带着过时的文件内容。所以 `resume_roles` 里的角色再次启动同一件事时，按下面的顺序判断，第一条成立的就是结果：
+
+| 情况 | 做法 | 启动记录里的 `fresh_reason` |
+|---|---|---|
+| 角色不在 `resume_roles` 里，或是 reviewer | 新开（会话不保存） | `not_resumable` |
+| 上一次运行在退回更早的阶段、或恢复之前 | 新开 | `regress`（退回，包括 L3/L4 的修改请求被同意、通道升级引起的退回）、`resume`（交给人的暂停之后 `aipm resume`，或上报的问题回答完）、`suspended`（人主动暂缓之后恢复） |
+| 这件事第一次启动 | 新开 | `first` |
+| 上一次失败、超时，或没有留下会话 | 新开 | `unsaved` |
+| 分批做的工作单元换了一批任务 | 新开 | `batch` |
+| `agents.resume_within_minutes` 是 0 | 新开 | `disabled` |
+| 距上一次会话结束超过 `agents.resume_within_minutes` 分钟，或记录里没有结束时间（旧记录） | 新开 | `expired` |
+| 其余 | 接续（`--resume`） | 没有这一项，`resumed: true` |
+
+- `agents.resume_within_minutes` 就是提示缓存的保留时长。模板里是 5，和启动命令的 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` 一致，实际值待实测（03-workbench.md 第 11 节）。不写用 5；0 表示从不接续；写错了（不是数、负数）按 0 处理：新开总是对的，接续只是省钱。
+- 会话的结束时间记在调度状态（`agents/state.json`）里这件事的 `ended_at`，只在会话成功、留下了会话编号时记。
+- 退回和恢复只去掉这个变更记下的会话编号（`agents.forget_sessions`），并记下原因和时间（`_fresh`），不动无进展次数和费用；交给人的暂停之后恢复走原来的 `agents.forget`，计数、费用一起清。退回、恢复之前就开始、之后才结束的会话（暂缓时还在收尾的那一个）不留下会话编号。
+- 每次会话的记录（流转记录里的 `session`）有 `resumed` 和 `fresh_reason`，`aipm dispatch --json` 的每个结果也有。
+- 不扩大 `resume_roles` 的默认值：planner、designer、dev 要不要接续，等缓存的埋点（03-workbench.md 9.7）的数据出来再定。
 
 ### 11.6 尚未在真实环境验证的部分
 
@@ -1179,6 +1200,7 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 | `awaiting_approval` | 接受，暂停：问题答完才能批准 | 回到 `awaiting_approval`，仍然要人批准 |
 | `awaiting_release` | 接受，暂停：发布作业和调度器都不发布 | 和 `aipm resume` 一样核对发布确认：仍然有效回到 `awaiting_release`，否则作废确认、回到 deploy 的进行中 |
 | `blocked`（别的原因暂停着） | 接受，问题记下、另发提醒，暂停原因不变（第一个原因为准） | 不解除暂停；问题答完之后人照常 `aipm resume` |
+| `blocked`（人主动暂缓，19.7） | 拒绝：叫角色结束这次会话，恢复后新开会话，到时还需要再上报 | — |
 | maintain 阶段、`awaiting_evaluation`、`done`、`cancelled` | 拒绝：没有角色在做它 | — |
 
 - **人回答**：`aipm answer Q-n --change <变更> --text "<回答>"`，要签名（`approvals.approvers` 的 `can` 里是 `answer`，或 `all`）。回答记进那个问题（谁、什么时候、原文、签名），流转记录一条 `answer`（记在签名的人名下）和一条 `human`。因为上报而暂停、问题都回答了：回到上报时的状态（上表），无进展计数清零，这个阶段角色的返工次数从头算（它是来问问题，不是没做好；plan、design、architect、deploy 的下一次启动算起草）。还有没回答的问题时继续暂停，暂停原因改成剩下的问题。`aipm resume` 在有没回答的问题时拒绝；`aipm regress` 把没回答的问题记成“作废”（人的名字和退回的理由），不然调度器会一直等它。
@@ -1223,6 +1245,8 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 - 发一条提醒信号，摘要里有原因、原话和命令。事故引起的回滚已经有事故信号（`on_incident` 已经通知了人），用它，不另发。
 - 记一条 `pause` 埋点（多了 `gate`、`signal` 两个字段）。
 
+人主动暂缓（19.7）也写在 `handoff.py` 里（`handoff.suspend`），用同一个 `paused` 记录，但它不是引擎交给人：不发提醒信号（`signal` 是 null），流转记录记 `suspend`，不记 `pause`，`aipm stats` 不把它算成人工介入。
+
 变更请求和熔断的暂停原因（`blocked_reason`）保持原来的写法（`CR-001`、`circuit_breaker`），`aipm resume`、请求裁决之后的解除改成按 `paused.key` 认，旧状态文件里只有暂停原因的也认。`aipm status` 列出 `paused` 里的闸门、原话和命令。`tests/test_ownership.py` 扫一遍 `src/aipm/` 的源码，除了 `handoff.py` 没有别处把状态赋成 `blocked`。
 
 ### 19.5 不变量和测试
@@ -1256,6 +1280,33 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 - 上报不限次数：一个角色可以反复上报。每次都暂停、要人回答，代价落在人身上，`aipm stats` 能看出来，没有自动的上限。
 - Bash 守卫拒绝 agent 运行人的命令时，提示里仍写着“需要人决定的事，写进你的产出或提审查意见、变更请求”，没有提到 `aipm escalate`（这一批只允许往 `AGENT_AIPM` 里加子命令，没改提示）。各角色的提示词里写了。
 - 没有在真实 agent 下验证：真实的角色会不会在该上报时上报、会不会滥用上报，要看真实运行。
+
+### 19.7 人主动暂缓：`aipm suspend`
+
+工作台的“暂缓”（[03-workbench.md](03-workbench.md) 3.8、9.1）：人叫停一个需求，保留当前进度，之后可以恢复。暂缓的原因在需求之外（暂时不上、有更重要的需求），和引擎停下来交给人不是一回事。实现在 `handoff.suspend`、`handoff.unsuspend`、`cli.cmd_suspend`、`cli._resume_suspended`。
+
+- **谁、什么时候**：只能由人做，要签名（`approvals.approvers` 的 `can` 里是 `suspend` 或 `all`）。agent 两处都拒绝：命令里的 `_refuse_agents()`，Bash 守卫（`suspend` 不在 `guard.AGENT_AIPM` 里）。只在上线之前可用：阶段在 plan 到 deploy，状态是 `in_progress`、`awaiting_approval`、`awaiting_release` 或 `blocked`。完成、取消、maintain 阶段、`awaiting_evaluation` 拒绝；已经暂缓的再暂缓拒绝。暂缓要写理由。
+- **记下什么**：状态改成 `blocked`，`paused` 的 `gate` 是 `暂缓`、`key` 是 `suspended`（客户端据此把它和别的暂停分开），`from` 是暂缓之前的状态，`by` 是谁暂缓的，`quote` 是理由，`signal` 是 null（暂缓期间不提醒人）。原来就暂停着（等人处理）的也可以暂缓：原来的 `paused` 和 `blocked_reason` 整个存进 `paused.held`，不盖掉。
+- **不关、不清**：工作区和分支都留着。什么计数都不清，什么会话都不结束。调度器看到 `blocked` 就不为它启动角色（11.1），也不跟上主干、不执行按策略确认的发布。正在运行的会话跑完当前这一次。
+- **收尾中**：`aipm status --json` 的每个变更多两项，只在输出里、不写进状态：`suspended`（是不是被人主动暂缓着）、`running_sessions`（这个变更现在在本机还在运行的会话：件事的标识、角色、工作单元、开始时间、进程号）。会话运行期间 `agents.launch` 锁着 `.aipm/agents/locks/<件事>.lock` 并在里面写下这些信息，`agents.running_sessions` 试一下锁就知道。和调度锁一样只看本机。暂缓之后 `running_sessions` 不空就是“收尾中”，空了就是已经停下。
+- **恢复**：沿用 `aipm resume`（签名的内容里多一项 `op: unsuspend`）。对人主动暂缓的变更走另一条路：
+  - 什么计数都不清：测试的修复次数和 `reset_used`、返工次数、无进展次数、累计费用、审查轮数（不调 `review.reset_rounds`）、熔断计数（`l2_plus_count`）都留着。停之前遇到的问题没有人处理过，恢复后应该和没停过一样接着算；清零的话，暂缓再恢复就成了绕过这些上限的办法。
+  - 回到暂缓之前的状态。原来是 `in_progress`、`awaiting_approval` 的回到它；等审批的，批准时照常在当时的内容上重新运行闸门（期间文档被改过、审查作废了就批准不了）。原来是 `awaiting_release` 的，和上报的问题回答完之后一样核对发布确认（`_deploy_after_pause`）：仍然有效回到等待发布，否则作废确认、回到 deploy 的进行中。原来是 `blocked` 的，`held` 里的暂停记录和原因原样放回去，原来的事项重新等人处理。
+  - 各角色新开会话：只去掉这个变更记下的会话编号（`agents.forget_sessions`），不动无进展次数和费用（11.5 的“会话接续”）。
+- **暂缓期间别的命令**：
+
+| 命令 | 暂缓期间 |
+|---|---|
+| `approve`、`reject`、`submit`、`deploy run`、`open-question resolve` | 拒绝，错误信息写明“已暂缓”、谁在什么时候叫停的、先 `aipm resume` |
+| `answer`（回答上报的问题）、`cr resolve`、`cr arbitrate`、`cr apply`、`cr new` | 拒绝：这些事项属于暂缓之前的状态，恢复后照旧等人（或角色）处理 |
+| `escalate`（角色） | 拒绝，告诉角色结束这次会话；恢复后新开会话，到时还需要人决定再上报 |
+| `regress`、`lane set`（以及 `lane verify --apply`、引擎自己的通道升级） | 拒绝：退回会回到进行中，角色重新开工，和“先停下来”相反；改通道可能引起退回。恢复之后再做 |
+| `cancel` | 照现有的规则允许：取消，清理工作区 |
+| `resume` 的原来那条路的拒绝（等变更请求裁决、有上报的问题没回答） | 只对不是暂缓的暂停生效 |
+
+- **流转记录**：暂缓记一条 `human`（`action: suspend`）、一条 `suspend`（`before` 是暂缓之前的状态）和状态的变化（`transition`，原来就暂停着的是 `update`）；恢复记一条 `human`（`action: resume`，`operation: unsuspend`）、一条 `unsuspend` 和状态的变化。`aipm verify` 照常从记录重放。schema 里 `suspend`、`unsuspend` 都要有 `change`、`before`，执行者是人。
+- **测试**：`tests/test_suspend.py`。四种原状态暂缓再恢复回到原状态；恢复后逐个计数都没清，会话编号清了而无进展次数还在；原来的 `resume` 照旧清零；等审批时暂缓、期间文档被改过，恢复后批准被闸门挡住；暂缓期间待定问题、上报的问题、变更请求都不能处理，恢复后照旧等人；上线之后、取消之后、重复暂缓拒绝；agent 在命令和 Bash 守卫两处都被拒绝；`can` 里没有 `suspend` 的人被拒绝；调度器不为它启动角色；收尾中的会话读得出来，暂缓时还在运行的会话在恢复之后才结束也不会被接续；`aipm verify` 通过。
+- **还没解决的**：`running_sessions` 只看本机；在别的机器上运行的调度器启动的会话看不到。暂缓不关掉原来那条暂停的提醒信号：它在 `aipm dispatch` 的等待列表里仍然列着，待人处理的汇总（9.2）要按 `paused.key` 跳过暂缓的变更和它的提醒。
 
 ## 20. 检查命令的执行环境、结果的复用、git 判定不了（G4、G5、G6）
 

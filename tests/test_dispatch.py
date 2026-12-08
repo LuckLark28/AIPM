@@ -818,6 +818,99 @@ def test_failed_session_is_not_continued(ws):
     assert len(lines) == 2 and all(l.startswith("--session-id ") for l in lines) and lines[0] != lines[1]
 
 
+# ---------- 会话接续的规则（03-workbench.md 9.5）：接续只为省 token，省不了或会变差就新开 ----------
+
+def _architect_recording_sessions(ws, **settings):
+    """走到 architect 阶段，architect 每次记下会话参数、往变更目录里写一行（算有进展）。返回读会话参数的函数。"""
+    ws.to_architect()
+    record = 'echo "$AIPM_ROLE $AIPM_SESSION_ARGS" >> "$AIPM_STATE_ROOT/.aipm/fake/sessions.log"\n'
+    use_agents(ws, {"architect": record + 'echo x >> "$AIPM_STATE_ROOT/changes/' + CHG + '/notes.md"'}, **settings)
+    return lambda: [line.split() for line in (ws.root / ".aipm" / "fake" / "sessions.log").read_text(encoding="utf-8").splitlines()]
+
+
+def _session_reasons(ws) -> list:
+    return [(e.get("resumed"), e.get("fresh_reason")) for e in agents.events(Project(ws.root), CHG) if e["type"] == "session"]
+
+
+def _age_last_session(ws, key: str, minutes: float | None) -> None:
+    """把上一次会话的结束时间往前拨（None：去掉，模拟没有结束时间的旧记录）。"""
+    from datetime import datetime, timedelta, timezone
+    state = agent_state(ws)
+    if minutes is None:
+        state[key].pop("ended_at")
+    else:
+        state[key]["ended_at"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (ws.state / "agents" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_a_session_is_continued_only_within_the_cache_window(ws):
+    log = _architect_recording_sessions(ws)
+    key = f"{CHG}:architect:draft"
+    dispatch(ws)
+    first = log()[-1]
+    assert first[1] == "--session-id" and agent_state(ws)[key]["ended_at"]
+    dispatch(ws)  # 刚结束：接续
+    assert log()[-1] == ["architect", "--resume", first[2]]
+    _age_last_session(ws, key, 6)  # 起步值 5 分钟：超过了就新开
+    result = dispatch(ws)[0]["results"][0]
+    assert log()[-1][1] == "--session-id" and log()[-1][2] != first[2]
+    assert (result["resumed"], result["fresh_reason"]) == (False, "expired")
+    _age_last_session(ws, key, None)  # 记录里没有结束时间的旧记录：按超过了处理
+    dispatch(ws)
+    assert log()[-1][1] == "--session-id"
+    # 启动会话的记录里写明是接续还是新开、新开的原因
+    assert _session_reasons(ws) == [(False, "first"), (True, None), (False, "expired"), (False, "expired")]
+
+
+def test_resume_within_minutes_zero_never_continues(ws):
+    log = _architect_recording_sessions(ws, resume_within_minutes=0)
+    dispatch(ws)
+    dispatch(ws)
+    assert [line[1] for line in log()] == ["--session-id", "--session-id"]
+    assert _session_reasons(ws) == [(False, "first"), (False, "disabled")]
+
+
+def test_going_back_to_an_earlier_stage_starts_new_sessions(ws):
+    log = _architect_recording_sessions(ws)
+    key = f"{CHG}:architect:draft"
+    dispatch(ws)
+    assert agent_state(ws)[key]["session"]
+    assert ws.run("regress", "--to", "design", "--reason", "spec 要补一条", "--by", "alice")[0] == 0
+    state = agent_state(ws)
+    assert "session" not in state[key] and state[key]["no_progress"] == 0 and state["_fresh"][CHG]["why"] == "regress"
+    ws.review_pass("spec")
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    assert ws.status()["stage"] == "architect"
+    dispatch(ws)
+    assert log()[-1][1] == "--session-id" and log()[-1][2] != log()[0][2]
+    assert _session_reasons(ws)[-1] == (False, "regress")
+
+
+def test_why_a_session_is_new_is_decided_from_the_record():
+    job = agents.Job(f"{CHG}:architect:draft", "agent", "architect", CHG, Path("."), "x")
+    conf = {"resume_roles": ["architect"]}
+    at = "2026-12-07T10:10:00Z"
+    ran = {"exit": 0, "timed_out": False, "progressed": True, "log": "", "started_at": "2026-12-07T10:00:00Z"}
+    saved = {job.key: {"session": "s1", "ended_at": "2026-12-07T10:08:00Z", "last": ran}}
+    assert agents.resume_decision(conf, saved, job, at) == ("s1", None)
+    assert agents.resume_decision({**conf, "resume_within_minutes": 1}, saved, job, at) == (None, "expired")
+    assert agents.resume_decision({**conf, "resume_within_minutes": 0}, saved, job, at) == (None, "disabled")
+    assert agents.resume_decision({**conf, "resume_within_minutes": "很久"}, saved, job, at) == (None, "disabled")  # 写错了按 0
+    assert agents.resume_decision({**conf, "resume_within_minutes": None}, saved, job, at) == ("s1", None)  # 空着用起步值
+    assert agents.resume_decision({"resume_roles": []}, saved, job, at) == (None, "not_resumable")
+    reviewer = agents.Job(f"{CHG}:reviewer:review", "agent", "reviewer", CHG, Path("."), "x")
+    assert agents.resume_decision({"resume_roles": ["reviewer"]}, {reviewer.key: saved[job.key]}, reviewer, at) == (None, "not_resumable")
+    assert agents.resume_decision(conf, {}, job, at) == (None, "first")
+    assert agents.resume_decision(conf, {job.key: {"last": ran}}, job, at) == (None, "unsaved")
+    batch = agents.Job(job.key, "agent", "architect", CHG, Path("."), "x", batch=["T-02"])
+    assert agents.resume_decision(conf, saved, batch, at) == (None, "batch")
+    for why in ("resume", "suspended", "regress"):
+        marked = {**saved, "_fresh": {CHG: {"why": why, "at": "2026-12-07T10:05:00Z"}}}
+        assert agents.resume_decision(conf, marked, job, at) == (None, why)
+    later = {**saved, "_fresh": {CHG: {"why": "regress", "at": "2026-12-07T09:00:00Z"}}}  # 之后又运行过：按平常的规则
+    assert agents.resume_decision(conf, later, job, at) == ("s1", None)
+
+
 def test_review_that_never_converges_goes_to_a_human(ws):
     ws.to_plan_filled()
     assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0

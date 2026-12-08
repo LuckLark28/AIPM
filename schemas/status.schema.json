@@ -685,7 +685,7 @@
         "gate": {
           "type": "string",
           "minLength": 1,
-          "description": "闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚"
+          "description": "闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚；人主动暂缓写暂缓"
         },
         "quote": {
           "type": "string"
@@ -698,11 +698,42 @@
           "minItems": 1
         },
         "signal": {
-          "type": "string",
-          "pattern": "^SIG-[0-9]{4,}$"
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^SIG-[0-9]{4,}$",
+          "description": "发给人的提醒信号。人主动暂缓（gate 暂缓）不发提醒，是 null"
         },
         "at": {
           "$ref": "#/$defs/timestamp"
+        },
+        "by": {
+          "type": "string",
+          "description": "人主动暂缓时：谁暂缓的（签名对应的审批人）"
+        },
+        "held": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "人主动暂缓一个本来就暂停着的变更时：原来的暂停记录和暂停原因，恢复时原样放回去",
+          "properties": {
+            "paused": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/properties/paused"
+                }
+              ]
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
         },
         "from": {
           "enum": [
@@ -717,7 +748,7 @@
         },
         "key": {
           "type": "string",
-          "description": "和别的对象的联系：等哪个变更请求的裁决（CR-001）、熔断（circuit_breaker）、上报的问题（Q-1）"
+          "description": "和别的对象的联系：等哪个变更请求的裁决（CR-001）、熔断（circuit_breaker）、上报的问题（Q-1）；人主动暂缓是 suspended"
         }
       }
     },

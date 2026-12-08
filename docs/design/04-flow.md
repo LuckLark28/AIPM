@@ -73,6 +73,8 @@ stateDiagram-v2
     awaiting_approval --> in_progress: reject
     in_progress --> blocked: L3 或 L4 变更请求 / 熔断 / 修复次数两次用完
     blocked --> in_progress: 驳回变更请求 / resume
+    in_progress --> blocked: suspend（人暂缓，awaiting_approval、awaiting_release、blocked 也能暂缓）
+    blocked --> in_progress: 从暂缓 resume，回到暂缓之前的状态
     blocked --> earlier: 采纳变更请求 / regress
     in_progress --> cancelled: cancel
     blocked --> cancelled: cancel

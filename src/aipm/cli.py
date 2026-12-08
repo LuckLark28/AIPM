@@ -329,6 +329,9 @@ def cmd_status(args) -> int:
     else:
         changes = [project.change(args.change)]
     rows = [c.status for c in changes]
+    # 状态文件之外的两项（只在输出里，不写进状态）：是不是被人主动暂缓着，这个变更现在还有哪些会话在本机运行（暂缓之后的“收尾中”）
+    running = {c.id: agents.running_sessions(project, c.id) for c in changes}
+    out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id]} for c, s in zip(changes, rows)]
     lines = []
     for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
@@ -337,6 +340,19 @@ def cmd_status(args) -> int:
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
         paused = handoff.paused_by(s)
+        held = None
+        if paused and handoff.suspended(s):
+            line += (f"\n          已暂缓：{paused.get('by')} 在 {paused['at']} 叫停，暂缓之前是 {paused.get('from')}。"
+                     f"恢复用 aipm resume --change {s['change_id']} --reason \"<理由>\"（回到暂缓之前的状态，计数都不清）")
+            line += (f"\n          收尾中：还有 {len(running[c.id])} 个会话在运行（"
+                     + "、".join(f"{r['role'] or r['key']}，{r['started_at'] or '开始时间不详'} 开始" for r in running[c.id])
+                     + "），跑完当前这一次就停" if running[c.id] else "\n          没有会话在运行")
+            held = (paused.get("held") or {}).get("paused")
+            if held:
+                line += f"\n          暂缓之前的暂停（恢复后照旧等人处理）：{held['gate']}。原话：{held['quote'][:300]}"
+            paused = None
+        elif running[c.id]:
+            line += "\n          正在运行的会话：" + "、".join(r["role"] or r["key"] for r in running[c.id])
         if paused:
             line += f"\n          交给人：{paused['gate']}（提醒 {paused['signal']}）" + (f"。原话：{paused['quote'][:300]}" if paused["quote"] else "")
             line += "".join(f"\n            可以运行：{c}" for c in paused["commands"])
@@ -382,7 +398,7 @@ def cmd_status(args) -> int:
     # 操作系统级的隔离（第 26 节）：没有隔离时写明（只看缓存的自检结果，不运行任何东西）
     unboxed = isolation.describe(project)
     notice = None if args.json else isolation.legacy_notice(project)
-    data = {"changes": rows, **({"isolation": unboxed} if unboxed else {})}
+    data = {"changes": out_rows, **({"isolation": unboxed} if unboxed else {})}
     text = "\n".join(lines) if lines else "还没有任何变更。"
     text += "".join(f"\n注意：{x}" for x in unboxed) + (f"\n{notice}" if notice else "")
     emit(args, data, text)
@@ -412,6 +428,8 @@ def cmd_submit(args) -> int:
 
 def _submit(change: Change) -> tuple[int, dict, str]:
     status = change.status
+    if handoff.suspended(status):
+        raise AipmError(handoff.suspended_hint(change.id, status))
     if status["state"] != "in_progress":
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，只有 in_progress 才能提交。")
     stage = status["stage"]
@@ -540,6 +558,8 @@ def _awaiting(args, withdraw: bool = False) -> tuple[Change, dict]:
     status = change.status
     if status["state"] == "awaiting_release" and status["stage"] == "deploy" and withdraw:
         return change, status
+    if handoff.suspended(status):
+        raise AipmError(handoff.suspended_hint(change.id, status))
     if status["state"] != "awaiting_approval":
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有等待审批的内容。"
                         + ("已经确认、还没执行的发布用 aipm reject --reason 撤回" if status["state"] == "awaiting_release" else ""))
@@ -1153,6 +1173,8 @@ def _reset_and_regress(change: Change, status: dict, to_stage: str, by: str, rea
 
 
 def _change_lane(change: Change, status: dict, new: str, by: str, reason: str) -> list[str]:
+    if handoff.suspended(status):  # 暂缓期间只能恢复或废弃：改通道可能引起退回，退回会让角色重新开工
+        raise AipmError(handoff.suspended_hint(change.id, status) + "。通道在恢复之后再改")
     old = status["lane"]
     target = lanes.stage_after_lane_change(change, status, old, new)
     status["lane"] = new
@@ -1255,6 +1277,8 @@ def cmd_deploy_run(args) -> int:
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
     status = change.status
+    if handoff.suspended(status):
+        raise AipmError(handoff.suspended_hint(change.id, status) + "。发布确认在恢复时重新核对，仍然有效才回到等待发布")
     if (status["stage"], status["state"]) != ("deploy", "awaiting_release"):
         hint = "被回滚后暂停的变更先 aipm resume（发布确认仍然有效时回到等待发布）" if status["state"] == "blocked" else \
             "发布确认之后（aipm approve，或按策略确认）才能发布"
@@ -2561,6 +2585,8 @@ def cmd_regress(args) -> int:
     with change.locked_status() as status:
         if status["state"] in ("done", "cancelled"):
             raise AipmError(f"{change.id} 已经是 {status['state']}。")
+        if handoff.suspended(status):  # 暂缓期间只能恢复或废弃：退回会回到进行中，角色重新开工，和“先停下来”相反
+            raise AipmError(handoff.suspended_hint(change.id, status) + "。要退回，恢复之后再退回")
         if crs.STAGE_ORDER.index(args.to) >= crs.STAGE_ORDER.index(status["stage"]):
             raise AipmError(f"只能退回到 {status['stage']} 之前的阶段。")
         if args.to not in change.lane["stages"]:
@@ -2574,12 +2600,42 @@ def cmd_regress(args) -> int:
     return 0
 
 
+def cmd_suspend(args) -> int:
+    """人主动暂缓一个上线之前的变更（02-engine.md 19.7）：变更转为暂停，暂停原因是“暂缓”。不关工作区，分支和进度留着，
+    什么计数都不清；调度器不再为它启动角色，正在运行的会话跑完当前这一次（不去结束它）。恢复用 aipm resume。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    problem = handoff.suspend_problem(change.status)  # 签名之前先看一眼，明显做不了的不用签名
+    if problem:
+        raise AipmError(f"{change.id} {problem}。")
+    reason = " ".join(args.reason.split())
+    if not reason:
+        raise AipmError("暂缓要写理由（--reason）：为什么现在停下来，什么时候、什么条件下再继续。")
+    by = signing.human(project, args, "suspend", {"change": change.id, "reason": reason})[0]
+    with change.locked_status() as status:
+        record = handoff.suspend(project, change.id, status, by, reason)
+    running = agents.running_sessions(project, change.id)
+    winding = (f"还有 {len(running)} 个会话在运行（{'、'.join(r['role'] or r['key'] for r in running)}），"
+               "跑完当前这一次就停，引擎不会再启动新的" if running else "没有会话在运行")
+    before = record["from"] + ("，原来的暂停原因留着，恢复后照旧等人处理" if record["from"] == "blocked" else "")
+    emit(args, {"change_id": change.id, "state": "blocked", "suspended": True, "from": record["from"], "running_sessions": running},
+         f"{change.id}：{by} 暂缓了这个变更（暂缓之前是 {before}）。理由：{reason}。{winding}。"
+         f"工作区和分支都留着；继续用 aipm resume --change {change.id} --reason \"<理由>\"")
+    return 0
+
+
 def cmd_resume(args) -> int:
-    """人工解除暂停，让变更在当前阶段继续。"""
+    """人工解除暂停，让变更在当前阶段继续。人主动暂缓的变更走另一条路（_resume_suspended）：回到暂缓之前的状态，什么计数都不清。"""
+    _refuse_agents()
+    if handoff.suspended(Project(find_project_root()).resolve_change(args.change).status):
+        return _resume_suspended(args)
     change, by = _human_change(args, "resume", reason=args.reason)
     with change.locked_status() as status:
         if status["state"] != "blocked":
             raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有被暂停。")
+        if handoff.suspended(status):
+            raise AipmError(f"{change.id} 在签名期间被暂缓了，没有解除暂停。重新运行 aipm resume")
         reason = status["blocked_reason"]
         key = (status.get("paused") or {}).get("key") or reason
         if key in status["change_requests"]["open"]:
@@ -2602,6 +2658,35 @@ def cmd_resume(args) -> int:
     state = change.status["state"]
     emit(args, {"change_id": change.id, "state": state},
          f"{change.id}：{by} 解除了暂停（原因：{reason}）。理由：{args.reason}" + (f"。{note}" if note else ""))
+    return 0
+
+
+def _resume_suspended(args) -> int:
+    """从人主动暂缓恢复：回到暂缓之前的状态，和没停过一样接着算。
+
+    - 什么计数都不清：测试的修复次数、返工次数、无进展次数、累计费用、审查轮数、熔断计数都留着。暂缓的原因在需求之外，
+      停之前遇到的问题没有人处理过；清零的话，暂缓再恢复就成了绕过这些上限的办法。
+    - 原来等发布的：和上报的问题回答完之后一样核对发布确认（_deploy_after_pause），核对得过回到等待发布，否则作废、回到进行中。
+      原来等审批的回到等审批，批准时照常在当时的内容上重新运行闸门。原来暂停着的：原来的暂停记录放回去，照旧等人处理。
+    - 各角色新开会话：只去掉记下的会话编号（agents.forget_sessions），不动无进展次数和费用。"""
+    project = Project(find_project_root())
+    change = project.resolve_change(args.change)
+    by = signing.human(project, args, "resume", {"change": change.id, "reason": args.reason, "op": "unsuspend"})[0]
+    with change.locked_status() as status:
+        record = handoff.suspended(status)
+        if record is None:
+            raise AipmError(f"{change.id} 在签名期间变了，已经不是暂缓着的。用 aipm status --change {change.id} 看现在的状态")
+        before = handoff.unsuspend(project, status, f"{by} 恢复暂缓的变更：{args.reason}")
+    note = _deploy_after_pause(change, change.status) if before == "awaiting_release" else ""
+    agents.forget_sessions(project, change.id, "suspended")
+    state = change.status["state"]
+    tail = {"blocked": f"原来的暂停原因照旧，等人处理：{change.status.get('blocked_reason')}",
+            "awaiting_approval": "回到等审批，批准时在现在的内容上重新运行闸门"}.get(before, "")
+    running = agents.running_sessions(project, change.id)
+    emit(args, {"change_id": change.id, "state": state, "suspended": False, "from": before, "running_sessions": running},
+         f"{change.id}：{by} 恢复了暂缓的变更，回到 {state}（暂缓之前是 {before}）。理由：{args.reason}。计数都没有清，各角色新开会话"
+         + (f"。{note}" if note else "") + (f"。{tail}" if tail else "")
+         + (f"。注意：暂缓时还在运行的会话还没结束（{'、'.join(r['role'] or r['key'] for r in running)}），它的会话不会被接续" if running else ""))
     return 0
 
 
@@ -2650,6 +2735,8 @@ def cmd_escalate(args) -> int:
     change = project.resolve_change(args.change)
     with change.locked_status() as status:
         state, stage = status["state"], status["stage"]
+        if handoff.suspended(status):  # 人主动暂缓了：恢复之后各角色新开会话，到时还需要人决定再上报
+            raise AipmError(f"{change.id} 已被人暂缓，不接受上报。现在结束这次会话；恢复之后引擎会新开会话，到时还需要人决定再上报。")
         if state not in ESCALATE_STATES:
             raise AipmError(f"{change.id} 当前是 {stage} / {state}，没有角色在做它，不能上报。"
                             + ("线上观察中的问题用信号反馈（aipm signal）。" if state == "awaiting_evaluation" else ""))
@@ -2705,6 +2792,8 @@ def cmd_answer(args) -> int:
     if args.question.startswith("SIG-"):
         return _answer_project(args, project, text)
     change = project.resolve_change(args.change)
+    if handoff.suspended(change.status):  # 暂缓期间这个事项不等人处理；恢复后问题照旧等人回答
+        raise AipmError(handoff.suspended_hint(change.id, change.status) + "。上报的问题在恢复之后回答")
     q = next((q for q in change.status.get("questions") or [] if q["id"] == args.question), None)
     if q is None:
         raise AipmError(f"{change.id} 没有上报的问题 {args.question}。用 aipm status --change {change.id} 查看。")
@@ -3201,7 +3290,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--by")
     s.set_defaults(func=cmd_open_question_resolve)
 
-    for name, fn, text in (("resume", cmd_resume, "解除暂停（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）")):
+    for name, fn, text in (("resume", cmd_resume, "解除暂停，或从暂缓恢复到暂缓之前的状态（仅限人）"), ("cancel", cmd_cancel, "取消变更（仅限人）"),
+                           ("suspend", cmd_suspend, "暂缓一个上线之前的变更：停下来、保留进度，之后用 resume 恢复（仅限人，要签名）")):
         s = sub.add_parser(name, parents=[common, target, signer], help=text)
         s.add_argument("--reason", required=True)
         s.add_argument("--by")

@@ -27,7 +27,7 @@ from .repo import AipmError, Project, append_line, now
 NAMESPACE = "aipm"
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")  # 写进 allowed_signers 的名字：不能有空格、逗号、引号
 ACTIONS = ("approve", "reject", "deploy", "rollback", "resume", "regress", "cancel", "lane", "outcome", "candidate",
-           "signal", "cr", "task", "hotfix", "review", "answer", "open-question")
+           "signal", "cr", "task", "hotfix", "review", "answer", "open-question", "suspend")
 # 能批准一个阶段的人也能回答这个阶段的待定问题（批准之前必须答完，答案随批准一起定下来）；只回答、不批准的人单独给 open-question
 IMPLIED_BY = {"open-question": "approve"}
 # 桥接：把代码托管平台上人的批准、要求修改转成签名的审批记录（第 21 节）。只能明确写 bridge（或 bridge:<阶段>），

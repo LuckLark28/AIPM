@@ -382,9 +382,9 @@ def begin(argv: list[str]) -> Session | None:
         return None  # 不在项目里：命令自己会报错
     for note in ensure(project):
         print(note, file=sys.stderr)
+    from . import remote as code_remote  # 避免循环导入
+    code_remote.reset()  # agent 的命令也清：它不推送，但命令结束时的退出码会读“没推上去的”，不能读到同一个进程里上一条命令留下的
     if not _is_agent():  # agent 会话不碰网络，它的提交由调度器推送
-        from . import remote as code_remote  # 避免循环导入
-        code_remote.reset()
         clash = _settle_ids(project)  # 断网时本机分配的编号先补占：撞了的话不拉取（拉下来就是合不上的冲突），说清楚交给人
         if clash:
             print(f"错误：{clash}", file=sys.stderr)

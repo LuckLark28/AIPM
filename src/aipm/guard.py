@@ -31,7 +31,7 @@ from pathlib import Path
 from . import permissions, units
 from .repo import AipmError, Project, git
 
-# agent 能用的引擎命令。没列出的（approve、reject、resume、regress、cancel、lane set、deploy run、rollback run、outcome set、
+# agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
 # candidate approve/reject、answer、open-question resolve、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）
 # 只能由人或引擎运行
 AGENT_AIPM = {

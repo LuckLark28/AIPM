@@ -98,6 +98,8 @@ def _actor_is_agent() -> str | None:
 
 
 def _require_develop(status: dict, change: Change, allow_blocked: bool = False) -> None:
+    if handoff.suspended(status):  # 人主动暂缓着：变更请求等恢复之后再处理（恢复后回到原来的状态，原来的事项照旧等人）
+        raise AipmError(handoff.suspended_hint(change.id, status) + "。变更请求在恢复之后处理")
     ok_states = ("in_progress", "blocked") if allow_blocked else ("in_progress",)
     if status["stage"] != "develop" or status["state"] not in ok_states:
         raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}。变更请求只在 develop 阶段处理。")
@@ -169,8 +171,12 @@ def supersede_approvals(change: Change, status: dict, from_stage: str, by: str, 
 
 
 def regress(change: Change, status: dict, to_stage: str, by: str, comment: str) -> None:
+    """退回更早的阶段（人退回、L3/L4 的变更请求被同意、通道升级）。之后各角色新开会话：
+    旧会话里是退回之前的文档和讨论，接着它做会带进过时的内容（03-workbench.md 9.5）。只清会话编号，不动无进展次数和费用。"""
+    from . import agents  # 避免循环导入
     supersede_approvals(change, status, to_stage, by, comment)
     status.update(stage=to_stage, state="in_progress", blocked_reason=None, approval_reasons=[])
+    agents.forget_sessions(change.project, change.id, "regress")
 
 
 # ---------- 创建 ----------

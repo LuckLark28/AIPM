@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from . import history, maintain
-from .repo import Project, now
+from .repo import AipmError, Project, now
 
 PAUSABLE = ("in_progress", "awaiting_approval", "awaiting_release")
 QUOTE_MAX = 1500
@@ -26,6 +26,11 @@ TEST_FIX = "修复次数"
 MERGE = "合并"
 CATCH_UP = "跟上主干"
 ROLLBACK = "回滚"
+# 人主动暂缓（aipm suspend，02-engine.md 19.7）：gate 和 key 都是固定值，客户端据此把它和别的暂停分开
+SUSPENDED = "暂缓"
+SUSPENDED_KEY = "suspended"
+SUSPENDABLE_STAGES = ("plan", "design", "architect", "develop", "deploy")  # 只在上线之前
+SUSPENDABLE_STATES = PAUSABLE + ("blocked",)
 
 
 def default_commands(change_id: str) -> list[str]:
@@ -102,3 +107,78 @@ def waits_for(status: dict, key: str) -> bool:
         return False
     p = status.get("paused") or {}
     return p.get("key") == key or status.get("blocked_reason") == key
+
+
+# ---------- 人主动暂缓（aipm suspend）和从暂缓恢复 ----------
+
+def suspended(status: dict) -> dict | None:
+    """变更是不是被人主动暂缓着：是就返回暂缓的记录（paused），否则 None。"""
+    p = paused_by(status)
+    return p if p and p.get("key") == SUSPENDED_KEY else None
+
+
+def suspended_hint(change_id: str, status: dict) -> str:
+    """暂缓着的变更上，只能在特定状态下做的命令被拒绝时给人看的话。"""
+    p = suspended(status) or {}
+    return (f"{change_id} 已暂缓（{p.get('by') or '人'} 在 {p.get('at') or '—'} 叫停：{p.get('quote') or '没有写理由'}），"
+            f"暂缓期间不能做这件事。先 aipm resume --change {change_id} --reason \"<理由>\" 回到暂缓之前的状态"
+            f"（{p.get('from') or 'in_progress'}），再做")
+
+
+def suspend_problem(status: dict) -> str | None:
+    """现在能不能暂缓：只在上线之前（plan 到 deploy），没有完成、取消，没有已经暂缓。返回不能的原因。"""
+    stage, state = status["stage"], status["state"]
+    if state in ("done", "cancelled"):
+        return f"已经是 {state}，没有可以暂缓的"
+    if stage == "maintain" or state == "awaiting_evaluation":
+        return f"已经上线（{stage} / {state}），暂缓只在上线之前（plan 到 deploy）可用"
+    if stage not in SUSPENDABLE_STAGES or state not in SUSPENDABLE_STATES:
+        return f"现在是 {stage} / {state}，暂缓只在上线之前（plan 到 deploy）可用"
+    if suspended(status):
+        p = suspended(status)
+        return f"已经暂缓了（{p.get('by')} 在 {p.get('at')}：{p.get('quote')}），不用再暂缓。要继续用 aipm resume"
+    return None
+
+
+def suspend(project: Project, change_id: str, status: dict, by: str, reason: str) -> dict:
+    """人主动暂缓：变更转为暂停（state: blocked），暂停记录的 gate 是“暂缓”、key 是 suspended，from 是暂缓之前的状态。
+    调用方拿着变更的锁和 status.yaml，由它保存。不关闭工作区、不清任何计数、不发提醒（暂缓期间不提醒人）。
+
+    原来就暂停着（等人处理）的：原来的暂停记录和暂停原因整个存进 held，恢复时原样放回去，原来的事项重新等人处理。"""
+    problem = suspend_problem(status)
+    if problem:
+        raise AipmError(f"{change_id} {problem}。")
+    why = f"{by} 暂缓：{_flat(reason)}"
+    record = {"gate": SUSPENDED, "key": SUSPENDED_KEY, "quote": _flat(reason),
+              "commands": [f"aipm resume --change {change_id} --reason \"<理由>\"（回到暂缓之前的状态，计数都不清）",
+                           f"aipm cancel --change {change_id} --reason \"<理由>\""],
+              "signal": None, "at": now(), "from": status["state"], "by": by}
+    if status["state"] == "blocked":
+        record["held"] = {"paused": status.get("paused"), "blocked_reason": status.get("blocked_reason")}
+    # 单独的记录类型：不记成 pause（那是引擎交给人，aipm stats 按它数人工介入）
+    history.record(project, "suspend", change=change_id, before=status["state"], why=why)
+    status["state"], status["blocked_reason"] = "blocked", why
+    status["paused"] = record
+    return record
+
+
+def unsuspend(project: Project, status: dict, why: str) -> str:
+    """从暂缓恢复：回到暂缓之前的状态。返回暂缓之前的状态（awaiting_release 时这里先回到 in_progress，
+    由调用方核对发布确认：仍然有效再回到 awaiting_release，和上报的问题回答完之后一样）。调用方拿着锁、保存。
+    原来暂停着的，原来的暂停记录和原因原样放回去。"""
+    record = suspended(status)
+    if record is None:
+        raise AipmError(f"{status.get('change_id')} 没有被暂缓。")
+    before = record.get("from") or "in_progress"
+    history.record(project, "unsuspend", change=status["change_id"], before=before, why=why)
+    if before == "blocked":
+        held = record.get("held") or {}
+        status["state"], status["blocked_reason"] = "blocked", held.get("blocked_reason")
+        if held.get("paused"):
+            status["paused"] = held["paused"]
+        else:
+            status.pop("paused", None)
+    else:
+        status["state"] = "in_progress" if before == "awaiting_release" else before
+        status["blocked_reason"] = None
+    return before

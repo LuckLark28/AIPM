@@ -471,13 +471,126 @@ def save_state(project: Project, state: dict) -> None:
     write_text(_state_file(project), json.dumps(state, ensure_ascii=False, indent=2))
 
 
-def forget(project: Project, change_id: str) -> None:
-    """人解除暂停后，这个变更的无进展计数清零。"""
-    state = {k: v for k, v in load_state(project).items() if not k.startswith(change_id + ":")}
-    state.setdefault("_cost", {}).pop(change_id, None)  # 人同意继续，费用也从头算
-    state.setdefault("_unmetered", {}).pop(change_id, None)
-    state.setdefault("_quota_used", {}).pop(change_id, None)
-    save_state(project, state)
+FRESH_TEXT = {  # 会话新开的原因（02-engine.md 11.2）。接续时没有原因
+    "not_resumable": "角色不在 agents.resume_roles 里（或是 reviewer，每次新开）",
+    "first": "这件事第一次启动",
+    "unsaved": "上一次会话失败、超时或没有留下会话",
+    "batch": "换了一批任务",
+    "disabled": "agents.resume_within_minutes 是 0，从不接续",
+    "expired": "距上一次会话结束已超过缓存保留时长（agents.resume_within_minutes），或记录里没有结束时间",
+    "regress": "退回了更早的阶段",
+    "resume": "交给人的暂停之后恢复",
+    "suspended": "人主动暂缓之后恢复",
+}
+RESUME_WITHIN_DEFAULT = 5  # 分钟。提示缓存的保留时长，起步值，实际值待实测（03-workbench.md 第 11 节）
+
+
+def _mark_fresh(state: dict, change_id: str, why: str) -> None:
+    """这个变更之后启动的会话都新开：记下原因和时间。启动时据此写明新开的原因；
+    在这之前开始、之后才结束的会话（暂缓时还在收尾的）不留下会话编号（record）。"""
+    state.setdefault("_fresh", {})[change_id] = {"why": why, "at": now()}
+
+
+def forget_sessions(project: Project, change_id: str, why: str) -> None:
+    """只去掉这个变更记下的会话编号：之后各角色新开会话。无进展次数、费用、额度都不动。
+    用在人主动暂缓之后恢复（why: suspended）和退回更早的阶段（why: regress）。"""
+    with maintain.project_lock(project):
+        state = load_state(project)
+        for key, entry in state.items():
+            if key.startswith(change_id + ":") and isinstance(entry, dict):
+                entry.pop("session", None)
+                entry.pop("session_cost_usd", None)
+                entry.pop("ended_at", None)
+        _mark_fresh(state, change_id, why)
+        save_state(project, state)
+
+
+def forget(project: Project, change_id: str, why: str = "resume") -> None:
+    """人解除交给人的暂停后（aipm resume、上报的问题回答完）：这个变更的无进展计数、记下的会话、费用都从头算。
+    每件事上一次的运行时间（last）留着，只用来写明下一次会话新开的原因。"""
+    with maintain.project_lock(project):
+        old = load_state(project)
+        state = {k: v for k, v in old.items() if not k.startswith(change_id + ":")}
+        for key, entry in old.items():
+            if key.startswith(change_id + ":") and isinstance(entry, dict) and entry.get("last"):
+                state[key] = {"last": entry["last"]}
+        state.setdefault("_cost", {}).pop(change_id, None)  # 人同意继续，费用也从头算
+        state.setdefault("_unmetered", {}).pop(change_id, None)
+        state.setdefault("_quota_used", {}).pop(change_id, None)
+        _mark_fresh(state, change_id, why)
+        save_state(project, state)
+
+
+def resume_window(conf: dict) -> float:
+    """同阶段内接续上一次会话的最长间隔（分钟）：agents.resume_within_minutes。不写用起步值 5；0 表示从不接续；
+    写错了（不是数、负数）按 0 处理：新开总是对的，接续只是省钱。"""
+    value = conf.get("resume_within_minutes", RESUME_WITHIN_DEFAULT)
+    if value is None:
+        return float(RESUME_WITHIN_DEFAULT)
+    try:
+        minutes = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return minutes if minutes > 0 and math.isfinite(minutes) else 0.0
+
+
+def _seconds_between(earlier: str, later: str) -> float | None:
+    try:
+        return (maintain.parse_time(later) - maintain.parse_time(earlier)).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def resume_decision(conf: dict, state: dict, job: Job, at: str) -> tuple[str | None, str | None]:
+    """这一次接着上一次的会话，还是新开。返回（要接续的会话编号，新开的原因）：接续时原因是 None，新开时编号是 None。
+
+    原则（03-workbench.md 9.5）：接续只为省 token。缓存过期之后接续要把整段旧对话按全价重发，比新开更贵，
+    旧对话里还带着过时的文件内容，所以超过缓存保留时长就新开；退回、恢复之后新开；失败或超时的会话不接续。"""
+    if job.role not in (conf.get("resume_roles") or []) or job.role == "reviewer":
+        return None, "not_resumable"
+    last = state.get(job.key) or {}
+    fresh = (state.get("_fresh") or {}).get(job.change_id or "project")
+    ran = (last.get("last") or {}).get("started_at")
+    if fresh and ran and ran <= fresh["at"]:  # 上一次运行在退回、恢复之前（同一秒的也算，新开总是对的）：会话编号已经去掉了，写明为什么
+        return None, fresh["why"]
+    if not ran:
+        return None, "first"
+    if not last.get("session"):
+        return None, "unsaved"
+    if last.get("batch", []) != job.batch:  # 分批做的单元：换了一批任务就新开，接续会把上一批的内容带进来
+        return None, "batch"
+    window = resume_window(conf)
+    if window <= 0:
+        return None, "disabled"
+    gap = _seconds_between(last.get("ended_at") or "", at)
+    if gap is None or gap > window * 60:  # 没有结束时间的旧记录按超过了处理
+        return None, "expired"
+    return last["session"], None
+
+
+def running_sessions(project: Project, change_id: str) -> list[dict]:
+    """这个变更现在还在运行的会话（本机）：launch 在会话运行期间对 .aipm/agents/locks/<件事>.lock 加着锁，
+    这里试一下锁就知道。和调度锁一样只看本机，锁随进程结束自动释放。暂缓之后据此显示“收尾中”。"""
+    lock_dir = project.root / LOCAL_DIR / "locks"
+    if not lock_dir.is_dir():
+        return []
+    out = []
+    for path in sorted(lock_dir.glob(f"{change_id}_*.lock")):
+        with path.open("a+", encoding="utf-8") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                f.seek(0)
+                try:
+                    info = json.loads(f.read() or "{}")
+                except ValueError:
+                    info = {}
+                key = info.get("key") or path.stem
+                out.append({"key": key, "role": info.get("role"), "unit": info.get("unit"),
+                            "started_at": info.get("started_at"), "pid": info.get("pid")})
+                continue
+            fcntl.flock(f, fcntl.LOCK_UN)
+    return out
 
 
 def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
@@ -618,19 +731,23 @@ def launch(project: Project, job: Job) -> dict:
     slug = job.key.replace(":", "_")
     for d in ("locks", "prompts", "logs"):
         (base / d).mkdir(parents=True, exist_ok=True)
-    with (base / "locks" / f"{slug}.lock").open("w") as lock:
+    with (base / "locks" / f"{slug}.lock").open("a+", encoding="utf-8") as lock:  # 不用 w：没拿到锁时不能清掉正在运行的那一个写的内容
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"key": job.key, "skipped": "已有会话在处理这件事"}
+        lock.seek(0)
+        lock.truncate()
+        lock.write(json.dumps({"key": job.key, "role": job.role, "unit": job.unit, "started_at": now(), "pid": os.getpid()},
+                              ensure_ascii=False))
+        lock.flush()  # running_sessions 读它：暂缓之后显示还有哪些会话在收尾
         if job.action == "brief":  # 仲裁：先准备只含规格和测试的材料目录
             crs.brief(project.change(job.change_id), job.task)
-        # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档
-        # 审查的价值在于独立：reviewer 每次新开会话，不接续上一次（配置里列了也不接续）
+        # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档。接续只为省 token：
+        # 缓存过期了、退回或恢复了、上一次失败了就新开（resume_decision）。reviewer 每次新开（配置里列了也不接续）
         resumable = job.role in (conf.get("resume_roles") or []) and job.role != "reviewer"
         last = load_state(project).get(job.key) or {}
-        # 分批做的单元：换了一批任务就新开会话，不接着上一批的会话（一个会话装不下才分批，接续会把上一批的内容带进来）
-        previous = last.get("session") if resumable and last.get("batch", []) == job.batch else None
+        previous, fresh_reason = resume_decision(conf, load_state(project), job, now())
         billed = last.get("session_cost_usd") if previous else None  # 这个会话到上次为止的累计费用
         session = previous or str(uuid.uuid4())
         session_args = "--no-session-persistence" if not resumable else f"--resume {session}" if previous else f"--session-id {session}"
@@ -692,12 +809,14 @@ def launch(project: Project, job: Job) -> dict:
             text += "\n[会话没有启动起来：失败了，而且模型一个 token 都没有用。不算这个角色没有进展，也不算一次返工]\n"
         log.write_text(text, encoding="utf-8")
         progressed = fingerprint(project, job) != before
+        ended = now()
     return {"key": job.key, "role": job.role, "unit": job.unit, "batch": job.batch, "change_id": job.change_id,
             "exit": code, "timed_out": code is None,
             "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
-            "not_started": unstarted,
+            "ended_at": ended, "not_started": unstarted,
             "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
-            "session": session if resumable else None, "resumed": bool(previous), "quota": usage.get("quota"),
+            "session": session if resumable else None, "resumed": bool(previous), "fresh_reason": fresh_reason,
+            "quota": usage.get("quota"),
             "session_cost_usd": (billed if reported is None else reported) if resumable else None,
             "usage": "unreadable" if unread else "read", "usage_problem": unread,
             "cost_assumed_usd": usage.get("assumed_usd") if unread else None,
@@ -1163,17 +1282,24 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
     limit = settings(project).get("max_no_progress", 2)
     with maintain.project_lock(project):
         state = load_state(project)
-        entry = state.setdefault(job.key, {"runs": 0, "no_progress": 0})
+        entry = state.setdefault(job.key, {})
+        entry.setdefault("runs", 0)
+        entry.setdefault("no_progress", 0)
         entry["runs"] += 1
         if not result.get("not_started"):  # 没有启动起来的会话不算这件事没有进展（startup_check 另外记、另外提醒人）
             entry["no_progress"] = 0 if (result["ok"] and result["progressed"]) else entry["no_progress"] + 1
         entry["last"] = {k: result[k] for k in ("exit", "timed_out", "progressed", "log", "started_at")}
         entry.pop("session", None)  # 失败或超时的会话不接续，下次从头开始
         entry.pop("session_cost_usd", None)
+        entry.pop("ended_at", None)
         if job.unit:
             entry["batch"] = list(job.batch)
-        if result.get("session") and result["ok"]:
+        fresh = (state.get("_fresh") or {}).get(job.change_id or "project")
+        # 退回、恢复之前就开始了的会话（暂缓时还在收尾的那一个）：不留下会话编号，之后新开
+        before_fresh = bool(fresh and (result.get("started_at") or "") <= fresh["at"])  # 同一秒的也算：新开总是对的
+        if result.get("session") and result["ok"] and not before_fresh:
             entry["session"] = result["session"]
+            entry["ended_at"] = result.get("ended_at") or now()  # 接续只在缓存保留时长之内（resume_decision）
             if result.get("session_cost_usd") is not None:
                 entry["session_cost_usd"] = result["session_cost_usd"]
         if result.get("cost_usd"):
@@ -1223,7 +1349,7 @@ def log_event(project: Project, type: str, job: Job | None = None, **fields) -> 
 
 
 def _session_fields(project: Project, job: Job, result: dict) -> dict:
-    fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "seconds", "turns", "cost_usd", "tokens",
+    fields = {k: result.get(k) for k in ("ok", "exit", "timed_out", "progressed", "resumed", "fresh_reason", "seconds", "turns", "cost_usd", "tokens",
                                          "quota", "quota_used", "model", "model_configured", "effort", "lane", "stage", "log",
                                          "usage", "usage_problem", "cost_assumed_usd", "guarded", "isolation", "not_started")}
     if job.change_id:

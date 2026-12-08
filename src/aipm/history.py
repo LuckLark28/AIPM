@@ -786,6 +786,10 @@ def describe(e: dict) -> str:
         return f"上报问题 {e.get('question')}" + (f"（{e.get('stage')} 阶段）" if e.get("stage") else "") + f"：{e.get('text')}"
     if t == "answer":
         return f"回答 {e.get('question')}：{e.get('text')}"
+    if t == "suspend":
+        return f"人主动暂缓（暂缓之前是 {e.get('before')}）" + tail
+    if t == "unsuspend":
+        return f"从暂缓恢复，回到暂缓之前的状态 {e.get('before')}" + tail
     if t == "open_question":
         return f"回答待定问题 {e.get('question')}（{e.get('stage')} 阶段）：{e.get('text')} → {e.get('answer')}"
     if t == "flaky":

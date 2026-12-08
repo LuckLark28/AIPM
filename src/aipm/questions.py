@@ -71,6 +71,11 @@ def unanswered(change: Change) -> list[dict]:
 
 def state_problem(status: dict) -> str | None:
     """变更现在能不能回答待定问题：只在 plan、design 阶段等待审批时。"""
+    from . import handoff  # 避免循环导入
+    if handoff.suspended(status):
+        p = handoff.suspended(status)
+        return (f"已暂缓（{p.get('by') or '人'} 叫停：{p.get('quote')}），暂缓期间不能回答待定问题。"
+                f"先 aipm resume 回到暂缓之前的状态（{p.get('from')}），再回答")
     if status["state"] != "awaiting_approval" or status["stage"] not in STAGES:
         return (f"现在是 {status['stage']} / {status['state']}。待定问题只在 plan、design 阶段等待审批时回答"
                 "（出阶段时还有问题，引擎转给人；批准之前要答完）")
