@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from . import develop, docs, lanes, md, permissions, units
-from .repo import parse_yaml, AipmError, Change, GitFailure, git, load_yaml, now, schema_errors, sha256
+from .repo import parse_yaml, AipmError, Change, GitFailure, git, load_yaml, now, origin_commit, schema_errors, sha256
 
 # 各阶段审批时要记录哈希的产物
 STAGE_ARTIFACTS = {
@@ -605,7 +605,8 @@ def _undeclared_dependency_changes(change: Change, tip: str) -> list[str]:
     manifests = permissions.named(change.project.config, "dependency_manifests")
     if not manifests or lanes.declared_dependencies(change):
         return []  # 没配置清单文件，或方案里已声明新增依赖
-    r = develop._git_ok(change.workspace, "diff", "--name-only", "-z", change.status["baseline_commit"], tip)
+    # 从起点算（repo.origin_commit）：退回再回来时第一轮改的依赖清单也算，合进来的主干的改动不算
+    r = develop._git_ok(change.workspace, "diff", "--name-only", "-z", origin_commit(change.status), tip)
     touched = [f for f in r.stdout.split("\0") if f and permissions.matches(f, manifests)]
     return [f"tech-plan 声明没有新增外部依赖，但依赖清单被改动了：{f}。新增依赖需要通过变更请求补进方案" for f in touched]
 

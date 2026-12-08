@@ -22,7 +22,7 @@ import json
 import re
 
 from . import docs, permissions, units
-from .repo import AipmError, Change, git, load_yaml, now, yaml_text
+from .repo import AipmError, Change, git, load_yaml, now, origin_commit, yaml_text
 
 LEVELS = ("阻断", "建议")
 VERDICTS = {"pass": "满足", "fail": "不满足"}
@@ -509,7 +509,7 @@ def task_lines(change: Change, kind: str) -> list[str]:
            "依据写文件和位置（例如 src/x.py:12）、测试编号或条目编号，漏一条这一轮就结束不了："]
     out += [f"{i}：{t[:300]}" for i, t in items(change, kind)]
     if kind == "code":
-        base = change.status.get("baseline_commit")
+        base = origin_commit(change.status)  # 从起点算：退回再回来时包括第一轮的实现
         if base:
             out.append(f"这次变更的全部改动：git diff {base[:12]} HEAD（实现、测试都在变更的工作区里）")
         found = units.with_tasks(change.trace)

@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 
 from . import permissions, units
-from .repo import Change, Project, git, now
+from .repo import Change, Project, git, now, origin_commit
 
 DEFAULTS = {"reruns": 2, "max_seconds": 900, "max_per_test": 2}
 WHOLE = "*"  # 没有逐个用例的结果时，记录里的“测试”
@@ -99,7 +99,7 @@ def _own(change: Change, key: str, path: str | None, match=None) -> tuple[bool |
             return True, r.qid, found.id if found else None
     if path is None:
         return None, owned[0].qid if owned else None, None
-    base = change.status.get("baseline_commit")
+    base = origin_commit(change.status)  # 从起点算：退回再回来时第一轮改过的文件也是这次变更的
     diff = git(change.workspace, "diff", "--name-only", "-z", base, "HEAD") if base else None
     if diff is None:  # 判定不了这次变更改过哪些文件：分不清，不能当成“以前的测试”放过（审查报告 G6）
         return None, None, None

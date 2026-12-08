@@ -438,6 +438,16 @@ class Project:
         raise AipmError(f"有多个进行中的变更（{', '.join(active)}），请用 --change 指定，或在那个变更的工作区里运行。")
 
 
+def origin_commit(status: dict) -> str | None:
+    """“没有这次变更的代码”从哪个提交算（起点，02-engine.md 第 6 节“起点和基准”）：所有“对照改动之前”的判断都用它
+    （V7 摆出改动之前的代码、变异检查看这次改过的行、V8、V6、偶发失败分这次改过的文件、代码审查的改动范围）。
+
+    第一次进入 develop 时记下，退回上游、再进入 develop 都不变，只随合进变更分支的主干移动（workspace.follow_trunk）。
+    baseline_commit 是这一轮开发的基准（每次进入 develop 重设），给工作区从哪里切出、V4、V5 用。
+    没有这个字段的旧状态文件用 baseline_commit，和以前一样。"""
+    return status.get("origin_commit") or status.get("baseline_commit")
+
+
 @dataclass
 class Change:
     project: Project

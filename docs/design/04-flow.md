@@ -104,7 +104,7 @@ flowchart TD
     HUMAN -->|"approve"| CLEAN
     HUMAN -.->|"reject"| FIX
     CLEAN -->|"否"| COMMIT["拒绝推进，列出未提交的文件"]
-    CLEAN -->|"是"| DEV(["进入 develop<br/>记录 baseline 提交"])
+    CLEAN -->|"是"| DEV(["进入 develop<br/>记录这一轮的 baseline 提交<br/>（第一次进入时也记下起点）"])
 ```
 
 ## 5. develop 内部：三个角色并行

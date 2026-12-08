@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import permissions
-from .repo import Change, git
+from .repo import Change, git, origin_commit
 
 RANK = {"passed": 0, "skipped": 1, "failed": 2}
 # 用例名里的唯一编号（审查报告 G3）：变更号加测试编号，例如 test_chg0007_ts01_…、“CHG-0007:TS-01 …”。整个项目的历史里只指一个测试
@@ -268,12 +268,13 @@ def run(change: Change, cwd: Path, paths: list[str], reuse: bool = True, where: 
 
 
 def without_the_change(change: Change, dest: Path) -> bool:
-    """在 dest 里摆出“没有这次改动的代码”：变更工作区 HEAD 的全部内容，但实现代码（paths.src）退回到进入 develop 时的样子。
+    """在 dest 里摆出“没有这次改动的代码”：变更工作区 HEAD 的全部内容，但实现代码（paths.src）退回到起点（repo.origin_commit）的样子：
+    这次变更开始写实现之前，退回上游再回到 develop 也不变（不含第一轮的实现），合进来的主干跟着移（含主干新来的实现）。
 
-    只导出需要的（审查报告 G5）：HEAD 导出一份完整的；进入 develop 时的那一份只导出实现代码，不再整个导出第二份。"""
+    只导出需要的（审查报告 G5）：HEAD 导出一份完整的；起点的那一份只导出实现代码，不再整个导出第二份。"""
     from . import checks  # 避免循环导入
 
-    project, root, base = change.project, change.workspace, change.status["baseline_commit"]
+    project, root, base = change.project, change.workspace, origin_commit(change.status)
     src = permissions.named(project.config, "src")
     if not checks.export(project, root, "HEAD", dest, change=change, purpose="V7 当前的提交"):
         return False
@@ -281,7 +282,7 @@ def without_the_change(change: Change, dest: Path) -> bool:
         if rel and permissions.matches(rel, src):
             (dest / rel).unlink(missing_ok=True)
     old = [rel for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", base) or "").split("\0") if rel and permissions.matches(rel, src)]
-    return checks.export(project, root, base, dest, paths=old, change=change, purpose="V7 进入 develop 时的实现代码")
+    return checks.export(project, root, base, dest, paths=old, change=change, purpose="V7 起点的实现代码")
 
 
 def times(change: Change) -> int:
@@ -365,8 +366,8 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
     if not (config.get("commands") or {}).get("test_report"):
         return "fail", ["aipm.yaml 没有配置 commands.test_report，无法逐个核对登记的测试。配置它，或在 test_evidence.skip 里写明放弃"]
     root = change.workspace
-    if not change.status.get("baseline_commit") or git(root, "rev-parse", "--git-dir") is None:
-        return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法摆出改动之前的代码"]
+    if not origin_commit(change.status) or git(root, "rev-parse", "--git-dir") is None:
+        return "fail", ["没有起点（origin_commit、baseline_commit）或不在 git 仓库里，无法摆出改动之前的代码"]
 
     paths = list(dict.fromkeys(t["path"] for t in tests))
     head = git(root, "rev-parse", "HEAD")
@@ -392,7 +393,7 @@ def check(change: Change, suite_passed: bool | None = None, findings: list[dict]
         with tempfile.TemporaryDirectory(prefix="aipm-baseline-") as tmp:
             tree = Path(tmp) / "tree"
             if not without_the_change(change, tree):
-                return "fail", ["摆不出改动之前的代码：变更的工作区或 baseline_commit 的提交读不到"]
+                return "fail", ["摆不出改动之前的代码：变更的工作区或起点的提交读不到"]
             befores, error = repeat(change, tree, paths, times(change), where="改动之前的代码")
         if befores is None:
             return "fail", ["在改动之前的代码上运行测试：" + error]
@@ -440,8 +441,9 @@ def mutation_settings(change: Change) -> tuple[str, float, str]:
 
 
 def changed_sources(change: Change) -> dict[str, list[int]]:
-    """这次变更动过的实现文件（paths.src，现在还在的）和它们在现在的版本里改过的行号。只删了内容的文件，行号是空的。"""
-    root, base = change.workspace, change.status["baseline_commit"]
+    """这次变更动过的实现文件（paths.src，现在还在的）和它们在现在的版本里改过的行号。只删了内容的文件，行号是空的。
+    从起点算（repo.origin_commit）：退回再回来时第一轮改过的行也算，合进来的主干的改动不算。"""
+    root, base = change.workspace, origin_commit(change.status)
     src = permissions.named(change.project.config, "src")
     names = [f for f in (git(root, "diff", "--name-only", "-z", "--diff-filter=AMR", base, "HEAD") or "").split("\0")
              if f and permissions.matches(f, src)]
@@ -540,17 +542,17 @@ def check_delivered(change: Change) -> tuple[str, list[str]]:
     V7 只核对这次变更自己登记的测试。一个变更的任务范围常常包含以前的测试文件（行为变了，旧断言要跟着改），
     它把旧文件掏空或删掉，测试命令照样通过，V7 也看不到。这里只看被这次变更动过的旧测试文件：
     没动过的丢不了测试，动过的每个文件单独跑一遍，旧测试的用例必须还在、通过、没有被跳过。
-    只核对这次变更的起点里已经有的测试文件：和它同时进行、比它先发布的变更交付的测试，它的分支上还没有，
-    要等它跟上主干之后由 R1 的完整回归覆盖。"""
+    只核对这次变更的起点（repo.origin_commit）里已经有的测试文件：和它同时进行、比它先发布的变更交付的测试，它的分支上还没有，
+    要等它跟上主干之后由 R1 的完整回归覆盖（退回上游期间跟上了主干的，起点随之移动，那些测试也在起点里了）。"""
     config = change.project.config
     if (config.get("test_evidence") or {}).get("skip"):
         return "skip", ["配置里放弃了逐个核对登记的测试（test_evidence.skip）"]
     earlier = delivered_tests(change)
     if not earlier:
         return "pass", ["以前的变更没有登记过测试"]
-    root, base = change.workspace, change.status.get("baseline_commit")
+    root, base = change.workspace, origin_commit(change.status)
     if not base or git(root, "rev-parse", "--git-dir") is None:
-        return "fail", ["没有 baseline_commit 或不在 git 仓库里，无法判断这次变更动过哪些测试文件"]
+        return "fail", ["没有起点（origin_commit、baseline_commit）或不在 git 仓库里，无法判断这次变更动过哪些测试文件"]
     # -z：路径原样输出（不加引号转义，非 ASCII 的文件名也对得上）。base 读不到时判定不了，不能当成“没动过”
     touched_out = git(root, "diff", "--name-only", "-z", base, "HEAD")
     listed = git(root, "ls-tree", "-r", "-z", "--name-only", base)

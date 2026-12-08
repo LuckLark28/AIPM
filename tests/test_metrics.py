@@ -78,6 +78,43 @@ def test_visits_split_human_wait_and_suspended_time():
     assert (architect["total"], architect["ended_at"]) == (12 * 3600, t(6, 15))
 
 
+def rereview(at: str, event: str, cid: str = "CHG-0001") -> dict:
+    """先签名后审查（02-engine.md 16.1）的流转记录：signed、effective、voided。"""
+    return {"v": 2, "at": at, "type": "rereview", "change": cid, "event": event, "stage": "design", "review": "spec"}
+
+
+def test_time_signed_and_waiting_for_rereview_is_not_human_wait():
+    """签名之后、重新审查有结论之前，状态仍是等审批，但人没有事要做：这段单独算，不算等人。签名到生效。"""
+    rows = flow("CHG-0001", (t(1), "created", place("design", "in_progress")), (t(2), "transition", place("design", "awaiting_approval")))
+    rows += [rereview(t(2, 3), "signed"), rereview(t(2, 5), "effective")]
+    rows += flow("CHG-0001", (t(2, 5), "transition", place("architect", "in_progress")), (t(3), "transition", place("architect", "done")))
+    design, _ = metrics.visits(rows, "CHG-0001")
+    assert (design["total"], design["human_wait"], design["rereview"], design["suspended"]) == (86400 + 5 * 3600, 3 * 3600, 2 * 3600, 0)
+    assert design["waits"] == [{"state": "awaiting_approval", "seconds": 3 * 3600, "end": t(2, 3)}]
+    found = next(r for r in metrics.flow_times(rows, ["CHG-0001"]) if r["stage"] == "design")
+    assert found["rereview_wait_seconds"] == {"count": 1, "median": 7200, "max": 7200}
+    assert found["human_wait_seconds"]["max"] == 3 * 3600
+
+
+def test_a_voided_signature_puts_the_wait_back_on_the_human():
+    """签名到作废（审查没通过）：作废之后人又有事要做了，从作废起算回等人。"""
+    rows = flow("CHG-0001", (t(1), "created", place("design", "in_progress")), (t(2), "transition", place("design", "awaiting_approval")))
+    rows += [rereview(t(2, 1), "signed"), rereview(t(2, 3), "voided")]
+    rows += flow("CHG-0001", (t(2, 6), "transition", place("architect", "in_progress")), (t(3), "transition", place("architect", "done")))
+    design, _ = metrics.visits(rows, "CHG-0001")
+    assert (design["human_wait"], design["rereview"]) == (3600 + 3 * 3600, 2 * 3600)
+    assert [w["seconds"] for w in design["waits"]] == [3600, 3 * 3600]  # 签名前一次、作废后一次
+
+
+def test_leaving_awaiting_approval_ends_the_rereview_wait_even_without_its_record():
+    """离开等审批时签名一定作废（16.1）；即使缺了作废那一条，之后暂停的时间照样算等人。"""
+    rows = flow("CHG-0001", (t(1), "created", place("design", "awaiting_approval")))
+    rows += [rereview(t(1, 1), "signed")]
+    rows += flow("CHG-0001", (t(1, 2), "transition", place("design", "blocked")), (t(1, 5), "transition", place("architect", "in_progress")))
+    [design] = metrics.visits(rows, "CHG-0001")
+    assert (design["human_wait"], design["rereview"]) == (3600 + 3 * 3600, 3600)
+
+
 def test_cancelled_and_unfinished_visits_are_not_counted():
     rows = flow("CHG-0002", (t(1), "created", place("plan", "in_progress")), (t(2), "transition", place("plan", "cancelled")))
     rows += flow("CHG-0003", (t(1), "created", place("plan", "in_progress")), (t(2), "transition", place("plan", "awaiting_approval")))

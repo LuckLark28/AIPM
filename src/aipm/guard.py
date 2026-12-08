@@ -183,6 +183,11 @@ class Who:
         self.read_roots = [real(self.project.root)] if self.candidate or self.draft else []
         self.read_excluded = [real(self.project.root / ".aipm"), real(self.project.state_root), real(self.project.worktrees_root)]
 
+    @property
+    def read_only(self) -> bool:
+        """develop、deploy 暂停时的讨论（第 30 节）：只读，不能提交、不能改文件，也不能运行项目配置的命令（判断不了它们写不写）。"""
+        return permissions.read_only_discussion(self.project, self.change_id, self.discussion)
+
     def readable(self, path: Path) -> bool:
         if self.inside(path):
             return True
@@ -448,6 +453,9 @@ def _segment(who: Who, words: list[tuple[str, bool]], cwds: list[Path]) -> list[
         _git(who, args, cwds)
         return cwds
     argv = [prog, *args]
+    if who.read_only:  # 项目配置的命令（测试、构建……）会不会写文件判断不了：只读的讨论里一律不运行
+        raise Refused(f"{prog}：这次讨论只读（02-engine.md 30.5），只能运行 aipm 的只读命令、git 的只读子命令（status、diff、log、show……）"
+                      "和 cd、pwd、echo。项目配置的命令可能写文件，不运行。读文件用 Read、Glob、Grep 工具")
     # 配置里的通配符也会匹配 ../：匹配上的词和后面的参数一样要在工作区里
     in_workspace = lambda rest: _paths(who, [a for a in rest if not a.startswith("-")] + [a.split("=", 1)[1] for a in rest if "=" in a], cwds)
     quick = quick_check(who.project, who.role).split()
@@ -589,6 +597,8 @@ def _git(who: Who, args: list[str], cwds: list[Path]) -> None:
     if sub not in GIT:
         raise Refused(f"git {sub} 不在放行的清单里：不能改配置、动别的分支和工作区、推送、拉取、暂存（stash）、合并、动 worktree、"
                       "执行钩子或外部程序。" + _allowed_text(who))
+    if sub in GIT_WRITE and who.read_only:
+        raise Refused(f"git {sub}：这次讨论只读（02-engine.md 30.5），不能提交、改历史或改文件。只能用 git 的只读子命令（status、diff、log、show……）")
     if sub in GIT_WRITE and not ((who.project.config.get("roles") or {}).get(who.role) or {}).get("write"):
         # 不写文件的角色（reviewer、arbiter、triager）也不提交、不改历史：它们的结论走 aipm 命令
         raise Refused(f"{who.role} 不写文件，也不能用 git {sub}。你的结论用 aipm 命令提交（aipm review、aipm cr、aipm candidate）。")

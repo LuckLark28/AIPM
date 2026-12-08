@@ -95,7 +95,15 @@ def _enter_stage(change: Change, status: dict, stage: str) -> list[str]:
             shown = "、".join(dirty[:8]) + (f" 等 {len(dirty)} 个文件" if len(dirty) > 8 else "")
             raise AipmError("进入 develop 前，上游文档和契约必须已提交：三个开发工作区都从变更工作区的这个提交检出，"
                             f"未提交的内容它们看不到。\n  在 {change.workspace} 里未提交：{shown}")
+        previous = status.get("baseline_commit")
         status["baseline_commit"] = git(change.workspace, "rev-parse", "HEAD") if change.project.uses_git else None
+        # 起点（“没有这次变更的代码”）：第一次进入 develop 时记下，退回再进入时不变（02-engine.md 第 6 节“起点和基准”）。
+        # 没有这个字段、又进入过 develop 的旧状态文件，取上一轮的 baseline_commit：那时还没有上一轮的实现
+        if not status.get("origin_commit"):
+            status["origin_commit"] = previous or status["baseline_commit"]
+        moved = workspace.follow_trunk(change, status)  # 退回期间合进来的主干（引擎跟上的，或人解决冲突时自己合并的）
+        if moved:
+            notes.append(moved)
         status.pop("rework", None)
         status.pop("merged", None)
         status.pop("merges", None)
@@ -538,8 +546,10 @@ def cmd_status(args) -> int:
     # 状态文件之外的两项（只在输出里，不写进状态）：是不是被人主动暂缓着，这个变更现在还有哪些会话在本机运行（暂缓之后的“收尾中”）
     running = {c.id: agents.running_sessions(project, c.id) for c in changes}
     talking = {c.id: discuss.active(project, c.id) for c in changes}  # 讨论开着（第 30 节）：本机的标记，过期了不算
-    out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id], "discussion": talking[c.id]}
-                for c, s in zip(changes, rows)]
+    # 现在能不能开讨论、和哪个角色、是不是只读（30.2，暂停着时也能讨论）：和 aipm discuss --check 同一套判断
+    offers = {c.id: discuss.offer(project, c.id) if s["state"] not in ("done", "cancelled") else None for c, s in zip(changes, rows)}
+    out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id], "discussion": talking[c.id],
+                 "discuss": offers[c.id]} for c, s in zip(changes, rows)]
     lines = []
     for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
@@ -569,6 +579,10 @@ def cmd_status(args) -> int:
         if paused:
             line += f"\n          交给人：{paused['gate']}（提醒 {paused['signal']}）" + (f"。原话：{paused['quote'][:300]}" if paused["quote"] else "")
             line += "".join(f"\n            可以运行：{c}" for c in paused["commands"])
+            offer = offers[c.id] or {}
+            if offer.get("allowed"):
+                line += (f"\n            先和 AI 讨论再决定：aipm discuss {c.id}（{offer['role']}"
+                         + ("，只读" if offer["read_only"] else "，可以改这个阶段的文档") + "）")
         for q in s.get("questions") or []:
             a = q.get("answer")
             line += (f"\n          上报 {q['id']}（{q['role']}，{q['stage']} 阶段，{q['at']}）：{q['text'][:300]}"
@@ -1506,6 +1520,7 @@ def cmd_cr_brief(args) -> int:
 
 def cmd_cr_arbitrate(args) -> int:
     change = Project(find_project_root()).resolve_change(args.change)
+    discuss.refuse_if_open(change.project, change.id, "裁决测试争议")  # 裁决会让变更离开暂停（第 30 节）
     by, _ = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "arbitrate",
                                                         "verdict": args.verdict, "reasoning": args.reasoning})
     c, notes = crs.arbitrate(change, args.cr, verdict=args.verdict, cited=args.cite or [],
@@ -1522,6 +1537,7 @@ def cmd_cr_resolve(args) -> int:
                         f"例如 aipm cr resolve {args.cr} {'--accept' if args.accept else '--reject'} --reason \"<理由>\"")
     args.reason = reason
     change = Project(find_project_root()).resolve_change(args.change)
+    discuss.refuse_if_open(change.project, change.id, "裁决变更请求")  # 裁决会让变更离开暂停或退回上游（第 30 节）
     by, signed = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "resolve",
                                                              "accept": args.accept, "reason": args.reason})
     c, notes = crs.resolve(change, args.cr, accept=args.accept, reason=args.reason, by=by, signed=signed,
@@ -1573,9 +1589,12 @@ def cmd_test_result(args) -> int:
     return 0
 
 
-def _human_change(args, action: str, **payload) -> tuple[Change, str]:
+def _human_change(args, action: str, wait: str | None = None, **payload) -> tuple[Change, str]:
+    """人的命令：拒绝 agent，确定变更，签名。wait：讨论开着时不做（先结束讨论，第 30 节），值是给人看的“现在不能 …”。"""
     _refuse_agents()
     change = Project(find_project_root()).resolve_change(args.change)
+    if wait:
+        discuss.refuse_if_open(change.project, change.id, wait)
     return change, signing.human(change.project, args, action, {"change": change.id, **payload})[0]
 
 
@@ -2704,6 +2723,10 @@ def _catch_up(change: Change) -> dict:
     合并之后没通过的项按归属分（owners.route）：归人的（例如测试或契约一致性 R1、R2，是两个各自通过了闸门的变更合在一起出的问题，
     哪个角色都修不了）直接交给人；归这个阶段的角色的照常留给它（调度器下一轮启动它时写进任务说明），审批时也会重新核对。"""
     note = workspace.catch_up(change)
+    if workspace.follow_trunk(change, dict(change.status)):  # 进入过 develop 的（退回上游、或在 deploy）：起点跟着合进来的主干移
+        with history.because("跟上主干"), change.locked_status() as status:
+            moved = workspace.follow_trunk(change, status)
+        note += f"；{moved}" if moved else ""
     stage = change.status["stage"]
     with history.gate_purpose("catch_up"):
         results = gates.run(change, stage)
@@ -2865,13 +2888,14 @@ def _metrics_text(data: dict) -> str:
         v = d["verdicts"]
         lines.append(f"  共 {d['disputes']} 个：实现错 {v['code_wrong']}，测试错 {v['test_wrong']}，规格有歧义 {v['spec_ambiguous']}，"
                      f"判断不了 {v['undecided']}，还没结论 {v['pending']}；转人 {d['escalated_to_human']}；测试错的比例 {pct(d['test_wrong_rate'])}")
-    lines.append("\n各通道各阶段的流转时间（走完的每一段；等人的时间单独列，暂缓的时间另算）：")
+    lines.append("\n各通道各阶段的流转时间（走完的每一段；等人的时间单独列，暂缓、已签名等重新审查的时间另算）：")
     if data["flow_times"] is None:
         lines.append(f"  没法算：{data['missing']['flow_times']}")
     else:
         for r in data["flow_times"]:
             lines.append(f"  {r['lane']} / {r['stage']}：{r['visits']} 段；总时长 {span(r['total_seconds'])}；等人 {span(r['human_wait_seconds'])}"
-                         + (f"；暂缓 {span(r['suspended_seconds'])}" if r["suspended_seconds"]["max"] else ""))
+                         + (f"；暂缓 {span(r['suspended_seconds'])}" if r["suspended_seconds"]["max"] else "")
+                         + (f"；已签名等重新审查 {span(r['rereview_wait_seconds'])}" if r["rereview_wait_seconds"]["max"] else ""))
     lc = data["lane_changes"]
     lines.append("\n通道变化：")
     if lc is None:
@@ -3296,7 +3320,7 @@ def cmd_lane_verify(args) -> int:
 
 def cmd_lane_set(args) -> int:
     """人工指定通道。这是降级的唯一途径。"""
-    change, by = _human_change(args, "lane", lane=args.lane, reason=args.reason)
+    change, by = _human_change(args, "lane", wait="改通道", lane=args.lane, reason=args.reason)
     if args.lane not in change.project.lanes:
         raise AipmError(f"lanes.yaml 里没有通道 {args.lane}。")
     with change.locked_status() as status:
@@ -3311,7 +3335,7 @@ def cmd_lane_set(args) -> int:
 
 def cmd_regress(args) -> int:
     """人工把变更退回到更早的阶段。熔断后用它退回 architect。"""
-    change, by = _human_change(args, "regress", to=args.to, reason=args.reason)
+    change, by = _human_change(args, "regress", wait="退回", to=args.to, reason=args.reason)
     with change.locked_status() as status:
         if status["state"] in ("done", "cancelled"):
             raise AipmError(f"{change.id} 已经是 {status['state']}。")
@@ -3358,7 +3382,9 @@ def cmd_suspend(args) -> int:
 def cmd_resume(args) -> int:
     """人工解除暂停，让变更在当前阶段继续。人主动暂缓的变更走另一条路（_resume_suspended）：回到暂缓之前的状态，什么计数都不清。"""
     _refuse_agents()
-    if handoff.suspended(Project(find_project_root()).resolve_change(args.change).status):
+    found = Project(find_project_root()).resolve_change(args.change)
+    discuss.refuse_if_open(found.project, found.id, "恢复")  # 讨论开着时不恢复（第 30 节）：暂缓、取消随时能做
+    if handoff.suspended(found.status):
         return _resume_suspended(args)
     change, by = _human_change(args, "resume", reason=args.reason)
     with change.locked_status() as status:
@@ -3522,6 +3548,7 @@ def cmd_answer(args) -> int:
     if args.question.startswith("SIG-"):
         return _answer_project(args, project, text)
     change = project.resolve_change(args.change)
+    discuss.refuse_if_open(project, change.id, "回答上报的问题")  # 回答会让变更离开暂停（第 30 节）
     if handoff.suspended(change.status):  # 暂缓期间这个事项不等人处理；恢复后问题照旧等人回答
         raise AipmError(handoff.suspended_hint(change.id, change.status) + "。上报的问题在恢复之后回答")
     q = next((q for q in change.status.get("questions") or [] if q["id"] == args.question), None)

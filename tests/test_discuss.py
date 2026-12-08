@@ -8,6 +8,9 @@ aipm discuss 作为子进程运行：标准输入、标准输出一行一个 JSO
 - 不带来新权限：agent 不能运行 aipm discuss；会话里只能运行只读的 aipm 命令；只有讨论开着时这个阶段的角色才能改等审批的文档，
   已签名在等重新审查时不行；草稿、候选只能写自己的目录。改了审查过的内容照样作废，走“先签名后重新审查”。
 - 拒绝：等重新审查、暂缓、结束、有后台会话在跑、已经有讨论开着、阶段进行中。
+- 暂停着（交给人处理）的变更各阶段都能讨论：plan、design、architect 用这个阶段的角色、能改这个阶段的文档；develop 用 architect、
+  deploy 用 releaser，只读（什么都不能写、不能提交、不能运行项目配置的命令）。暂缓、因为费用上限暂停的不行。讨论开着时
+  恢复、退回、回答、裁决都等它结束，暂缓、取消不等。
 - 互斥：讨论开着时调度器不启动这个阶段的角色、不做引擎动作；标记带时限，过期了不算；正常结束时清掉。
 - 记账：讨论的花费计入变更的费用上限，到了上限就停下；草稿、候选的先记在项目上，建变更时转过去。
 """
@@ -19,17 +22,19 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from aipm import agents, cachecost, cli, discuss, guard, history, permissions, reqdoc
+from aipm import agents, cachecost, cli, cr, discuss, guard, handoff, history, permissions, reqdoc
 from aipm.repo import Project
 from conftest import INTENT_BODY
 from test_candidate_docs import a_candidate, draft_candidate
-from test_develop import CHG, DevWorkspace, git
+from test_deploy import deploying  # noqa: F401
+from test_develop import CHG, DevWorkspace, dev, git, started  # noqa: F401
 from test_dispatch import AIPM, SRC, planned, use_agents
 from test_draft import fill, new_draft, run_json
 from test_lanes import repo
@@ -588,6 +593,210 @@ def test_human_commands_wait_for_the_discussion_to_end(proj):
     finally:
         m.release()
     assert run_json(proj, "draft", "list")[1]["drafts"][0]["discussion"] is None
+
+
+# ---------- 暂停着的变更（交给人处理，02-engine.md 30.2、30.5） ----------
+
+def pause(ws, gate: str = handoff.MERGE, quote: str = "src/a.py 冲突") -> None:
+    handoff.pause(Project(ws.root), CHG, "测试：合并冲突", gate=gate, quote=quote,
+                  commands=[f"aipm develop merge --change {CHG}", f"aipm resume --change {CHG} --reason \"<怎么解决的>\""])
+
+
+def offered(ws) -> dict:
+    """aipm status --json 里这个变更的 discuss：现在能不能开讨论、和谁、是不是只读。"""
+    code, out = ws.run("status", "--json", "--change", CHG)
+    assert code == 0, out
+    return json.loads(out)["changes"][0]["discuss"]
+
+
+def configure_commands(ws, **by_role: list[str]) -> None:
+    """agents.bash 里给角色配命令（项目配置的命令：测试、构建、检查……）。"""
+    config = ws.root / "aipm.yaml"
+    text = config.read_text(encoding="utf-8")
+    for role, cmds in by_role.items():
+        line = f"    {role}: {json.dumps(cmds, ensure_ascii=False)}"
+        old = next((l for l in text.splitlines() if l.startswith(f"    {role}: []")), None)  # 模板里已经有这个角色（空的）
+        text = text.replace(old, line, 1) if old else text.replace("  bash:\n", f"  bash:\n{line}\n", 1)
+    config.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("stage, role, doc", [("plan", "planner", "intent.md"), ("design", "designer", "spec.md"),
+                                              ("architect", "architect", "tech-plan.md")])
+def test_a_paused_plan_design_or_architect_is_discussed_with_the_stage_role_who_may_edit_its_document(ws, stage, role, doc):
+    {"plan": lambda: None, "design": ws.to_design, "architect": ws.to_architect}[stage]()
+    use_discussion(ws)
+    if stage != "plan":
+        assert "进行中" in check(ws, CHG)[1]["reason"]  # 进行中照旧：由调度器启动的角色推进
+    pause(ws)
+    code, data = check(ws, CHG)
+    assert code == 0 and (data["role"], data["stage"], data["read_only"]) == (role, stage, False)
+    assert offered(ws) == {"allowed": True, "role": role, "stage": stage, "read_only": False, "reason": None}
+    project = Project(ws.root)
+
+    def write(discussion, who=role) -> bool:
+        return permissions.decide(project, ws.work, who, CHG, None, ws.dir / doc, discussion=discussion).allowed
+
+    assert not write(None) and not write(False)  # 后台会话照旧：暂停着，文档冻结
+    assert write(True)  # 讨论开着时这个阶段的角色可以改
+    assert not write(True, "reviewer")
+    # 人主动暂缓之后：不能讨论，守卫也不放行
+    assert ws.run("suspend", "--reason", "先停一下", "--by", "alice", "--change", CHG)[0] == 0
+    code, data = check(ws, CHG)
+    assert code == 2 and "暂缓" in data["reason"] and not write(True)
+    assert offered(ws)["allowed"] is False
+
+
+def test_a_paused_develop_is_discussed_with_the_architect_read_only(started, monkeypatch, talks):
+    ws = started
+    use_discussion(ws)
+    configure_commands(ws, architect=["make lint"])
+    code, data = check(ws, CHG)
+    assert code == 2 and "没有可以讨论的角色" in data["reason"]  # develop 进行中照旧不能讨论
+    project = Project(ws.root)
+    plan = ws.dir / "tech-plan.md"
+    unit = next(p for p in project.worktrees_root.joinpath(CHG).iterdir() if p.name != "change")
+    # architect 平常能写的：有已采纳、待落实的 L1、L2 变更请求时，develop 阶段改变更工作区里的 tech-plan
+    monkeypatch.setattr(cr, "accepted_level", lambda change: 2)
+
+    def write(target: Path, discussion=None) -> bool:
+        return permissions.decide(project, ws.work, "architect", CHG, None, target, discussion=discussion).allowed
+
+    def who(discussion=None) -> guard.Who:
+        return guard.Who(project, "architect", CHG, None, ws.work, ws.work, discussion=discussion)
+
+    assert write(plan)
+    assert guard.decide_bash(who(), "git commit -m x") is None and guard.decide_bash(who(), "make lint") is None
+    pause(ws)
+    code, data = check(ws, CHG)
+    assert code == 0 and (data["role"], data["stage"], data["read_only"]) == ("architect", "develop", True)
+    assert offered(ws) == {"allowed": True, "role": "architect", "stage": "develop", "read_only": True, "reason": None}
+    assert write(plan)  # 讨论之外照旧
+    # 讨论里什么都不能写：变更的工作区、主检出、单元的工作区、项目之外；只有系统临时目录可以
+    for target in (plan, ws.dir / "notes.md", ws.work / "src" / "app.py", ws.root / "aipm.yaml", ws.root / "src" / "app.py",
+                   unit / "src" / "app.py", Path.home() / "aipm-scratch.txt"):
+        assert not write(target, True), target
+    assert "只读" in permissions.decide(project, ws.work, "architect", CHG, None, plan, discussion=True).reason
+    assert write(Path(tempfile.gettempdir()) / "aipm-scratch.txt", True)
+    assert not permissions.decide(project, unit, "architect", CHG, None, unit / "src" / "app.py", discussion=True).allowed
+    # Bash：不能提交、不能运行项目配置的命令；只读的 git、aipm 命令照常
+    assert "只读" in guard.decide_bash(who(True), "git commit -m x")
+    assert guard.decide_bash(who(True), "git add -A") and guard.decide_bash(who(True), "make lint")
+    assert guard.decide_bash(who(True), "git status") is None and guard.decide_bash(who(True), "git log --oneline") is None
+    assert guard.decide_bash(who(True), f"aipm status --change {CHG}") is None
+    # hook 的入口：口令对得上、讨论开着，照样只读
+    m = hold(ws, CHG, token="right")
+    restore = as_session({"AIPM_ROLE": "architect", "AIPM_CHANGE": CHG, "AIPM_WORK_ROOT": str(ws.work), "AIPM_DISCUSSION": "right"})
+    try:
+        code, out = ws.run("guard", "write", "--path", str(plan))
+        assert code == 2 and "只读" in out
+        assert ws.run("guard", "bash", "--command", "git commit -m x")[0] == 2
+        assert ws.run("guard", "bash", "--command", "git status")[0] == 0
+    finally:
+        restore()
+        m.release()
+    # 第一轮的提示词：写明只读、暂停的记录和分工
+    prompt = discuss.first_prompt(project, discuss.resolve(project, CHG), "怎么办")
+    assert "这次讨论只读" in prompt and "测试：合并冲突" in prompt and "src/a.py 冲突" in prompt
+    assert f"aipm develop merge --change {CHG}" in prompt and "只能由人在讨论之外" in prompt
+    assert "等重新审查通过才生效" not in prompt
+    # 讨论开着时人暂缓了：下一轮之前发现，讨论结束
+    talk = Talk(ws, CHG)
+    talks.append(talk)
+    opened = talk.wait("opened")
+    assert (opened["role"], opened["read_only"], opened["paused"]) == ("architect", True, True)
+    assert ws.run("suspend", "--reason", "先停一下", "--by", "alice", "--change", CHG)[0] == 0
+    talk.send(text="继续说")
+    assert "暂缓" in talk.wait("error")["error"]
+    assert talk.wait("closed")["reason"] == "no_longer_allowed"
+
+
+def test_a_paused_deploy_is_discussed_with_the_releaser_read_only(deploying):
+    ws = deploying
+    use_discussion(ws)
+    configure_commands(ws, releaser=["make release-check"])
+    project = Project(ws.root)
+    plan = ws.dir / "deploy-plan.yaml"
+
+    def write(target: Path = plan, discussion=None) -> bool:
+        return permissions.decide(project, ws.work, "releaser", CHG, None, target, discussion=discussion).allowed
+
+    def who(discussion=None) -> guard.Who:
+        return guard.Who(project, "releaser", CHG, None, ws.work, ws.work, discussion=discussion)
+
+    # releaser 平常（deploy 进行中）能写发布方案、提交、运行配置的命令
+    assert write() and guard.decide_bash(who(), "git commit -m x") is None
+    assert guard.decide_bash(who(), "make release-check") is None
+    pause(ws, gate="健康探测", quote="/health 返回 500")
+    code, data = check(ws, CHG)
+    assert code == 0 and (data["role"], data["stage"], data["read_only"]) == ("releaser", "deploy", True)
+    for target in (plan, ws.work / "scripts" / "release.sh", ws.root / "aipm.yaml", Path.home() / "aipm-scratch.txt"):
+        assert not write(target, True), target
+    assert write(Path(tempfile.gettempdir()) / "aipm-scratch.txt", True)
+    assert "只读" in guard.decide_bash(who(True), "git commit -m x")
+    assert guard.decide_bash(who(True), "make release-check")
+    assert guard.decide_bash(who(True), "git diff HEAD~1") is None
+    prompt = discuss.first_prompt(project, discuss.resolve(project, CHG), "怎么办")
+    assert "这次讨论只读" in prompt and "/health 返回 500" in prompt and "健康探测" in prompt
+
+
+def test_a_change_paused_for_its_cost_limit_is_not_discussed_until_resumed(ws):
+    use_discussion(ws)
+    ws.to_design()
+    pause(ws, gate=handoff.COST, quote="费用到了上限")
+    code, data = check(ws, CHG)
+    assert code == 2 and "上限" in data["reason"] and f"aipm resume --change {CHG}" in data["reason"]
+    assert ws.status()["state"] == "blocked"  # --check 只看不做
+    assert offered(ws)["allowed"] is False and offered(ws)["role"] == "designer"
+    project = Project(ws.root)
+    assert not permissions.decide(project, ws.work, "designer", CHG, None, ws.dir / "spec.md", discussion=True).allowed
+    assert ws.run("resume", "--reason", "值得继续", "--by", "alice", "--change", CHG)[0] == 0
+    pause(ws)
+    assert check(ws, CHG)[0] == 0
+
+
+def test_agents_still_cannot_open_a_discussion_on_a_paused_change(started):
+    use_discussion(started)
+    pause(started)
+    code, out = started.run_as("architect", "discuss", CHG)
+    assert code == 2 and "只能由人执行" in out
+    assert not discussion_events(started)
+
+
+def test_while_a_paused_change_is_discussed_only_suspend_and_cancel_do_not_wait(ws):
+    """讨论开着时：恢复、退回、回答上报的问题、裁决、改通道都会让变更离开暂停或改变它，等讨论结束；暂缓、取消随时能做。"""
+    use_discussion(ws)
+    ws.to_design()
+    pause(ws)
+    m = hold(ws, CHG)
+    try:
+        for argv in (("resume", "--reason", "好了", "--by", "alice"),
+                     ("regress", "--to", "plan", "--reason", "重来", "--by", "alice"),
+                     ("answer", "Q-1", "--text", "用方案一", "--by", "alice"),
+                     ("cr", "resolve", "CR-001", "--accept", "--reason", "同意", "--by", "alice"),
+                     ("lane", "set", "critical", "--reason", "风险高", "--by", "alice")):
+            code, out = ws.run(*argv, "--change", CHG)
+            assert code == 2 and "讨论开着" in out, (argv, out)
+        assert (ws.status()["stage"], ws.status()["state"]) == ("design", "blocked")
+        code, out = ws.run("suspend", "--reason", "先停一下", "--by", "alice", "--change", CHG)
+        assert code == 0, out
+        code, out = ws.run("resume", "--reason", "继续", "--by", "alice", "--change", CHG)
+        assert code == 2 and "讨论开着" in out  # 从暂缓恢复也等
+        code, out = ws.run("cancel", "--reason", "不做了", "--by", "alice", "--change", CHG)
+        assert code == 0, out
+    finally:
+        m.release()
+    assert ws.status()["state"] == "cancelled"
+
+
+def test_the_inbox_offers_the_discussion_with_its_role(started):
+    use_discussion(started)
+    pause(started)
+    code, out = started.run("inbox", "--json")
+    assert code == 0, out
+    [item] = [i for i in json.loads(out)["items"] if i["change_id"] == CHG]
+    assert item["discuss"] == {"allowed": True, "role": "architect", "stage": "develop", "read_only": True, "reason": None}
+    code, out = started.run("status", "--change", CHG)
+    assert f"aipm discuss {CHG}（architect，只读）" in out
 
 
 # ---------- 记账 ----------

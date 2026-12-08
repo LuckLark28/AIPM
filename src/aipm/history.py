@@ -435,8 +435,9 @@ def _status_refs(after: dict, diff) -> dict:
         commits.append(r.get("commit") if isinstance(r, dict) else None)
     for v in (d.get("merged") or {}).values() if isinstance(d.get("merged"), dict) else []:
         commits.append(v.get("to") if isinstance(v, dict) else None)
-    if "baseline_commit" in d:
-        commits.append(after.get("baseline_commit"))
+    for key in ("baseline_commit", "origin_commit"):  # 这一轮开发的基准、改动之前的代码的起点（02-engine.md 第 6 节）
+        if key in d:
+            commits.append(after.get(key))
     if "change_requests" in d:
         crs += [f"{after.get('change_id')}/{c}" for c in ((after.get("change_requests") or {}).get("open") or [])]
     if "incident" in d and after.get("incident"):

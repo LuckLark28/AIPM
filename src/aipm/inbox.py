@@ -4,6 +4,7 @@
   要人裁决的变更请求和测试争议、上线评估、需求候选、逾期的 hotfix 复盘、未处理的事故和提醒。每项有固定的类型（TYPES）、
   所属变更、标题和原话、从什么时候开始等、人能运行的命令和这一类自己的字段（detail），按阻塞的影响面排序（RANK）。
 - 每项的 discussion：这个变更或候选上开着的讨论（02-engine.md 第 30 节，本机的标记），没有时 null；discussions 列出全部开着的。
+- 变更的事项另有 discuss：现在能不能开讨论、和哪个角色、是不是只读（discuss.offer；暂停着时也能讨论，30.2），别的事项是 null。
 - 只读：读状态文件、流转记录、变更文档和本机的调度记录，不写任何东西，不产生状态提交、不写流转记录。
 - 人主动暂缓的变更（9.1）和它名下的事项都不列：原来的暂停（paused.held）、那条暂停的提醒信号、待定问题、上报的问题、
   变更请求、别的提醒。恢复之后这些照旧还在，重新列出。aipm dispatch 的等待列表用同一个过滤（handoff.hidden_while_suspended）。
@@ -318,9 +319,15 @@ def collect(project: Project, at: str | None = None, rows: list[dict] | None = N
     items += _signal_items(maintain.signals(project), statuses, quiet, held, claimed)
     items += _candidate_items(project, at)
     talking = {d["target"]: d for d in discuss.all_active(project)}  # 开着的讨论（第 30 节）：本机的标记，过期了不算
+    offers: dict[str, dict] = {}
     for i in items:
         i["waiting_seconds"] = waited(i["since"], at)
         i["discussion"] = talking.get(i["change_id"] or i["detail"].get("candidate_id") or "")
+        # 变更的事项：现在能不能开讨论、和哪个角色、是不是只读（30.2；暂停着时也能讨论）。别的事项是 null
+        cid = i["change_id"] if i["change_id"] in statuses else None
+        if cid and cid not in offers:
+            offers[cid] = discuss.offer(project, cid)
+        i["discuss"] = offers.get(cid) if cid else None
     items.sort(key=_order)
     counts = {t: sum(1 for i in items if i["type"] == t) for t in TYPES if any(i["type"] == t for i in items)}
     return {"at": at, "items": items, "counts": counts, "dispatcher": dispatcher_status(project),

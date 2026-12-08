@@ -79,6 +79,7 @@ def start(change: Change) -> list[dict]:
             raise AipmError("开始之前请先提交：" + "、".join(dirty[:8]))
         with change.locked_status() as locked:
             locked["baseline_commit"] = git(change.workspace, "rev-parse", "HEAD")
+            locked["origin_commit"] = locked.get("origin_commit") or locked["baseline_commit"]  # 起点，见 repo.origin_commit
     status = require_develop(change)
     root = change.workspace
     out = []

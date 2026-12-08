@@ -11,7 +11,7 @@ import json
 import pytest
 import yaml
 
-from aipm import agents, cli, gates, guard, history, rereview, review
+from aipm import agents, cli, gates, guard, history, metrics, rereview, review
 from aipm.repo import Project, sha256
 from conftest import cached_state
 from test_develop import CHG, ENV_VARS, DevWorkspace, git
@@ -230,6 +230,12 @@ def test_only_the_reviewer_is_launched_and_its_brief_does_not_mention_the_signat
     assert CHG not in inbox_types(ws) and "approval" not in inbox_types(ws)  # 不是在等人
 
 
+def waited_for_rereview(ws) -> bool:
+    """流转记录还原出的时间段里有“已签名、等重新审查”的一段（metrics.timeline）。"""
+    return any(seg["rereview"] and seg["place"]["state"] == "awaiting_approval"
+               for seg in metrics.timeline(history.read(Project(ws.root)), CHG)[0])
+
+
 def test_review_passes_and_the_engine_approves_with_the_recorded_signature(any_stage):
     ws = any_stage
     stage, kind = STAGE[ws.case], KIND[ws.case]
@@ -250,6 +256,7 @@ def test_review_passes_and_the_engine_approves_with_the_recorded_signature(any_s
         assert a["after_review"]["review"] == kind and a["after_review"]["round"] == len(rounds)
         assert a["after_review"]["fingerprint"] == waiting["fingerprint"] == rounds[-1]["fingerprint"]
     assert [e["event"] for e in rereview_events(ws)] == ["signed", "effective"]
+    assert waited_for_rereview(ws)  # 指标从真实的流转记录里认出这段（27.3 的 rereview_wait_seconds）
     approvals = [e for e in history.read(Project(ws.root)) if e["type"] == "approval" and e.get("after_review")]
     assert approvals and approvals[-1]["actor"] == {"kind": "human", "name": "alice"}
     # G1、G3 在下一阶段照样核对它；aipm verify 的签名核对和流转记录的重放都通过
@@ -279,6 +286,7 @@ def test_review_fails_voids_the_signature_and_goes_back_to_the_human(any_stage):
     code, out = ws.run("approve", "--by", "alice")  # 现在没通过的是不满足的条目，不是“内容变了”：批准不了
     assert code == 1 and GATE[ws.case] in out and ws.status()["rereview"]["state"] == "voided"
     assert [e["event"] for e in rereview_events(ws)] == ["signed", "voided"] and rereview_events(ws)[-1]["reason"] == "review_failed"
+    assert waited_for_rereview(ws)  # 指标从真实的流转记录里认出这段，作废之后又算等人（27.3）
     code, out = ws.run("status", "--change", CHG)
     assert "上一次签名已作废" in out and "重新审查没有通过" in out
 

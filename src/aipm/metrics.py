@@ -15,7 +15,7 @@ from . import cr as crs
 from . import history
 from .repo import Project
 
-WAIT_STATES = ("awaiting_approval", "awaiting_release", "blocked", "awaiting_evaluation")  # 等人（暂缓的时间单独算）
+WAIT_STATES = ("awaiting_approval", "awaiting_release", "blocked", "awaiting_evaluation")  # 等人（暂缓、已签名等重新审查的时间单独算）
 TERMINAL = ("done", "cancelled")
 CR_STAGE = {"L4": "plan", "L3": "design", "L2": "architect", "L1": "architect"}  # 变更请求改的是哪个阶段的产出
 ACCEPTED = ("accepted", "applied")
@@ -70,33 +70,41 @@ def _ratio(n: int, d: int) -> float | None:
 # ---------- 流转时间 ----------
 
 def timeline(rows: list[dict], change_id: str) -> tuple[list[dict], dict | None]:
-    """一个变更从记录还原的时间段：[start, end) 在哪个通道、阶段、状态，是不是人主动暂缓着。按文件里的顺序。
-    断点是建立、流转（created、transition）和暂缓、恢复（suspend、unsuspend）。返回（走完的时间段，最后一个断点之后的位置
-    {"at", "place"}）：最后一段还没结束，不在时间段里。状态离开 blocked 时一定不再是暂缓（暂缓期间取消的变更没有 unsuspend）。
-    旧版本写的行（没有 v）不用。"""
-    out, place, suspended, start = [], None, False, None
+    """一个变更从记录还原的时间段：[start, end) 在哪个通道、阶段、状态，是不是人主动暂缓着，是不是已签名、在等重新审查。
+    按文件里的顺序。断点是建立、流转（created、transition）、暂缓、恢复（suspend、unsuspend）和先签名后审查的签名、生效、作废
+    （rereview 的 signed、effective、voided，16.1）。返回（走完的时间段，最后一个断点之后的位置 {"at", "place"}）：
+    最后一段还没结束，不在时间段里。状态离开 blocked 时一定不再是暂缓（暂缓期间取消的变更没有 unsuspend）；
+    离开 awaiting_approval 时一定不再等重新审查（签名随之作废，16.1）。旧版本写的行（没有 v）不用。"""
+    out, place, suspended, rereview, start, opened = [], None, False, False, None, None
     for e in rows:
-        if e.get("change") != change_id or not e.get("v") or e.get("type") not in ("created", "transition", "suspend", "unsuspend"):
+        if e.get("change") != change_id or not e.get("v") \
+                or e.get("type") not in ("created", "transition", "suspend", "unsuspend", "rereview"):
             continue
         at = e.get("at")
         if place is not None and start is not None:
-            out.append({"start": start, "end": at, "place": place, "suspended": suspended, "seconds": _seconds(start, at)})
+            out.append({"start": start, "end": at, "place": place, "suspended": suspended, "rereview": rereview,
+                        "opened_by": opened, "seconds": _seconds(start, at)})
         if e["type"] in ("created", "transition") and isinstance(e.get("to"), dict):
             place = e["to"]
             if place.get("state") != "blocked":
                 suspended = False
+            if place.get("state") != "awaiting_approval":
+                rereview = False
         elif e["type"] == "suspend":
             suspended = True
         elif e["type"] == "unsuspend":
             suspended = False
-        start = at
+        elif e["type"] == "rereview":
+            rereview = e.get("event") == "signed"  # 签名了才开始等；生效、作废都结束
+        start, opened = at, e["type"]
     return out, ({"at": start, "place": place} if place is not None else None)
 
 
 def visits(rows: list[dict], change_id: str) -> list[dict]:
     """在一个（通道，阶段）里连续待的一段：从进入它到离开它（换了阶段或通道，或变更完成）。
     以取消结束的不算（没走完），还没离开的不算。每段：通道、阶段、开始和结束时间、总时长（含暂缓）、其中等人的时长、
-    暂缓的时长、每一次等人（同一个等人的状态连续的一段，不含暂缓的部分）。"""
+    暂缓的时长、已签名等重新审查的时长（人没有事要做，是 AI 在审，不算等人）、
+    每一次等人（同一个等人的状态连续的一段，不含暂缓和等重新审查的部分）。"""
     out, cur = [], None
 
     def close(at: str, keep: bool) -> None:
@@ -117,11 +125,15 @@ def visits(rows: list[dict], change_id: str) -> list[dict]:
             close(seg["start"], True)
         if cur is None:
             cur = {"lane": key[0], "stage": key[1], "started_at": seg["start"], "total": 0.0, "human_wait": 0.0,
-                   "suspended": 0.0, "waits": []}
+                   "suspended": 0.0, "rereview": 0.0, "waits": []}
         cur["total"] += seg["seconds"]
         if seg["suspended"]:
             cur["suspended"] += seg["seconds"]
+        elif seg["rereview"] and p.get("state") == "awaiting_approval":
+            cur["rereview"] += seg["seconds"]
         elif p.get("state") in WAIT_STATES:
+            if seg["opened_by"] == "rereview" and not seg["seconds"]:
+                continue  # 生效和随之而来的阶段变化在同一次保存里：中间那一瞬不算又等了一次人
             cur["human_wait"] += seg["seconds"]
             last = cur["waits"][-1] if cur["waits"] else None
             if last and last["state"] == p["state"] and last["end"] == seg["start"]:
@@ -137,8 +149,8 @@ def visits(rows: list[dict], change_id: str) -> list[dict]:
 
 
 def flow_times(rows: list[dict], change_ids: list[str], since: str | None = None, until: str | None = None) -> list[dict] | None:
-    """按（通道，阶段）汇总走完的每一段：个数、总时长、等人的时长、暂缓的时长（中位数、最大值），以及每种等人的状态各等了几次、
-    每次多久。按离开的时间切时间范围。一段都没有时 None。"""
+    """按（通道，阶段）汇总走完的每一段：个数、总时长、等人的时长、暂缓的时长、已签名等重新审查的时长（中位数、最大值），
+    以及每种等人的状态各等了几次、每次多久。按离开的时间切时间范围。一段都没有时 None。"""
     groups: dict[tuple, list[dict]] = {}
     for cid in change_ids:
         for v in visits(rows, cid):
@@ -156,7 +168,8 @@ def flow_times(rows: list[dict], change_ids: list[str], since: str | None = None
                 waits[state] = stats(found)
         out.append({"lane": lane, "stage": stage, "visits": len(vs), "total_seconds": stats([v["total"] for v in vs]),
                     "human_wait_seconds": stats([v["human_wait"] for v in vs]),
-                    "suspended_seconds": stats([v["suspended"] for v in vs]), "waits": waits})
+                    "suspended_seconds": stats([v["suspended"] for v in vs]),
+                    "rereview_wait_seconds": stats([v["rereview"] for v in vs]), "waits": waits})
     return out
 
 

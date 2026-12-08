@@ -129,6 +129,28 @@ DRAFT_ID = re.compile(r"^D-\d{4,}$")
 DISCUSSION_ROLES = {"plan": "planner", "design": "designer", "architect": "architect"}  # 讨论用的阶段的角色（和 discuss.STAGE_ROLE 一样）
 
 
+def read_only_discussion(project: Project, change_id: str | None, discussion: bool | None) -> bool:
+    """这是一次只读的讨论：讨论开着，而变更不在 plan、design、architect（develop、deploy 暂停时的讨论，02-engine.md 30.5）。
+    会话能读、能运行只读的命令，任何写入都拒绝（临时目录除外）。读不到变更的状态时按只读算。"""
+    if not discussion or not change_id:
+        return False
+    try:
+        return project.change(change_id).status["stage"] not in DISCUSSION_ROLES
+    except Exception:  # noqa: BLE001  状态读不了：取更严的一边
+        return True
+
+
+def _stage_discussion(status: dict, role: str) -> bool:
+    """讨论里这个阶段的角色能不能改这个阶段的文档（唯一放开的一处，第 30 节）：plan、design、architect 等审批，或暂停着
+    （交给人处理的暂停；人主动暂缓、因为费用上限暂停的不算），而且不在“已签名、等重新审查”中。"""
+    from . import handoff  # 避免循环导入
+    if DISCUSSION_ROLES.get(status["stage"]) != role or (status.get("rereview") or {}).get("state") == "waiting":
+        return False
+    if status["state"] == "awaiting_approval":
+        return True
+    return status["state"] == "blocked" and not handoff.suspended(status) and not handoff.paused_by(status, handoff.COST)
+
+
 def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
            task_id: str | None, target: Path, unit: str | None = None, candidate: str | None = None,
            draft: str | None = None, discussion: bool | None = None) -> Decision:
@@ -137,7 +159,8 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     candidate：起草候选需求文档的 planner（AIPM_CANDIDATE）：只能写这个候选的起草目录里的 intent.md、trace.yaml（第 28 节）。
     draft：讨论人的草稿的 planner（AIPM_DRAFT）：只能写这份草稿的 intent.md、trace.yaml（第 30 节）。
     discussion：讨论的会话（第 30 节）。None 不是讨论；False 讨论已经结束或过期，一律拒绝；True 讨论开着：
-    只多一处放开——这个阶段的角色可以改等审批（awaiting_approval）的文档，已签名、在等重新审查时仍不行。别的规则一条不少。"""
+    只多一处放开——plan、design、architect 这个阶段的角色可以改等审批（awaiting_approval）或暂停着（blocked，不是暂缓）
+    的文档，已签名、在等重新审查时仍不行。别的规则一条不少。develop、deploy 暂停时的讨论只读：除了临时目录，什么都不能写。"""
     if not role:
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
     if discussion is False:
@@ -163,6 +186,13 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         return _candidate_doc(project, role, change_id, candidate, target)
     if draft:
         return _draft_doc(project, role, change_id, draft, target)
+    if read_only_discussion(project, change_id, discussion):
+        # 先看项目的地盘（主检出、变更的工作区、各单元的工作区），再看临时目录：项目本身可能就放在临时目录下面
+        if any(_is_under(target, r) for r in (work_root, state_root, project.worktrees_root.resolve())) or not _in_temp(target):
+            return Decision(False, f"这次讨论只读（{change_id} 在 {project.change(change_id).status['stage']} 阶段暂停着，"
+                                   f"02-engine.md 30.5）：不能写 {target}。只能读文件、运行只读的命令；临时文件写到系统临时目录。"
+                                   "要改什么，告诉人，由人决定恢复、退回还是别的")
+        return Decision(True)
 
     if _is_under(target, work_root):
         rel, area = target.relative_to(work_root).as_posix(), "work"
@@ -218,8 +248,7 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
             return Decision(True)
         if expected and status["stage"] != expected:
             return Decision(False, f"{change_id} 当前在 {status['stage']} 阶段，{role} 只在 {expected} 阶段工作。")
-        talking = bool(discussion) and status["state"] == "awaiting_approval" and DISCUSSION_ROLES.get(status["stage"]) == role \
-            and (status.get("rereview") or {}).get("state") != "waiting"
+        talking = bool(discussion) and _stage_discussion(status, role)
         if status["state"] != "in_progress" and not talking:
             return Decision(False, f"{change_id} 当前状态是 {status['state']}，文档已冻结，不能修改。")
 

@@ -120,6 +120,13 @@
         "null"
       ]
     },
+    "origin_commit": {
+      "description": "改动之前的代码的起点：第一次进入 develop 时记下，退回再进入不变，只随合进变更分支的主干移动。没有时用 baseline_commit（02-engine.md 第 6 节）",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "approvals": {
       "type": "array",
       "items": {

@@ -1,10 +1,12 @@
 """讨论会话：人和这个阶段的角色来回说话（03-workbench.md 9.3，规则见 docs/design/02-engine.md 第 30 节）。
 
-- 三种对象：变更（当前阶段的角色：plan 的 planner、design 的 designer、architect 的 architect）、草稿（planner，只写草稿目录）、
+- 三种对象：变更（当前阶段的角色：plan 的 planner、design 的 designer、architect 的 architect；暂停着（交给人处理）时
+  develop 用 architect、deploy 用 releaser，这两种只读）、草稿（planner，只写草稿目录）、
   需求候选（planner，写候选的起草目录，用 aipm candidate draft 存下）。
 - 讨论不带来任何新权限：会话用这个角色的身份、引擎给后台会话生成的同一套守卫（写入、Bash、读取）、环境变量和隔离。
-  会话里不能批准、驳回、签名、改变更的状态；人在讨论里说的话不是签名。唯一放开的一处：等审批的文档，讨论里这个阶段的角色
-  可以改（后台会话不行）。改了被独立审查过的内容，审查照常作废，之后走“先签名后重新审查”（16.1），不开口子。
+  会话里不能批准、驳回、签名、恢复、退回、取消、改变更的状态；人在讨论里说的话不是签名。唯一放开的一处：plan、design、architect
+  等审批或暂停着（不是暂缓）的文档，讨论里这个阶段的角色可以改（后台会话不行）。改了被独立审查过的内容，审查照常作废，
+  之后走“先签名后重新审查”（16.1），不开口子。develop、deploy 暂停时的讨论只读：除了临时目录，什么都写不了。
 - 和调度器互斥：讨论开着时调度器不动这个变更（或候选）；有后台会话在跑时不能开讨论。标记在本机的 .aipm/discuss/ 下，
   带时限、自己过期，正常结束时清掉。
 - 机器可读的协议（PROTOCOL）：标准输入一行一个 JSON（人发的消息、打断、结束），标准输出一行一个 JSON（收到、输出、
@@ -33,6 +35,10 @@ PROTOCOL = "aipm-discuss/1"
 MARKERS = ".aipm/discuss"                    # 互斥的标记，相对主检出。本机的
 TRANSCRIPTS = ".aipm/agents/discussions"     # 讨论的记录（来回的每一行），相对主检出。本机的
 STAGE_ROLE = {"plan": "planner", "design": "designer", "architect": "architect"}
+# 暂停着（交给人处理，不是人主动暂缓）时讨论用的角色：各阶段都可以。develop 用 architect（方案的作者，看得懂实现和方案的关系），
+# deploy 用 releaser。这两个阶段的讨论只读（READ_ONLY_STAGES）：会话能读、能运行只读的命令，写不了任何东西（临时目录除外）
+PAUSED_ROLE = {**STAGE_ROLE, "develop": "architect", "deploy": "releaser"}
+READ_ONLY_STAGES = ("develop", "deploy")
 TTL_VALUES = ("5m", "1h")
 DEFAULTS = {"cache_ttl": "1h", "turn_minutes": 15, "idle_minutes": 60}
 TURN_MARGIN = 60          # 一轮进行中时标记的时限：一轮的时限再加这么多秒
@@ -232,6 +238,11 @@ class Target:
     def job_key(self) -> str:
         return f"discuss:{self.id}"
 
+    @property
+    def read_only(self) -> bool:
+        """develop、deploy 暂停时的讨论只读（02-engine.md 30.5）。"""
+        return self.kind == "change" and self.stage in READ_ONLY_STAGES
+
 
 def resolve(project: Project, target: str) -> Target:
     """按编号的样子分：CHG-、D-、CAND-。不存在时报错（退出码 2）。"""
@@ -242,8 +253,8 @@ def resolve(project: Project, target: str) -> Target:
             raise AipmError(f"没有变更 {target}。")
         change = project.change(target)
         s = change.status
-        return Target("change", target, STAGE_ROLE.get(s["stage"], ""), change.workspace, change_id=target, stage=s["stage"],
-                      title=s.get("title") or "")
+        role = STAGE_ROLE.get(s["stage"]) or (PAUSED_ROLE.get(s["stage"], "") if s["state"] == "blocked" else "")
+        return Target("change", target, role, change.workspace, change_id=target, stage=s["stage"], title=s.get("title") or "")
     if _CAND.match(target):
         c = maintain.candidate(project, target)
         return Target("candidate", target, "planner", reqdoc.work_dir(project, target), candidate=target, title=c.get("title") or "")
@@ -286,17 +297,24 @@ def refusal(project: Project, t: Target, act: bool = True) -> str | None:
         if handoff.suspended(s):
             return handoff.suspended_hint(t.id, s)
         if state == "blocked":
-            return f"{t.id} 暂停着（{s.get('blocked_reason')}）：先处理暂停（aipm status --change {t.id} 里有能运行的命令），再讨论"
-        if stage not in STAGE_ROLE:
-            return f"{t.id} 在 {stage} 阶段：讨论只在 plan、design、architect 阶段可以开（这几个阶段有要人看的文档）"
-        if state == "awaiting_approval" and rereview.waiting(s):
+            # 交给人的暂停正是要人决定的时候：各阶段都能讨论（develop、deploy 只读）。因为费用到了上限暂停的不行：讨论还要花钱
+            over = agents.over_budget(project, t.id)
+            if handoff.paused_by(s, handoff.COST) or over is not None:
+                return (f"{t.id} 因为 agent 费用到了上限（{limit} 美元）暂停着：讨论也要花钱，不能开。"
+                        f"先决定要不要继续：aipm resume --change {t.id} --reason \"<为什么值得继续>\"（费用清零），再讨论")
+            if stage not in PAUSED_ROLE:
+                return f"{t.id} 在 {stage} 阶段暂停着：这个阶段没有可以讨论的角色。按 aipm status --change {t.id} 里的命令处理"
+        elif stage not in STAGE_ROLE:
+            return (f"{t.id} 在 {stage} 阶段 {state}：讨论只在 plan、design、architect 阶段（有要人看的文档），"
+                    "或者变更暂停着、等人决定的时候可以开")
+        if rereview.waiting(s):
             r = rereview.waiting(s)
             return (f"{t.id} 的 {stage} 已经由 {r.get('by')} 签名批准，正在等重新审查：这时不能讨论（改了文档那次签名就作废了）。"
                     f"要改就先撤回签名：aipm approve --withdraw --change {t.id} --reason \"<理由>\"")
         if state == "in_progress" and not (stage == "plan" and (s.get("origin") or {}).get("type") == "human"):
             return (f"{t.id} 的 {stage} 阶段进行中，由调度器启动 {STAGE_ROLE[stage]} 推进：现在不能讨论。"
                     "等它交审批（awaiting_approval）之后再讨论，或者先暂缓（aipm suspend）")
-        if state not in ("in_progress", "awaiting_approval"):
+        if state not in ("in_progress", "awaiting_approval", "blocked"):
             return f"{t.id} 现在是 {stage} / {state}：不能讨论"
         running = agents.running_sessions(project, t.id)
         if running:
@@ -334,6 +352,24 @@ def refusal(project: Project, t: Target, act: bool = True) -> str | None:
     return None
 
 
+def offer(project: Project, change_id: str) -> dict:
+    """给 aipm status、aipm inbox 看的：这个变更现在能不能开讨论（和 aipm discuss --check 同一套判断，不暂停、不拿标记），
+    和谁讨论、是不是只读：{"allowed", "role", "stage", "read_only", "reason"}。role 是这时打开会用的角色，没有时 null；
+    已经有讨论开着时 allowed 是 false（开着的那个在 discussion 里）。只读。"""
+    try:
+        t = resolve(project, change_id)
+    except AipmError as e:
+        return {"allowed": False, "role": None, "stage": None, "read_only": False, "reason": str(e)}
+    try:
+        ok, why = hooked(project, command_for(project, settings(project)))
+        why = None if ok else why + "（讨论会改等审批的文档，不带守卫不开）"
+        why = why or (None if t.role else f"{change_id} 现在没有可以讨论的角色")
+        why = why or ("已经有一个讨论开着" if active(project, change_id) else None) or refusal(project, t, act=False)
+    except AipmError as e:
+        why = str(e)
+    return {"allowed": why is None, "role": t.role or None, "stage": t.stage, "read_only": t.read_only, "reason": why}
+
+
 def _held(lock: Path) -> bool:
     if not lock.is_file():
         return False
@@ -364,12 +400,17 @@ def first_prompt(project: Project, t: Target, message: str) -> str:
              "- 人在讨论里说的话不是批准，你做的任何事也不算批准：批准、驳回、回答待定问题只能由人用签名的命令做。",
              "- 你不能运行改变状态的 aipm 命令（submit、task、cr、review、escalate……），只能运行只读的（status、check、"
              "open-question list、candidate show、draft show……）。",
-             "- 你只能写你这个角色平常能写的文件。"]
+             "- 你只能写你这个角色平常能写的文件。" if not t.read_only else
+             "- 这次讨论只读：你能读文件、运行只读的命令（git status、diff、log、show 这类），任何写入都会被拒绝"
+             "（主检出、变更的工作区、各单元的工作区都一样；系统临时目录除外），也不能提交。"]
     if t.kind == "change":
         s = project.change(t.change_id).status
-        lines += [f"- 改了已经独立审查过的内容，那次审查就作废了：人批准时引擎会先记下签名，等重新审查通过才生效。",
-                  "", f"讨论的是变更 {t.change_id}《{s['title']}》，通道 {s['lane']}，阶段 {s['stage']}，状态 {s['state']}。",
+        if not t.read_only:
+            lines.append("- 改了已经独立审查过的内容，那次审查就作废了：人批准时引擎会先记下签名，等重新审查通过才生效。")
+        lines += ["", f"讨论的是变更 {t.change_id}《{s['title']}》，通道 {s['lane']}，阶段 {s['stage']}，状态 {s['state']}。",
                   f"文档在 changes/{t.change_id}/ 下。工作目录：{t.cwd}"]
+        if s["state"] == "blocked":
+            lines += paused_lines(t.change_id, s)
     elif t.kind == "candidate":
         lines += ["", f"讨论的是需求候选 {t.candidate}《{t.title}》的需求文档（还没有变更）。",
                   f"文档在工作目录 {t.cwd} 的 intent.md 和 trace.yaml（只写 success_criteria）；它们现在是存下的那一版。",
@@ -382,6 +423,27 @@ def first_prompt(project: Project, t: Target, message: str) -> str:
                   "你对通道的建议直接告诉人。主检出的代码和文档只读。"]
     lines += ["", "## 人说", "", message]
     return "\n".join(lines) + "\n"
+
+
+def paused_lines(change_id: str, s: dict) -> list[str]:
+    """变更暂停着（交给人处理）时第一轮提示词里的暂停记录（status.paused，02-engine.md 19.1）和这次讨论的分工。"""
+    p = s.get("paused") or {}
+    lines = ["", "## 这个变更暂停着，等人决定", "",
+             f"- 暂停的原因：{s.get('blocked_reason') or '（没有写明）'}",
+             f"- 哪个闸门或事由：{p.get('gate') or '（没有写明）'}" + (f"（暂停之前是 {p['from']}）" if p.get("from") else "")]
+    if p.get("quote"):
+        lines += ["- 原话：", "", "```", str(p["quote"]), "```"]
+    if p.get("commands"):
+        lines += ["- 人接下来能运行的命令："] + [f"  - {c}" for c in p["commands"]]
+    asked = [q for q in s.get("questions") or [] if q.get("answer") is None]
+    if asked:
+        lines += ["- 还没回答的上报问题："] + [f"  - {q['id']}（{q.get('role')}，{q.get('stage')} 阶段）：{q.get('text')}" for q in asked]
+    lines += ["", "这次讨论是帮人弄清楚情况、做决定：你可以解释发生了什么、为什么停下、给建议，指出每条命令会带来什么后果"
+              "（例如恢复之后谁接着做、退回会作废什么、取消会丢掉什么）。",
+              f"恢复（aipm resume）、退回（aipm regress）、取消（aipm cancel）、回答上报的问题（aipm answer）、裁决变更请求"
+              f"（aipm cr resolve）只能由人在讨论之外用签名的命令做：你不能运行它们，也不要说已经替人做了。"
+              f"人要做的话，先结束这次讨论（讨论开着时引擎拒绝这些命令，暂缓和取消除外），再运行命令（变更 {change_id}）。"]
+    return lines
 
 
 # ---------- 输出 ----------
@@ -590,6 +652,8 @@ class Session:
             return str(e)
         if t.kind == "change" and (t.role != self.t.role or t.stage != self.t.stage):
             self.stopped_reason = "no_longer_allowed"
+            if t.stage == self.t.stage:  # develop、deploy 离开了暂停：这个阶段不再有可以讨论的角色
+                return f"{t.id} 已经不再暂停着，这次讨论（{self.t.stage} 的 {self.t.role}，只在暂停时可以）结束"
             return f"{t.id} 已经到了 {t.stage} 阶段，这次讨论（{self.t.stage} 的 {self.t.role}）结束"
         self.t.extra = t.extra or self.t.extra
         why = refusal(self.project, self.t)
@@ -770,7 +834,7 @@ def run(project: Project, target: str, *, fresh: bool = False, check_only: bool 
         if why:
             return refused(why)
         if check_only:
-            ch.emit("allowed", target=t.id, kind=t.kind, role=t.role, protocol=PROTOCOL)
+            ch.emit("allowed", target=t.id, kind=t.kind, role=t.role, protocol=PROTOCOL, stage=t.stage, read_only=t.read_only)
             return 0
         if t.kind == "candidate":
             from . import reqdoc  # 避免循环导入
@@ -783,7 +847,8 @@ def run(project: Project, target: str, *, fresh: bool = False, check_only: bool 
                   "session": conv["session"], "resumed": conv["resumed"], "fresh_reason": conv["fresh_reason"],
                   "cache_ttl": conf["cache_ttl"], "turn_minutes": conf["turn_minutes"], "idle_minutes": conf["idle_minutes"],
                   "expires_at": marker.info.get("expires_at"), "guarded": True, "isolation": plan.status,
-                  "spent_usd": spent(project, t), "limit_usd": agents.settings(project).get("max_cost_usd_per_change")}
+                  "spent_usd": spent(project, t), "limit_usd": agents.settings(project).get("max_cost_usd_per_change"),
+                  "read_only": t.read_only, "paused": t.kind == "change" and project.change(t.change_id).status["state"] == "blocked"}
         ch.emit("opened", **opened)
         session._log("opened", session=conv["session"], resumed=conv["resumed"], fresh_reason=conv["fresh_reason"],
                      cache_ttl=conf["cache_ttl"], isolation=plan.status)
