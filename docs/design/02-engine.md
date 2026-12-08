@@ -31,6 +31,7 @@
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
 | `aipm approve` / `aipm reject --reason` | 人（要签名） | 记录审批、文件哈希和审批人的签名，推进或退回。审技术方案时提示里带上审查意见。`reject` 也能撤回一次已经确认、还没执行的发布（`awaiting_release`，人确认的和按策略确认的都可以），回到 deploy 的进行中。design、architect 等审批时，唯一没通过的闸门是“独立审查之后内容变了”（`D4`、`A4`）：`approve` 先签名，记成“已签名，等重新审查”，审查通过后才生效（16.1）。`aipm approve --withdraw --reason "<理由>"`：撤回这样一次还没生效的签名，回到等审批（要签名）；这时 `reject` 撤回签名并退回 |
 | `aipm dispatch [--dry-run] [--rounds N] [--no-release]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。同一个项目同一时间只有一个在运行。见第 11 节。`--no-release`：这里没有发布凭据（CI 的调度作业），按策略确认的发布留给发布作业 |
+| `aipm discuss <CHG\|D-NNNN\|CAND-NNNN> [--new] [--check]` | 人（客户端；agent 会话里在命令和 Bash 守卫两处拒绝） | 和当前阶段的角色讨论一个变更、草稿或需求候选：标准输入、输出一行一个 JSON，每条消息启动一轮会话，输出边到边转发。讨论不带来新权限，开着时调度器不动这个变更。`--check` 只看现在能不能开。不能开时输出 `refused`、退出码 2；人结束、断开、空闲过期退出码 0；引擎叫停（到了费用上限、不能再讨论）退出码 1（第 30 节） |
 | `aipm forge sync [--change]` | CI 的桥接作业、人（agent 会话里拒绝） | 为等人批准的变更开或更新合并请求；读平台上的评审，核对之后用桥接密钥（`AIPM_BRIDGE_KEY`）记下批准或驳回（第 21 节） |
 | `aipm develop start` | 人、引擎 | 为有任务的每个工作单元（旧写法就是 dev、test、e2e 三个角色，第 23 节）各建一个 worktree，起点是 baseline |
 | `aipm develop merge` | 人、引擎 | 逐个分支核对提交，然后按追溯链里单元的顺序合并进变更的工作区；冲突时撤销。每个单元合并进来的提交和合并提交记进引擎状态 |
@@ -393,7 +394,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有十一项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）、创建时接收需求文档和草稿的管理（`aipm new --draft`、`aipm draft`，第 28 节）、需求候选带需求文档（`aipm candidate draft`、`aipm candidate approve`，第 28 节）、批准时重新审查（先签名，审查通过才生效，16.1）、修改请求同意时作废的范围和理由（第 6 节“L3、L4 被同意时作废的范围”）。其余的（讨论会话的入口、缓存的埋点、客户端关闭时的提醒）还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有十三项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）、创建时接收需求文档和草稿的管理（`aipm new --draft`、`aipm draft`，第 28 节）、需求候选带需求文档（`aipm candidate draft`、`aipm candidate approve`，第 28 节）、批准时重新审查（先签名，审查通过才生效，16.1）、修改请求同意时作废的范围和理由（第 6 节“L3、L4 被同意时作废的范围”）、讨论会话的入口（`aipm discuss`，第 30 节）、缓存的埋点（`aipm stats` 的缓存对比，30.8）。其余的（客户端关闭时的提醒）还没有实现。
 
 ## 11. 调度器
 
@@ -437,7 +438,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 ### 11.2 怎么启动
 
-- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自工作单元的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件；起草候选需求文档的 planner 在候选的起草目录里，第 28 节）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、develop 的会话还有 `AIPM_UNIT`、起草候选需求文档的会话有 `AIPM_CANDIDATE`、没有 `AIPM_CHANGE`（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
+- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自工作单元的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件；起草候选需求文档的 planner 在候选的起草目录里，第 28 节）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、develop 的会话还有 `AIPM_UNIT`、起草候选需求文档的会话有 `AIPM_CANDIDATE`、没有 `AIPM_CHANGE`，讨论的会话另有 `AIPM_DISCUSSION`、讨论草稿的有 `AIPM_DRAFT`（第 30 节）（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
 - 会话只拿到白名单里的环境变量，在自己的进程组里运行，超时时连同它启动的进程一起结束（第 14 节）。命令里没有用 `--settings "$AIPM_CLAUDE_SETTINGS"`、或 `agents.guard` 写的不是 `claude-code` 时，调度器每次启动会话之前在输出里逐条写明哪些保护不在了、哪些还在（24.4），埋点记 `guarded: false`。
 - 提示词由两部分拼成：角色的提示词，加上这一次的任务说明（哪个变更、要做什么、相关信息）。
 - 角色的提示词在项目的 `prompts/` 目录里，`aipm init` 会复制一份默认的。它们属于 AI 配置：agent 不能修改，改动会触发 AI 配置回归。
@@ -500,15 +501,17 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 措施 | 做法 |
 |---|---|
 | 按通道选模型 | `agents.lane_models`：critical 通道全程用 Fable，其余通道用 Opus；planner 和 triager 在定通道之前工作，固定用 Fable（`agents.models`）。一个变更全程一种模型，会话之间才能共用缓存。通道被升级后，之后的会话自动换模型。思考深度仍按角色配（`agents.efforts`） |
-| 埋点 | 每次会话、每个引擎动作、每次暂停或暂缓都往 `.aipm/state/agents/events.jsonl`（状态分支，和状态的流转是同一份记录，第 18 节）追加一行：角色、通道、阶段、配置的和实际的模型、思考深度、轮数、用时、token、费用、额度、是否有进展、是否接续、会话后剩余的阻断数。`aipm stats` 把它汇总成三张表：按模型和角色、按变更、需要注意的事（失败、超时、无进展、暂停、审查超过一轮）。换模型或调参数之前先看它 |
+| 埋点 | 每次会话、每个引擎动作、每次暂停或暂缓都往 `.aipm/state/agents/events.jsonl`（状态分支，和状态的流转是同一份记录，第 18 节）追加一行：角色、通道、阶段、配置的和实际的模型、思考深度、轮数、用时、token、费用、额度、是否有进展、是否接续、会话后剩余的阻断数。`aipm stats` 把它汇总成三张表：按模型和角色、按变更、需要注意的事（失败、超时、无进展、暂停、审查超过一轮）；另有讨论（`discussions`，每个对象几轮、花了多少）和缓存的对比（`cache`，30.8）。换模型或调参数之前先看它 |
+| 缓存的埋点 | 每次后台会话和讨论的每一轮都记下 `cache`：第一次请求的缓存读和写、写入里 5 分钟档和 1 小时档各多少、配置的和实际看到的保留时长、每次请求的到达时间；后台会话另记开始和结束时间（`started_at`、`ended_at`），讨论另记每条消息发出和每段输出到达的时间。`aipm stats` 按“和上一次的间隔”分成 5 分钟以内、5 到 60 分钟、60 分钟以上三段，每段按两种保留时长各算一遍花费。价格倍数是配置项（`agents.cache_pricing`），默认值和出处见 30.8 |
 | 记录每次会话的费用 | 用量的格式可以换（`agents.usage`，24.3）：默认是 Claude Code 的，启动命令带 `--output-format json` 时，引擎记下费用、轮数和 token 用量；别的工具按约定的 `aipm-usage/1` 输出一行，或由项目的命令转换。读不出用量的会话如实记成“读不出”，按 `agents.usage.unreadable_session_usd` 计入费用上限，不当成 0。接续的会话报告的费用是整个会话的累计值（Claude Code 2.1.277 起），引擎减去上次的累计值，只记本次的部分；token 用量和轮数本来就是本次的 |
 | 记录订阅额度的占用 | 启动命令用 `--output-format stream-json --verbose` 时，会话会报告 5 小时和 7 天两个窗口的占用比例。引擎记下最新值，以及每次会话、每个变更让它涨了多少。额度是整个账号共用的，并行的会话和其他客户端的用量都会算进来，单次会话的数只是近似。美元是按 API 单价换算的参考值，订阅账号不按它扣款 |
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
 | 候选的起草费用 | 起草候选需求文档的会话还没有变更：费用记在项目上（`_cost.project`、`_unmetered.project`），同时按候选记一笔（`agents/state.json` 的 `_candidate_cost.<候选>`：`usd`、`sessions`、`seconds`、`unmetered_usd`），会话的记录带 `candidate`。候选批准成变更时这一笔从项目转到变更上，计入变更的费用上限；`aipm candidate approve` 的结果里 `cost_moved_usd` 是转过去的金额。已经写下的会话记录不改，按变更汇总的 `aipm stats` 里这几次会话仍在项目名下（第 28 节） |
+| 讨论的费用 | 讨论的每一轮读用量的做法和后台会话一样，计入同一个费用上限：变更的记在变更上，到了上限讨论停下、变更像调度器那样暂停；草稿、候选的先记在项目上，按草稿（`_draft_cost`）、候选（`_candidate_cost`）各记一笔，建变更时转过去（30.7） |
 | 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定。计入的是报告了的费用加上读不出用量的会话的估算（24.3），暂停原因里写明其中估算的部分 |
 | 不白启动 | 待办箱修掉了“做完了却被重复启动”；无进展检测兜底 |
 | 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节）。接续只为省 token，省不了或会变差就新开，规则见下面的“会话接续” |
-| 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成。改了这个保留时长，`agents.resume_within_minutes` 要跟着改 |
+| 缓存保留时长 | 启动命令前加 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`。订阅账号默认 1 小时档，写入价是 5 分钟档的 1.6 倍。真实运行里缓存写入占费用的六成。改了这个保留时长，`agents.resume_within_minutes` 要跟着改。只有讨论会话用 1 小时（`agents.discussion.cache_ttl`，30.4）：人想一想再回话常常超过 5 分钟；后台会话的命令不变 |
 | 产出与变更大小相称 | 写进了所有角色的通用规则。一段多余的文档，后面每个角色都要读一遍 |
 
 **会话接续**（`agents.resume_decision`，工作台设计 [03-workbench.md](03-workbench.md) 9.5）。接续省钱靠提示缓存：缓存从每次请求开始时计时，过期后接续要把整段旧对话按全价重发，比新开更贵，旧对话里还带着过时的文件内容。所以 `resume_roles` 里的角色再次启动同一件事时，按下面的顺序判断，第一条成立的就是结果：
@@ -821,7 +824,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 | 程序 | 规则 |
 |---|---|
-| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）、`open-question list`、`draft list/show/check`、`candidate draft`（只给为这条候选启动的 planner：有 `AIPM_CANDIDATE`、没有变更、候选就是它自己的，第 28 节）。只允许人运行的（`approve`、`reject`、`answer`、`open-question resolve`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`（含 `new --draft`）、`draft new/discard`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
+| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）、`open-question list`、`draft list/show/check`、`candidate draft`（只给为这条候选启动的 planner：有 `AIPM_CANDIDATE`、没有变更、候选就是它自己的，第 28 节）。只允许人运行的（`approve`、`reject`、`answer`、`open-question resolve`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`（含 `new --draft`）、`draft new/discard`、`discuss`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样）。讨论的会话（有 `AIPM_DISCUSSION`）只放行其中只读的那些（30.5） |
 | `git` | 见 14.2 |
 | `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
 | 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
@@ -1000,7 +1003,6 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - 人看得到：`aipm review show`；`aipm status` 在 architect 阶段列出意见和回应；技术方案转人工审批时，`aipm submit` 的提示里带上它们。
 - `tech-plan.md` 的模板去掉了“审查结论”一节。旧的方案里留着这一节也没有作用。
 
-## 17. 事故之后：自动修复、按策略发布、修复上线的用时
 ### 16.1 批准时重新审查：先签名，审查通过才生效（工作台 9.4）
 
 等人审批时被审的内容又改了（人在讨论里让 AI 改了 spec 或技术方案，或者人自己改了），独立审查作废，`D4`、`A4` 不通过。以前 `aipm approve` 这时被拒绝，人只能驳回，驳回又重新启动起草的角色。现在人仍然可以批准，签名先记下，审查通过之后才生效。实现在 `src/aipm/rereview.py`、`cli.py` 的 `_approve_after_review`、`_settle_rereview`、`_withdraw_signature`。
@@ -1017,7 +1019,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 **等审查期间**：
 - 调度器只启动 reviewer（`agents._rereview_jobs`），不启动起草的角色。任务说明和平常的审查一样，不提有人签过名：审查者不该知道人已经点了头。
 - 审查的命令这期间只有 reviewer 能做（`review._require`），别的角色、包括被审内容的作者都被拒绝；reviewer 也只能下结论，改不了文档。
-- 文档只读：回答待定问题被拒绝（`questions.state_problem`），平台同步不处理这个变更（`forge._awaiting`）。讨论会话（工作台 9.3，还没做）要在 `rereview.state` 是 `waiting` 时拒绝。
+- 文档只读：回答待定问题被拒绝（`questions.state_problem`），平台同步不处理这个变更（`forge._awaiting`）。讨论会话（工作台 9.3）在 `rereview.state` 是 `waiting` 时拒绝打开，守卫也不放行改文档（30.2、30.5）。
 - 再 `aipm approve` 被拒绝，退出码 2，提示已经签过、怎么撤回。`aipm inbox` 不列这个变更（9.2），`aipm dispatch` 的等待列表也不列。`aipm status` 写明谁在什么时候签的、在等什么、怎么撤回。
 - 撤回：`aipm approve --withdraw --reason "<理由>"`（签名，权限和批准一样，被签的决定是 `withdrawn`）。签名作废，引擎请的审查撤回，回到等审批，人可以继续讨论。`aipm reject --reason` 撤回签名并驳回，照常启动起草的角色改。
 
@@ -1044,6 +1046,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 测试在 `tests/test_reapproval.py`。
 
+## 17. 事故之后：自动修复、按策略发布、修复上线的用时
 
 回滚成功之后引擎原来就停了：变更停在“已回滚”，修复和重新发布要人发起，也没有地方记“事故确认到修复上线”的用时；没有 maintain 阶段的通道在人确认发布的那一刻就记为完成（审查报告 E1、E2、E3、D1）。实现在 `src/aipm/incident.py`（修复的一生、事故的后续记录、复现测试的核对）和 `src/aipm/policy.py`（按策略确认发布），编排在 `cli.py` 的 `_health_check`、`_after_auto_rollback`、`_release`、`_auto_release`。
 
@@ -1183,8 +1186,9 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 | `answer` | 人回答了上报的问题（`aipm answer`，签名核对之后） | 问题的编号、回答（截断）。记在签名的人名下；同一条命令还有一条 `human`（`action: answer`） |
 | `open_question` | 人回答了需求文档里的一个待定问题（`aipm open-question resolve`，签名核对之后） | 问题的编号、文档、阶段、问题原文和答案（截断）、`chose`（`suggestion` 选了 AI 的建议，`option` 选了别的候选，`other` 自己写的），`refs.commits` 是引擎做的那个提交。记在签名的人名下；同一条命令还有一条 `human`（`action: open-question`）。它不改 `status.yaml`，重放时不影响流转 |
 | `flaky` | 一次测试偶发失败的判定（19.3） | 闸门、测试（用例或登记的测试 ID）、文件、提交、失败和通过各几次、是不是这次变更自己的测试、在哪份代码上、怎么处理的（`let_through` 放过、`sent_back` 退回写它的角色、`handed_over` 交给人）、提醒信号 |
+| `discussion` | 讨论会话打开、每一轮结束、关闭（第 30 节） | `event`（`opened`、`turn`、`closed`）、`discussion`（这次讨论的编号）、`kind`（`change`、`draft`、`candidate`）、`target`、角色、阶段；变更的带 `change`，草稿、候选的用 `subject`。`opened` 有会话编号、是否接续和新开的原因、缓存保留时长；`turn` 有消息发出、第一段和最后一段输出到达、结束的时间，费用、用量、缓存的埋点（`cache`，30.8）、计入上限的金额；`closed` 有关闭的原因、轮数、费用。记在运行 `aipm discuss` 的人名下，不签名，不是批准 |
 | `command_failed` | 一条命令写下了记录之后失败了，或做完了但结果是否定的（退出码 1，例如 `aipm submit` 时闸门没有通过） | 退出码、错误（截断；结果是否定的写明是这种情况，不写成出错）；读的人据此知道同一个 `op` 的那些记录属于一条没做完、或结果是否定的命令。已经写下的状态照样是事实 |
-| 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v` |
+| 原有的埋点 | `session`、`engine`、`pause`、`hold`、`incident`、`rollback`、`release`、`release_decision`、`release_voided`、`fix_created`、`reproduction`、`fix_developed`、`fix_released`、`fix_confirmed`、`handed_to_human`、`original_closed` | 字段不变，加上 `actor`、`op`、`cmd`、`v`。`session` 另加 `started_at`、`ended_at` 和缓存的埋点 `cache`（30.8） |
 
 - 截断：说明、理由、闸门的输出每段最多 300 字（闸门说明 200 字），列表最多 20 项，写明截断前的长度。不存命令的参数（里面有理由、密钥的路径）、签名和被签的内容。
 
@@ -2347,6 +2351,7 @@ contracts:
 | `items` | 全部事项，已排好序（见下） |
 | `counts` | 每种类型有几项，只列有的类型 |
 | `dispatcher` | 调度器的状态（27.2） |
+| `discussions` | 本机开着的讨论（第 30 节）：每个是讨论的标记去掉口令（`id`、`kind`、`target`、`role`、`stage`、`change_id`、`pid`、`started_at`、`last_active_at`、`expires_at`、`in_turn`）；没有时是空列表 |
 
 每一项：
 
@@ -2364,6 +2369,7 @@ contracts:
 | `incident_fix` | 所属变更是不是事故的修复变更（`status.yaml` 有 `incident`）；是的话排在最前面一组 |
 | `rank` | 排序用的组号，数字小的在前 |
 | `detail` | 这一类自己的字段，见下表 |
+| `discussion` | 这一项所属的变更或候选上开着的讨论（同 `discussions` 的一项），没有时 null。客户端据此显示“讨论中”；讨论开着时审批、回答待定问题、批准候选会被拒绝（30.5） |
 
 类型和顺序（`rank` 相同的按 `waiting_seconds` 从大到小，算不出的放在这一组的最后）：
 
@@ -2392,7 +2398,9 @@ contracts:
 - **已经签名、在等重新审查的变更不列**（9.4，16.1）：`status.yaml` 的 `rereview.state` 是 `waiting` 时 `inbox._change_items` 不列这条审批，人这时没有要做的事。签名作废之后照常列为 `approval`，`detail.rereview` 写明谁在什么时候签的、为什么作废（`void_reason`、`void_reason_text`、`void_detail`；签名本身不给，只给 `has_signature`）；没有这回事时是 null。
 - 读不了的状态文件跳过，不让整个汇总失败（`aipm status`、`aipm verify` 会报出来）。
 
-文字输出按类型分组，每组一个标题，每项一行标题和等了多久、一行原话和第一条命令，最后是调度器的状态。
+文字输出按类型分组，每组一个标题，每项一行标题和等了多久（讨论开着的后面写“讨论中”）、一行原话和第一条命令，最后是调度器的状态。
+
+`aipm status --json` 的每个变更同样有 `discussion`（同上，没有时 null），文字输出多一行“讨论中”；`aipm draft list`、`show` 的每份草稿有 `discussion` 和 `cost_usd`（讨论这份草稿已经花的钱，30.7）。这几项只在输出里，不写进状态。
 
 ### 27.2 调度器的状态
 
@@ -2644,14 +2652,14 @@ contracts:
 - 回答候选的待定问题：`open_question` 记录带 `subject`（候选编号）、没有 `change`（`schemas/event.schema.json` 允许两者之一）。
 - 会话：`session` 等记录多一项 `candidate`；`aipm dispatch --json` 的任务和结果也有 `candidate`，`change` 是 null。
 - 费用：见 11.5 的“候选的起草费用”。
-- 草稿不写任何记录：它不是引擎状态。
+- 草稿不写任何记录：它不是引擎状态。例外是讨论草稿的会话（第 30 节）：讨论的打开、每一轮、关闭照样记 `discussion`（`subject` 是草稿编号），因为它花了钱、要计入费用。
 
-### 28.7 讨论会话以后接在哪里（第 6 批）
+### 28.7 讨论会话（第 6 批，已实现）
 
-讨论入口（[03-workbench.md](03-workbench.md) 9.3）还没做，接入点留好了：
+讨论入口（[03-workbench.md](03-workbench.md) 9.3）已经实现，规则在第 30 节。和这里有关的：
 
-- 草稿的讨论：会话在主检出里只读运行，只能写 `.aipm/drafts/<草稿>/` 里的两份文件；会话编号、对话记录、已花的费用放进同一个目录，`draft.yaml` 多几项。交给引擎时费用转到变更上，做法同候选。
-- 候选的讨论：用 planner 的身份，写的是同一个起草目录，交给引擎用同一个 `aipm candidate draft`（核对、存下、哈希都不变）。费用记在 `_candidate_cost` 上，批准时一起转走。
+- 草稿的讨论：planner 带着 `AIPM_DRAFT`，在草稿目录里运行，只能写 `.aipm/drafts/<草稿>/` 里的 `intent.md`、`trace.yaml`，`draft.yaml` 由人改；主检出只读。和原来打算的不同：会话编号、对话记录、已花的费用不放进草稿目录（会话写得到那里，草稿编号也只在一台机器上唯一），分别在调度状态的 `_discussion`、本机的 `.aipm/agents/discussions/`、调度状态的 `_draft_cost`（键是 `<草稿>@<建立时间>`）里。交给引擎时费用转到变更上（`aipm new --draft` 的结果里 `cost_moved_usd`），做法同候选。
+- 候选的讨论：用 planner 的身份（`AIPM_CANDIDATE`），写的是同一个起草目录（打开时先用存下的那一版覆盖它），交给引擎用同一个 `aipm candidate draft`（核对、存下、哈希都不变；讨论里的会话写不了状态时经讨论自己代执行待办箱）。费用记在 `_candidate_cost` 上，批准时一起转走。
 
 ### 28.8 测试
 
@@ -2667,6 +2675,176 @@ contracts:
 - 候选批准之后，状态分支上那份文档留着作记录，和变更里的那份是同一个内容，但不再更新。
 - 草稿只在本机：换一台机器看不到，客户端要提示。
 - 起草的 planner 在操作系统级的隔离里能不能顺利写起草目录、交给引擎，只在测试里的假会话上验证过，真实会话还没跑过。
+
+## 30. 讨论会话：`aipm discuss`（工作台 9.3、9.7）
+
+人在客户端里和当前阶段的角色来回说话：问它为什么这么写、让它改。实现在 `src/aipm/discuss.py`（讨论本身）、`src/aipm/cachecost.py`（缓存的埋点和对比），守卫的部分在 `permissions.py`、`guard.py`、`cli.py`。三条底线：讨论不带来任何新权限；讨论里说的话、做的事都不是批准；讨论开着时调度器不动这个对象，有后台会话在跑时不能开讨论。
+
+### 30.1 对象和角色
+
+| 对象 | 编号 | 角色 | 会话的工作目录 | 能写的 |
+|---|---|---|---|---|
+| 变更 | `CHG-NNNN` | 当前阶段的角色：plan 的 planner，design 的 designer，architect 的 architect | 变更的工作区 | 这个角色平常能写的（`roles.yaml` 的 `write`）；讨论开着时，等审批的这个阶段的文档也能改（30.5） |
+| 草稿 | `D-NNNN` | planner，带 `AIPM_DRAFT`，没有 `AIPM_CHANGE` | `.aipm/drafts/<草稿>/` | 只有这份草稿的 `intent.md`、`trace.yaml`（`permissions._draft_doc`）；`draft.yaml` 由人改，主检出只读 |
+| 需求候选 | `CAND-NNNN` | planner，带 `AIPM_CANDIDATE`，没有 `AIPM_CHANGE` | `.aipm/candidates/<候选>/`（起草目录） | 同 28.5：起草目录里的两份文件；交给引擎用 `aipm candidate draft <这条候选>`。打开讨论时先用状态分支上存下的那一版覆盖起草目录（`reqdoc.sync_work_dir`），讨论的是人看到的那一版 |
+
+### 30.2 什么时候能开
+
+打开时按顺序判断，第一条成立的就是结果；每一轮之前和之后再判一次（“已经有讨论开着”除外），不行了就结束这次讨论（30.3 的 `closed.reason`）。标“更严”的是设计文档没写明、取了更严的一边的。
+
+| 情况 | 结果 |
+|---|---|
+| 运行的是 agent（有 `AIPM_ROLE`） | 拒绝：`_refuse_agents`；Bash 守卫的 `AGENT_AIPM` 里没有 `discuss` |
+| 讨论用的命令不带引擎的 hook（`agents.guard` 不是 `claude-code`，或命令里没有 `AIPM_CLAUDE_SETTINGS`） | 拒绝（更严：后台会话这时照样启动、写明不受守卫约束；讨论能改等审批的文档，不带守卫不开） |
+| `isolation.mode: required` 而隔离用不上 | 拒绝（和后台会话一样，第 26 节） |
+| 同一个对象已经有讨论开着 | 拒绝 |
+| 变更已经完成或取消 | 拒绝 |
+| 变更被人暂缓（19.7） | 拒绝，给出 `aipm resume` 的提示 |
+| 变更暂停着（`blocked`，交给人的暂停） | 拒绝（更严） |
+| 不在 plan、design、architect 阶段 | 拒绝（更严：别的阶段没有要人看的文档） |
+| 等审批，而 `rereview.state` 是 `waiting`（已签名、等重新审查，16.1） | 拒绝：改文档会让那次签名作废；要改先 `aipm approve --withdraw` |
+| 进行中（`in_progress`） | 只有由人提出、停在 plan 阶段的变更（`origin.type: human`，inbox 里的 `plan_discussion`）可以；别的拒绝（更严：调度器在推进，讨论和它抢同一个工作区） |
+| 本机有这个变更的会话或引擎的动作在运行（`agents.running_sessions`，看会话的锁和引擎动作的锁） | 拒绝 |
+| 变更的费用到了上限（`agents.over_budget`） | 拒绝，并像调度器一样暂停（`agents.cost_pause`，经 `handoff.pause`）；`--check` 只看不暂停 |
+| 候选不是待处理、需求文档不是 `drafted`、存下的文档核对不过、调度器的 planner 正在起草它 | 拒绝 |
+| 草稿已经交给引擎（`handed_in`） | 拒绝，提示到那个变更上讨论 |
+| 草稿、候选各自那一笔费用到了 `agents.max_cost_usd_per_change` | 拒绝（更严：没有变更可以暂停，用同一个上限） |
+| 其余（等审批的 plan、design、architect；由人提出的 plan 进行中；起草好的候选；没交的草稿） | 可以 |
+
+### 30.3 协议
+
+`aipm discuss <对象> [--new] [--check]`。标准输入一行一个 JSON，标准输出一行一个 JSON，`PROTOCOL` 是 `aipm-discuss/1`。字段名定了就是给客户端解析的：只增不改。
+
+人发的（标准输入）：
+
+| `type` | 字段 | 做什么 |
+|---|---|---|
+| `message` | `text`（必须）、`id`（可选，不给时依次是 `m1`、`m2`……） | 人说的一句话。一轮进行中发来的排队，这一轮结束后按顺序发出 |
+| `interrupt` | — | 打断进行中的这一轮（结束会话的整个进程组），结果在这一轮的 `turn_done.interrupted`；没有进行中的一轮时回 `error` |
+| `end` | — | 结束讨论；一轮进行中时先打断它 |
+| `ping` | — | 回 `pong`。不算活动：客户端自动发的 ping 不该让一次忘了关的讨论一直挡着调度器 |
+
+标准输入关掉（客户端走了）和 `end` 一样，关闭原因是 `eof`。不是 JSON、认不出的 `type`、没有 `text` 的 `message` 回 `error`，讨论继续。
+
+引擎发的（标准输出）。每一行都有 `type`、`at`（UTC，毫秒）、`discussion`（这次讨论的编号）：
+
+| `type` | 字段 | 什么时候 |
+|---|---|---|
+| `refused` | `target`、`kind`、`reason`、`protocol` | 不能开（30.2），退出码 2 |
+| `allowed` | `target`、`kind`、`role`、`protocol` | `--check` 而且能开，退出码 0。`--check` 不留标记、不写流转记录 |
+| `opened` | `target`、`kind`（`change`、`draft`、`candidate`）、`role`、`stage`、`change_id`、`candidate`、`draft`、`cwd`、`protocol`、`session`（会话编号）、`resumed`、`fresh_reason`、`cache_ttl`、`turn_minutes`、`idle_minutes`、`expires_at`、`guarded`、`isolation`、`spent_usd`（这个对象已计入上限的金额）、`limit_usd` | 打开了 |
+| `accepted` | `message_id`、`sent_at` | 一条消息开始发给会话（启动这一轮的时间） |
+| `output` | `message_id`、`seq`（这一轮里从 1 数）、`arrived_at`、`kind`（`text`、`tool`、`tool_result`、`system`、`delta`、`result`、`raw`）、`text`（给人看的文字，没有时 null）、`data`（会话输出的那一行 JSON，原样） | 会话每输出一行就转发一行 |
+| `turn_done` | `message_id`、`ok`、`exit`、`timed_out`、`interrupted`、`sent_at`、`first_output_at`、`last_output_at`、`ended_at`、`seconds`、`cost_usd`（这一轮的）、`usage`（`read` 或 `unreadable`）、`usage_problem`、`cost_assumed_usd`、`tokens`、`turns`、`model`（报告的）、`model_configured`、`cache`（30.8）、`session`、`resumed`、`charged_usd`（这个对象已计入上限的金额）、`outbox`（这一轮的待办箱怎么处理的） | 一轮结束 |
+| `pong` | — | 回 `ping` |
+| `error` | `error`，可能有 `message_id`、`line` | 输入不对、现在不能打断，或讨论要停下的原因（紧接着 `closed`） |
+| `closed` | `reason`、`turns`、`cost_usd` | 关闭。`reason`：`end`（人结束）、`eof`（标准输入关了）、`idle`（空闲到时限）、`expired`（标记过期）、`no_longer_allowed`（变更被暂停、审批了、换了阶段……）、`over_budget`（到了费用上限）、`error`（讨论自己出错） |
+
+退出码沿用第 2 节的约定：`end`、`eof`、`idle` 是 0；引擎叫停（`expired`、`no_longer_allowed`、`over_budget`）是 1；拒绝或出错是 2；做完了但状态没推上去时在 0、1 上加 4。来回的每一行都追加到本机的 `.aipm/agents/discussions/<对象>.jsonl`（`dir` 是 `in` 或 `out`），不进状态分支。
+
+### 30.4 每一轮怎么启动
+
+- **一条消息一轮，一轮启动一次命令**。第一轮 `--session-id <编号>`，之后 `--resume <编号>`，经 `$AIPM_SESSION_ARGS` 交给命令；输出边到边转发（`proc.stream`：和 `proc.run` 一样在自己的进程组里、输出写进临时文件、超时或被叫停时结束整个进程组）。没有用常驻进程加 stream-json 输入：Claude Code 的文档没写明标准输入的格式（30.10）。
+- **命令**：`agents.discussion.command`；不写时用 `agents.command`，只把命令里的 `CLAUDE_CODE_PROMPT_CACHE_TTL=…` 换成 `agents.discussion.cache_ttl`（`discuss.command_for`）。后台会话的命令不变。
+- **提示词**：第一轮是角色的提示词，加上“这是一次讨论”、讨论的规矩（不是批准、只能运行只读的 `aipm` 命令、改了审查过的内容审查就作废）、讨论的对象，最后是人说的话；之后每一轮只发人说的话。写在 `$AIPM_PROMPT_FILE`（`.aipm/agents/prompts/discuss-<对象>.md`）。
+- **环境变量**：和后台会话同一套（`agents.session_env` 的白名单，`AIPM_ROLE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、`AIPM_PROMPT`、`AIPM_PROMPT_FILE`、同一个 hook 设置文件 `AIPM_CLAUDE_SETTINGS`、`AIPM_MODEL`、`AIPM_EFFORT`，按对象 `AIPM_CHANGE`、`AIPM_CANDIDATE` 或 `AIPM_DRAFT`），另加 `AIPM_DISCUSSION`（这次讨论的口令）和 `CLAUDE_CODE_PROMPT_CACHE_TTL`（`cache_ttl`，命令里写在前面的优先）。`AIPM_DISCUSSION`、`AIPM_DRAFT` 列进 `NOT_FOR_SESSIONS`，调度器启动的会话不会从环境里继承到。隔离（第 26 节）和后台会话一样，代理以会话的身份执行时带上这两项。模型按 `agents.model_for`（变更的按通道，草稿和候选按 planner）。
+- **接着上一次**：同一个讨论进程里一直接着。换了进程（客户端重开），满足这些时接着上一次的会话：没给 `--new`；角色和阶段没变；上一次结束之后没有退回、恢复（`_fresh`）；离上一次结束不超过 `cache_ttl`。记在调度状态的 `_discussion.<对象>`（会话编号、角色、阶段、结束时间、会话累计的费用）。新开的原因 `fresh_reason`：`asked`、`first`、`stage`、`expired`、`regress`、`resume`、`suspended`。
+- **时限**：`agents.discussion.turn_minutes`（默认 15）是一轮的时限，到了结束这一轮的进程组（`turn_done.timed_out`）；`idle_minutes`（默认 60）内没有新消息就关闭（`idle`）。
+- **待办箱**（11.4）：讨论开着时调度器不代执行这个对象的待办箱。每一轮结束后讨论自己处理：候选的只代执行 `aipm candidate draft <这条候选>`（和调度器同一个核对，`agents.drain_one`）；别的一律不执行，在 `turn_done.outbox` 里写明。
+
+### 30.5 不带来新权限
+
+- **身份和守卫**：会话就是这个角色，写入、Bash、读文件三个 hook 和后台会话同一个设置文件。
+- **唯一放开的一处**：`permissions.decide` 在讨论开着（`discussion` 为真）、变更在等审批、角色就是这个阶段的角色（planner、designer、architect；reviewer 不算）、`rereview.state` 不是 `waiting` 时，不按“文档已冻结”拒绝；能写哪些文件照旧按角色的 `write`。后台会话（没有 `AIPM_DISCUSSION`）不变。
+- **讨论开着才算**：hook 里用 `discuss.live` 核对口令和本机的标记（对得上、没过期）。口令对不上、讨论已经结束或过期时，写入、Bash、读文件一律拒绝（`guard.ENDED`）：被打断后还在收尾的进程什么也做不了。
+- **只读的 `aipm` 命令**：`guard.DISCUSSION_AIPM`（`status`、`check`、`stats`、`cr list/show`、`review show`、`candidate list/show`、`draft list/show/check`、`signal list/report`、`contract diff`、`outcome show`、`open-question list`、`inbox`、`metrics`、`config get`）；候选的讨论另外能 `candidate draft <这条候选>`。Bash 守卫（`guard._aipm`）和命令本身（`cli._discussion_only`，待办箱和代理转交的也经过它）两处核对。`submit`、`task`、`cr`、`review` 的写命令、`escalate`、批准、驳回、签名、回答待定问题都不行。
+- **不是批准**：讨论里说的话不签名，讨论的记录记在运行 `aipm discuss` 的人名下但不是人的动作（没有 `human` 记录）。讨论开着时，人的这些命令拒绝（`discuss.refuse_if_open`，更严：会话可能正在改那几份文档）：`aipm approve`、`aipm reject`、`aipm open-question resolve`（变更的和候选的）、`aipm candidate approve`、`aipm new --draft`、`aipm draft discard`。先结束讨论再做。
+- **审查照常作废**：讨论里改了被独立审查过的内容，`D4`、`A4` 照常不过；人批准时走“先签名后重新审查”（16.1），没有别的口子。在等重新审查时不能讨论（30.2），守卫也不放行改文档。已批准的文档被改，`G1` 照常拦住。
+- 流转记录、`aipm verify`、闸门都不因讨论改变。
+
+### 30.6 和调度器互斥
+
+- **标记**：本机的 `.aipm/discuss/<对象>.lock`（讨论的进程拿着排他锁，进程没了锁就没了）和 `<对象>.json`（`id`、`token`、`kind`、`target`、`role`、`stage`、`change_id`、`pid`、`started_at`、`last_active_at`、`expires`、`expires_at`、`in_turn`）。开着 = 锁被拿着而且没过期；刚拿到锁、还没写下内容的那一瞬间也算开着。
+- **时限**：空闲时是 `idle_minutes`，一轮进行中是 `turn_minutes` 加 60 秒，每条消息、每一轮结束时续上；`ping` 不续。过期了调度器就不再看它；讨论的进程发现过期后停下，会话的守卫也随之拒绝。正常结束时删掉内容、放开锁。
+- **讨论开着时调度器**：`agents.plan_change` 对这个变更什么都不做，只列一条等待（不启动任何角色，不做跟上主干、合并、建工作区这些改工作区的引擎动作）；`candidate_doc_jobs` 跳过这条候选；找回和清理工作区（`workspace.ensure`）跳过；待办箱不代执行。决定这一轮做什么之后才打开的讨论：`agents.launch` 拿到会话的锁之后、`_engine_action` 拿到引擎动作的锁（`agents.engine_lock`，和会话的锁在同一个目录）之后各再看一次标记，开着就跳过。
+- **有后台会话在跑时**：讨论先拿标记，再看 `running_sessions`（会话的锁和引擎动作的锁都在里面）；调度器先拿锁，再看标记。两边总有一边看得到另一边。
+- **显示**：`aipm status --json` 每个变更的 `discussion`，`aipm inbox --json` 每一项的 `discussion` 和顶层的 `discussions`（27.1），`aipm draft list`、`show` 的 `discussion`。都去掉了口令。
+- 只看本机，和 `running_sessions` 一样：别的机器上开着的讨论这台机器的调度器看不到。
+
+### 30.7 记账
+
+- 每一轮按 `agents.usage` 读用量（和后台会话同一套，24.3）；接续的会话报告的是累计，减掉上一轮的（`agents.own_cost`）；读不出时按 `unreadable_session_usd` 计入。记账在 `agents.charge_discussion`。
+- **变更**：计入变更的 `_cost`、`_unmetered`，和它的后台会话同一个上限。每一轮之后到了上限，讨论停下（`over_budget`，退出码 1），变更像调度器那样暂停（`agents.cost_pause`）。
+- **候选**：记在项目上（`_cost.project`、`_unmetered.project`），同时记进 `_candidate_cost.<候选>`；批准成变更时转过去（11.5，`cost_moved_usd`）。
+- **草稿**：记在项目上，同时记进 `_draft_cost.<草稿>@<建立时间>`（草稿编号只在一台机器上唯一，调度状态是共享的）；`aipm new --draft` 建了变更时转过去（`agents.move_draft_cost`），结果里 `cost_moved_usd`，做了一半时也转。`aipm draft list`、`show` 的 `cost_usd` 是这一笔。
+- 草稿、候选各自那一笔到了 `agents.max_cost_usd_per_change` 就不能再讨论（30.2）。
+- **记录**：流转记录的 `discussion`（18.1）。`aipm stats` 的 `discussions`：每个对象几轮、失败几轮、费用、读不出用量的轮数和估算、分钟；读不出的列进“需要注意”。
+
+### 30.8 缓存的埋点和两种保留时长的对比（工作台 9.7）
+
+**每次会话记什么**（`cachecost.session_cache`，后台会话的 `session` 记录、讨论每一轮的 `turn_done` 和 `discussion` 记录里的 `cache`）：
+
+| 字段 | 含义 |
+|---|---|
+| `ttl` | 配置的保留时长：命令里写在前面的 `CLAUDE_CODE_PROMPT_CACHE_TTL=`，其次环境变量；`FORCE_PROMPT_CACHING_5M=1` 优先。都没有时 null（Claude Code 按账号类型取默认值） |
+| `ttl_observed` | 从报告的写入分档看实际用的：`5m`、`1h`、`mixed`，分不出时 null |
+| `first` | 第一次请求的 `read`（缓存读）、`write`（缓存写）、`write_5m`、`write_1h`、`input` |
+| `read`、`write`、`write_5m`、`write_1h` | 整个会话（或这一轮）的合计：有结果行的合计时用它，分档没报告时用逐次请求的和；没报告的写 null，不当成 0 |
+| `requests`、`first_request_at`、`last_request_at`、`request_at` | 请求数，每次请求的到达时间（最多 20 个） |
+
+来源是 stream-json 的输出：每条 `assistant` 消息的 `message.usage`（并行的工具调用共用一个消息编号，按编号只算一次），写入的分档在 `usage.cache_creation.ephemeral_5m_input_tokens`、`ephemeral_1h_input_tokens`；结果行的 `usage` 是合计。为了有每次请求的到达时间，后台会话也改成了边运行边读输出（`proc.stream`），`session` 记录另有 `started_at`、`ended_at`。讨论另有每条消息的 `sent_at` 和每段输出的 `arrived_at`（30.3）。
+
+**保留时长**：后台会话的命令不变（模板里 `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`）；只有讨论默认 1 小时（`agents.discussion.cache_ttl`，只能是 `5m` 或 `1h`）。
+
+**对比**（`cachecost.compare`，`aipm stats` 的 `cache`，也在 `--json` 里）：
+
+- 后台会话按模型排成一串（同一种模型的会话之间才可能共用缓存），讨论按会话编号排成一串，各自算“这次的第一次请求和上一次的最后一次请求之间”的间隔，分成 `under_5m`、`5_to_60m`、`over_60m`、`no_previous` 四段。没有埋点的旧记录数在 `without_cache_data` 里。
+- 每段：`count`、`read`、`write`、`write_5m`、`write_1h`、`cost_5m`、`cost_1h`、`usd_5m`、`usd_1h`、`cheaper`（`5m`、`1h`、`same`）。
+- 算法：第一次请求的前缀（实际命中时是读到的那部分，没命中时是第一次写下的全部，这是上限）在间隔不超过保留时长时按读算，否则按写算；第一次请求另写的、之后的请求读写照实际的量，两种保留时长下都按命中算。只算和缓存有关的部分。单位是基础输入 token 当量；配了 `input_usd_per_mtok` 的模型另给美元。
+- 顶层另有 `unit`、`pricing`（用的倍数）、`source`、`problems`（配置写错的项，按默认值算）。
+
+**价格倍数**是配置项 `agents.cache_pricing`（相对基础输入单价），不写死在代码里。默认值（`cachecost.DEFAULT_PRICING`）取自 Anthropic 的价目表 <https://platform.claude.com/docs/en/about-claude/pricing> 和提示缓存的文档 <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>（2026-12-08 查询）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `write_5m` | 1.25 | 5 分钟档的缓存写入 |
+| `write_1h` | 2 | 1 小时档的缓存写入 |
+| `read` | 0.1 | 缓存读（`read_by_model` 没有匹配时） |
+| `read_by_model` | `fable-5-2`、`mythos-5-2`、`fable-5-1`、`mythos-5-1`：0.025；`opus-5-5`、`sonnet-5-5`：0.05 | 按模型的缓存读，键是模型名里的一段，取最长的匹配。待核实（30.10） |
+| `input_usd_per_mtok` | 空 | 基础输入单价（美元/百万 token），配了才给美元 |
+
+### 30.9 测试
+
+`tests/test_discuss.py`（假的会话命令按 stream-json 打印，`aipm discuss` 作为子进程运行，标准输入、输出是管道），另外 `tests/test_checks.py`（`proc.stream`、讨论的一轮归类为启动进程的地方），`tests/conftest.py` 的 `AGENT_ENV` 加了 `AIPM_DRAFT`、`AIPM_DISCUSSION`。
+
+- 协议和时间：`opened`、`accepted`、`output`、`turn_done`、`closed` 的字段；发出 ≤ 第一段到达 ≤ 最后一段到达 ≤ 结束；第一轮 `--session-id`、之后 `--resume`；换了进程在保留时长内接续，`--new` 新开；坏的输入行、一轮进行中排队、`ping`、打断、一轮的时限。
+- 保留时长：讨论用 1 小时，同一个项目里调度器启动的后台会话仍是 5 分钟，`session` 记录里有埋点；`cache_ttl` 写错拒绝。
+- 不带来新权限：agent 运行 `aipm discuss` 在命令和 Bash 守卫两处被拒绝；会话里只读的 `aipm` 命令能运行、改状态的被拒绝；只有讨论开着、口令对得上、这个阶段的角色才能改等审批的文档，过期和口令不对时守卫一律拒绝；草稿、候选只能写自己的目录；讨论里改了 spec，审查作废，批准走先签名后重新审查，之后不能讨论、守卫不放行。
+- 拒绝：暂缓、恢复后能开、阶段进行中、取消、没有的变更、认不出的编号、命令不带 hook。
+- 互斥：有会话或引擎动作的锁时不能开，第二个讨论不能开；讨论开着时调度器不启动角色、`launch` 和引擎动作跳过、待办箱不代执行；标记过期后调度器照常；进程没了的标记不算，拿着锁还没写内容的算；空闲到时限自己关掉，标记清掉；讨论开着时丢弃、交草稿被拒绝。
+- 记账：变更的讨论计入上限、到了上限停下并暂停变更；草稿的记在项目上、交给引擎时转到变更上，`aipm verify` 通过；草稿到了上限停下；候选的讨论经引擎交文档、记在候选上，讨论开着时不能批准。
+- 缓存：逐次请求的解析（同一个消息编号只算一次、没报告的分档是 null）、配置的保留时长的优先顺序；分段和两种保留时长的算法、配置的倍数、写错的倍数；`aipm stats` 的 `discussions` 和 `cache`。
+
+### 30.10 没有在真实会话里核对的（待核实）
+
+测试里的会话全是假的命令，下面这些都没在真实的 Claude Code 上跑过：
+
+- `-p` 加 `--resume <编号>` 在一轮一轮分开启动时，第二轮的第一次请求是否读到上一轮的缓存（埋点的 `first.read`）。
+- `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` 是否让写入记成 `ephemeral_1h_input_tokens`；这个环境变量要 Claude Code 2.1.242 以上（claude-code-guide 查到的文档），本机版本没核对。
+- `-p --output-format stream-json --verbose` 的每条 `assistant` 消息是否都带 `message.usage` 和 `cache_creation` 的分档；结果行的 `usage` 有没有分档（没有时用逐次请求的和）。
+- 输出里的模型名（`modelUsage` 的键）是不是 `read_by_model` 的键能匹配上的写法；匹配不上时按 `read` 算，结果偏贵、不会偏省。按模型的读价倍数本身也待核实。
+- 被打断（结束进程组）的那一轮之后，会话还能不能 `--resume`，打断前的内容有没有存下。
+- 用常驻进程加 `--input-format stream-json` 代替一轮一启动：标准输入的格式文档没写明，没有用。
+- `--include-partial-messages`（逐字的 `stream_event`）：协议里留了 `delta`，启动命令没加，要不要加没定。
+- 讨论的环境变量（`AIPM_DISCUSSION`、`AIPM_DRAFT`）是否传到 hook 的进程里（`AIPM_ROLE` 传得到，按同样的方式推断）；隔离里经代理执行的讨论没跑过。
+- 每次请求的时间是那一行输出到达引擎的时间，不是请求开始的时间；间隔按它算是近似。
+
+### 30.11 还没解决的
+
+- 标记只在本机：两台机器同时对一个变更开讨论、或一台讨论一台调度，互相看不到（和 `running_sessions` 一样）。
+- 草稿的讨论记录（`discussion`，`subject` 是草稿编号）进了共享的流转记录，而草稿编号只在一台机器上唯一；读的时候要配上时间看。
+- 讨论里的 AI 不能改 `draft.yaml`（标题、建议的通道）：28.2 说草稿“AI 写或人写”，这里取了更严的一边，AI 的建议告诉人、由人改。要不要放开待定。
+- 对比是近似的：没命中时把第一次写下的全部当成本可以读到的前缀，是上限；只看相邻两次的间隔，不看更早的会话留下的缓存。
 
 ## 10. 实现顺序
 

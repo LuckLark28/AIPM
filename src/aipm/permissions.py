@@ -95,6 +95,20 @@ def _candidate_doc(project: Project, role: str, change_id: str | None, candidate
                            f"{candidate} --lane <通道> --reason <理由> 交给引擎。")
 
 
+def _draft_doc(project: Project, role: str, change_id: str | None, draft: str, target: Path) -> Decision:
+    """讨论人的草稿的会话（02-engine.md 第 30 节）：没有变更，只写这份草稿的 intent.md、trace.yaml。
+    draft.yaml（标题、建议的通道、交给引擎的记录）由人改；别的草稿、候选、变更的文件和主检出都不行。"""
+    if role != "planner" or change_id or not DRAFT_ID.match(draft or ""):
+        return Decision(False, f"只有讨论草稿的 planner 带着草稿（AIPM_DRAFT）工作；{role} 不能这样写文件。")
+    folder = (project.root / DRAFTS / draft).resolve()
+    if target in {folder / name for name in CANDIDATE_DOCS}:
+        return Decision(True)
+    if _in_temp(target) and not _is_under(target, project.root.resolve()):
+        return Decision(True)
+    return Decision(False, f"你在和人讨论草稿 {draft}，只能写 {folder}/intent.md 和 trace.yaml。draft.yaml（标题、建议的通道）由人改，"
+                           "你的建议直接告诉人。主检出的代码和文档只读；别的草稿、候选和变更的文件都不归你。")
+
+
 def _is_under(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -110,15 +124,24 @@ def _in_temp(path: Path) -> bool:
 
 CANDIDATE_WORK = ".aipm/candidates"  # 起草候选需求文档的目录，相对主检出（和 reqdoc.CANDIDATE_WORK 一样）
 CANDIDATE_DOCS = ("intent.md", "trace.yaml")
+DRAFTS = ".aipm/drafts"  # 人的草稿，相对主检出（和 reqdoc.DRAFTS 一样）
+DRAFT_ID = re.compile(r"^D-\d{4,}$")
+DISCUSSION_ROLES = {"plan": "planner", "design": "designer", "architect": "architect"}  # 讨论用的阶段的角色（和 discuss.STAGE_ROLE 一样）
 
 
 def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
-           task_id: str | None, target: Path, unit: str | None = None, candidate: str | None = None) -> Decision:
+           task_id: str | None, target: Path, unit: str | None = None, candidate: str | None = None,
+           draft: str | None = None, discussion: bool | None = None) -> Decision:
     """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区：变更的工作区、单元的工作区或仲裁材料目录。
     unit：develop 的会话属于哪个工作单元（AIPM_UNIT），没有时按旧写法就是角色。
-    candidate：起草候选需求文档的 planner（AIPM_CANDIDATE）：只能写这个候选的起草目录里的 intent.md、trace.yaml（第 28 节）。"""
+    candidate：起草候选需求文档的 planner（AIPM_CANDIDATE）：只能写这个候选的起草目录里的 intent.md、trace.yaml（第 28 节）。
+    draft：讨论人的草稿的 planner（AIPM_DRAFT）：只能写这份草稿的 intent.md、trace.yaml（第 30 节）。
+    discussion：讨论的会话（第 30 节）。None 不是讨论；False 讨论已经结束或过期，一律拒绝；True 讨论开着：
+    只多一处放开——这个阶段的角色可以改等审批（awaiting_approval）的文档，已签名、在等重新审查时仍不行。别的规则一条不少。"""
     if not role:
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
+    if discussion is False:
+        return Decision(False, "这次讨论已经结束或过期了，讨论的会话不能再写文件。人要接着讨论就重新打开。")
 
     config = project.config
     paths_cfg = config.get("paths") or {}
@@ -138,6 +161,8 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
 
     if candidate:
         return _candidate_doc(project, role, change_id, candidate, target)
+    if draft:
+        return _draft_doc(project, role, change_id, draft, target)
 
     if _is_under(target, work_root):
         rel, area = target.relative_to(work_root).as_posix(), "work"
@@ -193,7 +218,9 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
             return Decision(True)
         if expected and status["stage"] != expected:
             return Decision(False, f"{change_id} 当前在 {status['stage']} 阶段，{role} 只在 {expected} 阶段工作。")
-        if status["state"] != "in_progress":
+        talking = bool(discussion) and status["state"] == "awaiting_approval" and DISCUSSION_ROLES.get(status["stage"]) == role \
+            and (status.get("rereview") or {}).get("state") != "waiting"
+        if status["state"] != "in_progress" and not talking:
             return Decision(False, f"{change_id} 当前状态是 {status['state']}，文档已冻结，不能修改。")
 
     allowed = expand(roles[role].get("write"), paths_cfg)

@@ -40,6 +40,7 @@ SITES = {
     ("maintain", "notify_incident"): "release",
     ("incident", "notify_urgent"): "release",
     ("agents", "launch"): "session",
+    ("discuss", "turn"): "session",  # 讨论的一轮（第 30 节）：和后台会话同一套环境变量（agents.session_env）和守卫
     ("evals", "_run_once"): "session",
     ("repo", "_spawn_git"): "engine",
     ("state", "_git"): "engine",
@@ -48,6 +49,7 @@ SITES = {
     ("signing", "_keygen_run"): "engine",
     ("signing", "_sign"): "engine",
     ("proc", "run"): "engine",
+    ("proc", "stream"): "engine",
     ("proc", "_children"): "engine",
     ("proc", "_zombie"): "engine",
     # 操作系统级的隔离（第 26 节）：试一下机制能不能用、自检（在隔离里运行引擎自己的探测程序）、代理（以会话的身份执行 aipm 自己）
@@ -56,7 +58,7 @@ SITES = {
     ("isolation", "keychain_items"): "engine",  # 问系统的钥匙串有没有模型的登录凭据这一项（security，只问有没有，不取内容）
     ("broker", "serve"): "engine",
 }
-SPAWN = {("proc", "run"), ("subprocess", "run"), ("subprocess", "Popen"), ("subprocess", "call"), ("subprocess", "check_output"),
+SPAWN = {("proc", "run"), ("proc", "stream"), ("subprocess", "run"), ("subprocess", "Popen"), ("subprocess", "call"), ("subprocess", "check_output"),
          ("subprocess", "check_call"), ("os", "system"), ("os", "popen"), ("asyncio", "create_subprocess_exec"),
          ("asyncio", "create_subprocess_shell")}
 

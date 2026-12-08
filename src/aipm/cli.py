@@ -3,6 +3,7 @@
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
 调度器：dispatch
+讨论：discuss（人和当前阶段的角色讨论变更、草稿、需求候选，02-engine.md 第 30 节）
 发布方案：deploy run / rollback run / hotfix scope；人工评估：outcome show / outcome set
 M6：signal ingest / list / dismiss，candidate new / list / show / brief / merge / approve / reject，monitor run
 M5：deploy 阶段的闸门和发布确认，deploy ready，contract diff，eval run
@@ -33,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, rereview, review, signing, units
+from . import broker, configedit, develop, discuss, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, rereview, review, signing, units
 from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -323,6 +324,7 @@ def _new_from_draft(args) -> int:
                                        ("--scope", args.scope), ("--test-path", args.test_path)) if value]
     if extra:
         raise AipmError(f"--draft 不能和 {'、'.join(extra)} 一起用：标题、来源取自草稿（来源是人），草稿只能建从需求阶段开始的变更。什么都没有建")
+    discuss.refuse_if_open(project, args.draft, "交给引擎")
     loaded = reqdoc.load_draft(project, args.draft)
     meta = loaded["meta"]
     lane = args.lane or meta["lane"]
@@ -340,6 +342,8 @@ def _new_from_draft(args) -> int:
                                   lane=lane, reason=reason, intent=loaded["intent"], sc=reqdoc.success_criteria(loaded["trace"]),
                                   comment=args.comment or "")
     out["draft"] = args.draft
+    moved = agents.move_draft_cost(project, discuss.draft_key(meta), out["change_id"])  # 讨论这份草稿的费用转到变更上（第 30 节）
+    out["cost_moved_usd"] = round(moved["usd"] + moved.get("unmetered_usd", 0.0), 4) if moved else 0.0
     if out["ok"]:
         reqdoc.discard_draft(project, args.draft)
         emit(args, out, f"已从草稿 {args.draft} 建立 {out['change_id']} 并批准需求（{out['approved_by']}）：现在是 {out['stage']} / {out['state']}。"
@@ -355,7 +359,8 @@ def _new_from_draft(args) -> int:
 
 def _draft_line(meta: dict) -> str:
     handed = f"  已交给引擎，成了 {meta['handed_in'].get('change_id')}" if meta.get("handed_in") else ""
-    return f"{meta['id']}  {meta.get('lane') or '?':<8} {meta.get('title') or '（没有标题）'}  最后修改 {meta.get('updated_at')}{handed}"
+    talking = "  讨论中" if meta.get("discussion") else ""
+    return f"{meta['id']}  {meta.get('lane') or '?':<8} {meta.get('title') or '（没有标题）'}  最后修改 {meta.get('updated_at')}{handed}{talking}"
 
 
 def _check_lines(result: dict) -> list[str]:
@@ -367,6 +372,13 @@ def _check_lines(result: dict) -> list[str]:
     lines += [f"  结构：{x}" for x in result["structure"]]
     lines.append("  可以交给引擎" if result["ready"] else "  还不能交给引擎：\n    " + "\n    ".join(result["problems"]))
     return lines
+
+
+def _draft_extra(project: Project, meta: dict) -> dict:
+    """草稿上开着的讨论（没有时 null）和讨论这份草稿已经花的钱（交给引擎时转到变更上，第 30 节）。"""
+    cost = (agents.load_state(project).get("_draft_cost") or {}).get(discuss.draft_key(meta)) or {}
+    return {"discussion": discuss.active(project, meta.get("id")),
+            "cost_usd": round(float(cost.get("usd") or 0.0) + float(cost.get("unmetered_usd") or 0.0), 4)}
 
 
 def cmd_draft_new(args) -> int:
@@ -386,7 +398,7 @@ def cmd_draft_list(args) -> int:
     metas = []
     for did in reqdoc.draft_ids(project):
         loaded = reqdoc.load_draft(project, did)
-        metas.append({**loaded["meta"], "dir": loaded["dir"], "problems": loaded["problems"]})
+        metas.append({**loaded["meta"], "dir": loaded["dir"], "problems": loaded["problems"], **_draft_extra(project, loaded["meta"])})
     emit(args, {"drafts": metas}, "\n".join(_draft_line(m) for m in metas) if metas else "没有草稿。")
     return 0
 
@@ -396,7 +408,7 @@ def cmd_draft_show(args) -> int:
     loaded = reqdoc.load_draft(project, args.draft)
     result = reqdoc.draft_check(project, loaded)
     data = {"draft": loaded["meta"], "dir": loaded["dir"], "intent": loaded["intent"],
-            "success_criteria": reqdoc.success_criteria(loaded["trace"]), "check": result}
+            "success_criteria": reqdoc.success_criteria(loaded["trace"]), "check": result, **_draft_extra(project, loaded["meta"])}
     emit(args, data, "\n".join([_draft_line(loaded["meta"]), f"  目录：{loaded['dir']}",
                                  f"  建议的通道 {loaded['meta'].get('lane')}：{loaded['meta'].get('lane_reason') or '没有写理由'}",
                                  f"  成功标准 {len(data['success_criteria'])} 条", *_check_lines(result)]))
@@ -415,6 +427,7 @@ def cmd_draft_check(args) -> int:
 def cmd_draft_discard(args) -> int:
     _refuse_agents()
     project = Project(find_project_root())
+    discuss.refuse_if_open(project, args.draft, "丢弃")
     where = reqdoc.discard_draft(project, args.draft)
     emit(args, {"draft": args.draft, "discarded": True, "dir": where}, f"已丢弃草稿 {args.draft}（删除了 {where}）")
     return 0
@@ -524,7 +537,9 @@ def cmd_status(args) -> int:
     rows = [c.status for c in changes]
     # 状态文件之外的两项（只在输出里，不写进状态）：是不是被人主动暂缓着，这个变更现在还有哪些会话在本机运行（暂缓之后的“收尾中”）
     running = {c.id: agents.running_sessions(project, c.id) for c in changes}
-    out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id]} for c, s in zip(changes, rows)]
+    talking = {c.id: discuss.active(project, c.id) for c in changes}  # 讨论开着（第 30 节）：本机的标记，过期了不算
+    out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id], "discussion": talking[c.id]}
+                for c, s in zip(changes, rows)]
     lines = []
     for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
@@ -547,6 +562,10 @@ def cmd_status(args) -> int:
             paused = None
         elif running[c.id]:
             line += "\n          正在运行的会话：" + "、".join(r["role"] or r["key"] for r in running[c.id])
+        if talking[c.id]:
+            d = talking[c.id]
+            line += (f"\n          讨论中：人在和 {d.get('role') or '角色'} 讨论（{d.get('started_at') or '刚开始'} 开始，"
+                     f"{d.get('expires_at') or '马上'} 之前没有动静就过期）。讨论开着时调度器不动这个变更，审批要先结束讨论")
         if paused:
             line += f"\n          交给人：{paused['gate']}（提醒 {paused['signal']}）" + (f"。原话：{paused['quote'][:300]}" if paused["quote"] else "")
             line += "".join(f"\n            可以运行：{c}" for c in paused["commands"])
@@ -759,6 +778,7 @@ def _awaiting(args, withdraw: bool = False) -> tuple[Change, dict]:
         return change, status
     if handoff.suspended(status):
         raise AipmError(handoff.suspended_hint(change.id, status))
+    discuss.refuse_if_open(change.project, change.id, "批准或驳回")
     if status["state"] != "awaiting_approval":
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，没有等待审批的内容。"
                         + ("已经确认、还没执行的发布用 aipm reject --reason 撤回" if status["state"] == "awaiting_release" else ""))
@@ -1098,9 +1118,20 @@ def _guard_who(role: str, payload: dict) -> guard.Who:
     # 会话自己的临时文件（输出太长时 Claude Code 存成文件让模型读）在会话记录旁边以会话号命名的目录里
     extra = [Path(payload["transcript_path"]).parent / payload["session_id"]] \
         if payload.get("transcript_path") and payload.get("session_id") else []
-    return guard.Who(Project(find_project_root()), role, os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"),
+    project = Project(find_project_root())
+    return guard.Who(project, role, os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"),
                      work, Path(payload.get("cwd") or work), extra, os.environ.get("AIPM_UNIT") or None,
-                     os.environ.get("AIPM_CANDIDATE") or None)
+                     os.environ.get("AIPM_CANDIDATE") or None, os.environ.get("AIPM_DRAFT") or None, _discussion(project))
+
+
+def _discussion(project: Project) -> bool | None:
+    """这个会话是不是讨论（AIPM_DISCUSSION，第 30 节）：不是 None；是、而且讨论还开着（口令对得上、没过期）True；
+    是、但讨论已经结束或过期了 False（守卫对它一律拒绝）。"""
+    token = os.environ.get("AIPM_DISCUSSION")
+    if not token:
+        return None
+    target = os.environ.get("AIPM_CHANGE") or os.environ.get("AIPM_CANDIDATE") or os.environ.get("AIPM_DRAFT")
+    return discuss.live(project, target, token)
 
 
 def _verdict(role: str, kind: str, target, reason: str | None) -> int:
@@ -1125,9 +1156,11 @@ def cmd_guard_write(args) -> int:
             target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not role or not target:
             return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
-        decision = permissions.decide(Project(find_project_root()), _work_root(), role,
+        project = Project(find_project_root())
+        decision = permissions.decide(project, _work_root(), role,
                                       os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target),
-                                      os.environ.get("AIPM_UNIT") or None, os.environ.get("AIPM_CANDIDATE") or None)
+                                      os.environ.get("AIPM_UNIT") or None, os.environ.get("AIPM_CANDIDATE") or None,
+                                      draft=os.environ.get("AIPM_DRAFT") or None, discussion=_discussion(project))
         reason = None if decision.allowed else decision.reason
     except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
         if not role:
@@ -2044,6 +2077,7 @@ def cmd_candidate_approve(args) -> int:
 
 
 def _approve_candidate(project: Project, args, cid: str) -> dict:
+    discuss.refuse_if_open(project, cid, "批准")
     c = maintain.candidate(project, cid)
     if c["status"] != "pending":
         raise AipmError(f"{cid} 的状态是 {c['status']}，不能再处理。")
@@ -2604,10 +2638,17 @@ def _monitor_report(project: Project, r: dict, auto_rollback: bool, at: str | No
 # ---------- 调度器 ----------
 
 def _engine_action(project: Project, job: agents.Job) -> dict:
-    """调度器自己执行的确定性动作。不需要 agent。"""
-    change = project.change(job.change_id)
-    with history.because(f"调度器：{job.reason}"):
-        return _engine_action_in(project, job, change)
+    """调度器自己执行的确定性动作。不需要 agent。
+    执行期间拿着这件事的锁（讨论据此不在这时打开），拿到锁之后再看一次讨论的标记（决定这一轮做什么之后才打开的讨论，第 30 节）。"""
+    with agents.engine_lock(project, job) as held:
+        if not held:
+            return {"key": job.key, "ok": False, "skipped": "这件事已经在本机的别处执行"}
+        talking = discuss.active(project, job.change_id)
+        if talking:
+            return {"key": job.key, "ok": False, "skipped": f"人在讨论 {job.change_id}（{talking.get('role') or '角色'}），讨论结束后再做"}
+        change = project.change(job.change_id)
+        with history.because(f"调度器：{job.reason}"):
+            return _engine_action_in(project, job, change)
 
 
 def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict:
@@ -2759,6 +2800,23 @@ def cmd_stats(args) -> int:
     i = data["interventions"]
     lines += ["", f"人工介入：角色上报 {i['escalations']} 次（人回答 {i['answers']} 次），引擎交给人（暂停）{i['handoffs']} 次；"
                   f"偶发失败的判定 {data['flaky']} 次"]
+    if data["discussions"]:
+        lines += ["", "讨论：", "  对象 / 轮数 / 失败 / 分钟 / 美元（读不出用量的轮数和估算）"]
+        for t in data["discussions"]:
+            unread = f"（读不出 {t['usage_unreadable']} 轮，估 {t['cost_assumed_usd']:g}）" if t["usage_unreadable"] else ""
+            lines.append(f"  {t['target']} / {t['turns']} / {t['failed']} / {t['minutes']} / {t['cost_usd']:.2f}{unread}")
+    cache = data["cache"]
+    names = {"under_5m": "5 分钟以内", "5_to_60m": "5 到 60 分钟", "over_60m": "60 分钟以上", "no_previous": "没有上一次"}
+    lines += ["", f"缓存的保留时长（按和上一次的间隔分段，单位：{cache['unit']}；倍数见 agents.cache_pricing）："]
+    for side, title in (("background", "后台会话（按模型串起来）"), ("discussion", "讨论（按会话串起来）")):
+        part = cache[side]
+        lines.append(f"  {title}：算进来 {part['counted']} 次，没有缓存数据的 {part['without_cache_data']} 次")
+        for key, b in part["buckets"].items():
+            if b["count"]:
+                usd = f"，美元 {b['usd_5m']:g} 对 {b['usd_1h']:g}" if b["usd_5m"] is not None else ""
+                which = {"5m": "5 分钟更省", "1h": "1 小时更省", "same": "一样"}[b["cheaper"]]
+                lines.append(f"    {names[key]}：{b['count']} 次，按 5 分钟 {b['cost_5m']:g}、按 1 小时 {b['cost_1h']:g}{usd}，{which}")
+    lines += [f"  配置的问题：{x}" for x in cache["problems"]]
     lines += ["", "需要注意：", *([f"  {a}" for a in data["attention"]] or ["  没有"])]
     emit(args, data, "\n".join(lines) if data["events"] else "还没有埋点记录。运行过 aipm dispatch 之后才有。")
     return 0
@@ -2923,6 +2981,21 @@ def cmd_config_approver(args) -> int:
     return _config_written(args, {"op": op, "approver": entry, "changed": True}, what)
 
 
+def cmd_discuss(args) -> int:
+    """aipm discuss <变更|草稿|候选>：人和这个阶段的角色讨论（03-workbench.md 9.3，02-engine.md 第 30 节）。
+    标准输入一行一个 JSON（message、interrupt、end、ping），标准输出一行一个 JSON；字段见 30.3。只能由人（客户端）运行。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+
+    def run_queued(argv: list[str]) -> tuple[int, str]:  # 候选的讨论：代执行会话留进待办箱的 aipm candidate draft
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = main(argv)
+        return code, buffer.getvalue()
+
+    return discuss.run(project, args.target, fresh=args.new, check_only=args.check, run_queued=run_queued)
+
+
 def _dispatch_lock(project: Project):
     """同一个项目同一时间只有一个调度器在推进，引擎自己的动作（合并、升级通道、暂停）不会撞在一起。
     返回（持有锁的文件，None）或（None，正在运行的那一个的说明）。锁随进程结束自动释放，不会留下死锁。"""
@@ -3014,7 +3087,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
         lines.append(f"第 {number} 轮：")
         if not args.dry_run:  # 工作区丢了的找回来，关闭了的清理掉
             for cid in project.change_ids():
-                if project.change(cid).live:
+                if project.change(cid).live and not discuss.active(project, cid):  # 讨论开着的变更：工作区归讨论用（第 30 节）
                     workspace.ensure(project.change(cid))
             lines += [f"  {n}" for n in workspace.sweep(project)]
             lines += [f"  {n}" for n in incident.sync(project)]  # 事故的修复停下来了：结局记为交给人，通知人
@@ -3025,15 +3098,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             j.details += errors.get(f"{j.change_id or j.candidate}:{j.unit or j.role}", [])
         costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
         for cid in sorted(c for c in costly if c):
-            total, limit = agents.charged(project, cid), conf["max_cost_usd_per_change"]
-            meter = agents.unmetered(project, cid)
-            guess = (f"（其中 {meter['sessions']} 次会话读不出用量，按 agents.usage.unreadable_session_usd 估了 {meter['usd']:g} 美元）"
-                     if meter.get("sessions") else "")
-            why = f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元{guess}"
-            agents.pause(project, cid, why, gate=handoff.COST, quote=f"agents.max_cost_usd_per_change = {limit}，已花 {total:.2f} 美元{guess}",
-                         commands=[f"aipm stats --change {cid}", f"aipm resume --change {cid} --reason \"<为什么值得继续>\"（费用清零后继续）",
-                                   f"aipm cancel --change {cid} --reason \"<理由>\""],
-                         states=("in_progress", "awaiting_approval"))  # 等审批时只有签名之后的重新审查会启动会话（9.4）
+            total, limit, guess = agents.cost_pause(project, cid)
             lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元{guess}，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
         # 审查谈不拢（轮数用完）由审查的闸门（D4、A4、V10）归给人，和别的闸门失败一样交给人（owners.hand_over）
         stuck: dict = {}
@@ -3080,6 +3145,9 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
         for job in (j for j in jobs if j.kind == "engine"):
             result = _engine_action(project, job)
             entry["results"].append(result)
+            if result.get("skipped"):  # 讨论刚好打开了、或这件事已经在别处执行：这一轮不做，不算没有进展
+                lines.append(f"  引擎：跳过，{result['skipped']}")
+                continue
             moved = result["ok"] or result.get("handed_off", False)  # 退回返工也算有进展：事情交到了角色手里
             outcome = "完成" if result["ok"] else "已暂停，交给人" if result.get("paused") else "已退回返工" if moved else "未完成"
             lines.append(f"  引擎：{outcome}。{result['note']}")
@@ -3586,6 +3654,7 @@ def cmd_open_question_resolve(args) -> int:
             raise AipmError("--change 和 --candidate 只能给一个。")
         return _resolve_candidate_question(args, project)
     change = project.resolve_change(args.change)
+    discuss.refuse_if_open(project, change.id, "回答待定问题")
     status = change.status
     problem = questions.state_problem(status)
     if problem:
@@ -3628,6 +3697,7 @@ def _resolve_candidate_question(args, project: Project) -> int:
     """人回答需求候选的需求文档里的一个待定问题（要签名，和变更里的一样只动待定问题那一节）：引擎改状态分支上存下的 intent.md，
     候选的 doc 记新的哈希。批准候选之前要答完（第 28 节）。"""
     cid = args.candidate
+    discuss.refuse_if_open(project, cid, "回答待定问题")
     c, d, why = _candidate_questions(project, cid)
     if why:
         raise AipmError(f"{why}。")
@@ -3982,6 +4052,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
     s.set_defaults(func=cmd_stats)
 
+    s = sub.add_parser("discuss", parents=[common],
+                       help="和当前阶段的角色讨论一个变更、草稿或需求候选（仅限人；标准输入、输出一行一个 JSON，02-engine.md 第 30 节）")
+    s.add_argument("target", metavar="CHG-NNNN|D-NNNN|CAND-NNNN", help="讨论的对象：变更（当前阶段的角色）、草稿或需求候选（planner）")
+    s.add_argument("--new", action="store_true", help="不接着上一次讨论的会话，开一个新的")
+    s.add_argument("--check", action="store_true", help="只看现在能不能讨论：能时输出 allowed、退出码 0，不能时 refused、退出码 2")
+    s.set_defaults(func=cmd_discuss)
+
     s = sub.add_parser("inbox", parents=[common], help="列出所有等人处理的事项（按阻塞的影响面排序）和调度器的状态（只读）")
     s.add_argument("--at", metavar="时间", help="以这个时间算等了多久（格式 2026-01-31T00:00:00Z），默认为现在")
     s.set_defaults(func=cmd_inbox)
@@ -4101,6 +4178,17 @@ def _own_change_only(args) -> None:
         raise AipmError(f"你在处理 {mine}，不能对 {asked} 运行 aipm 命令。")
 
 
+def _discussion_only(args, argv: list[str]) -> None:
+    """讨论的会话（AIPM_DISCUSSION，第 30 节）只能运行只读的 aipm 命令（guard.DISCUSSION_AIPM），候选的讨论还能存自己的文档。
+    不只靠 Bash 的 hook：会话的待办箱、隔离里经代理转交的命令也走这里。守卫的 hook 本身不算。"""
+    if not os.environ.get("AIPM_DISCUSSION") or args.func in (cmd_guard_write, cmd_guard_bash, cmd_guard_read):
+        return
+    positional = [a for a in argv if not a.startswith("-")]
+    if not guard.discussion_allows(positional, os.environ.get("AIPM_CANDIDATE") or None):
+        raise AipmError(f"讨论的会话不能运行 aipm {' '.join(positional[:2])}：讨论里只能运行只读的命令"
+                        "（status、check、open-question list……），批准、驳回、回答问题和改状态的命令由人在讨论之外做")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if os.environ.get(broker.ENV):  # 会话在隔离里：命令交给隔离外面的代理，以这个会话的身份执行（第 26 节）
@@ -4116,6 +4204,7 @@ def main(argv: list[str] | None = None) -> int:
     with history.command(argv) as context:  # 流转记录里的“谁”和“哪条命令”
         try:
             _own_change_only(args)
+            _discussion_only(args, argv)
             # guard 是写文件之前的 hook，只读，要快；init 自己建状态目录
             if args.func not in (cmd_init, cmd_guard_write, cmd_guard_bash, cmd_guard_read):
                 session = store.begin(argv)

@@ -52,6 +52,57 @@ def _read(f) -> str:
     return f.read().decode("utf-8", errors="replace")
 
 
+def stream(command: str, *, cwd=None, env=None, timeout: float | None = None, on_line=None, should_stop=None,
+           poll: float = 0.05) -> dict:
+    """运行一个命令，边运行边把标准输出的每一行交给 on_line(行)（讨论会话：输出一段到一段，02-engine.md 第 30 节）。
+    和 run 一样：命令在自己的进程组里，标准输入是空的，输出写进临时文件（后台子进程拿着管道时读的一方不会被卡住），
+    超时或 should_stop() 为真时结束整个进程组，正常结束后也收拾掉留下的后台进程。
+
+    返回 {"exit": 退出码（超时或被叫停时 None）, "timed_out", "stopped", "stdout", "stderr"}。"""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(command, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                             start_new_session=True)
+        offset, pending, chunks = 0, b"", []
+        deadline = time.time() + timeout if timeout else None
+        timed_out = stopped = False
+
+        def drain(final: bool) -> None:
+            nonlocal offset, pending
+            while True:
+                data = os.pread(out.fileno(), 65536, offset)
+                if not data:
+                    break
+                offset += len(data)
+                chunks.append(data)
+                pending += data
+            *lines, pending = pending.split(b"\n")
+            if final and pending:
+                lines.append(pending)
+                pending = b""
+            for raw in lines:
+                if on_line is not None:
+                    on_line(raw.decode("utf-8", errors="replace"))
+
+        while True:
+            code = p.poll()
+            drain(False)
+            if code is not None:
+                break
+            if deadline is not None and time.time() > deadline:
+                timed_out = True
+                break
+            if should_stop is not None and should_stop():
+                stopped = True
+                break
+            time.sleep(poll)
+        stop(p)  # 超时、被叫停：结束整个进程组；正常结束：收拾留下的后台进程
+        drain(True)
+        stdout = b"".join(chunks).decode("utf-8", errors="replace")
+        stderr = _read(err)
+    return {"exit": None if (timed_out or stopped) else p.returncode, "timed_out": timed_out, "stopped": stopped,
+            "stdout": stdout, "stderr": stderr}
+
+
 def _children(pid: int) -> list[int]:
     """pid 的直接子进程。不用 ps：沙箱里常常不让运行它。macOS 用 libproc，Linux 读 /proc，都不行时才用 ps。"""
     if sys.platform == "darwin":

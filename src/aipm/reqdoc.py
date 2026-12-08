@@ -446,6 +446,17 @@ def prepare_work_dir(project: Project, cid: str) -> Path:
     return folder
 
 
+def sync_work_dir(project: Project, cid: str) -> Path:
+    """讨论候选的需求文档之前（02-engine.md 第 30 节）：起草目录里的两份文件换成存下的那一版，原样复制（人在评审页上看到的就是它）。
+    上一次讨论里改了却没存下的内容不留：讨论从人看到的那一版开始。"""
+    from . import maintain  # 避免循环导入
+    folder = prepare_work_dir(project, cid)
+    if stored_doc(project, maintain.candidate(project, cid)) is not None:
+        for name in DOC_FILES:
+            (folder / name).write_bytes((stored_dir(project, cid) / name).read_bytes())
+    return folder
+
+
 def clear_work_dir(project: Project, cid: str) -> None:
     """候选处理完了（批准、否决、被合并）：本机起草的目录不再要。"""
     try:

@@ -3,6 +3,7 @@
 - collect() 一次列出所有等人处理的事项：审批、发布确认、交给人的暂停、由人提出停在需求阶段的变更、角色上报的问题、
   要人裁决的变更请求和测试争议、上线评估、需求候选、逾期的 hotfix 复盘、未处理的事故和提醒。每项有固定的类型（TYPES）、
   所属变更、标题和原话、从什么时候开始等、人能运行的命令和这一类自己的字段（detail），按阻塞的影响面排序（RANK）。
+- 每项的 discussion：这个变更或候选上开着的讨论（02-engine.md 第 30 节，本机的标记），没有时 null；discussions 列出全部开着的。
 - 只读：读状态文件、流转记录、变更文档和本机的调度记录，不写任何东西，不产生状态提交、不写流转记录。
 - 人主动暂缓的变更（9.1）和它名下的事项都不列：原来的暂停（paused.held）、那条暂停的提醒信号、待定问题、上报的问题、
   变更请求、别的提醒。恢复之后这些照旧还在，重新列出。aipm dispatch 的等待列表用同一个过滤（handoff.hidden_while_suspended）。
@@ -19,7 +20,7 @@ import threading
 from datetime import datetime, timezone
 
 from . import cr as crs
-from . import handoff, history, maintain, questions, release, reqdoc, rereview
+from . import discuss, handoff, history, maintain, questions, release, reqdoc, rereview
 from .repo import Change, Project, now
 
 # 事项的类型。字段名定了就写进了 02-engine.md 27.1，客户端照着解析：只增不改
@@ -316,11 +317,14 @@ def collect(project: Project, at: str | None = None, rows: list[dict] | None = N
     claimed = {i["detail"].get("signal") for i in items if i["detail"].get("signal")}  # 暂停自己的那条提醒由暂停代表
     items += _signal_items(maintain.signals(project), statuses, quiet, held, claimed)
     items += _candidate_items(project, at)
+    talking = {d["target"]: d for d in discuss.all_active(project)}  # 开着的讨论（第 30 节）：本机的标记，过期了不算
     for i in items:
         i["waiting_seconds"] = waited(i["since"], at)
+        i["discussion"] = talking.get(i["change_id"] or i["detail"].get("candidate_id") or "")
     items.sort(key=_order)
     counts = {t: sum(1 for i in items if i["type"] == t) for t in TYPES if any(i["type"] == t for i in items)}
-    return {"at": at, "items": items, "counts": counts, "dispatcher": dispatcher_status(project)}
+    return {"at": at, "items": items, "counts": counts, "dispatcher": dispatcher_status(project),
+            "discussions": list(talking.values())}
 
 
 # ---------- 调度器的状态 ----------
@@ -441,7 +445,8 @@ def text(data: dict) -> str:
         lines.append(f"\n{TITLES[t]}（{len(group)}）")
         for i in group:
             fix = "【事故修复】" if i["incident_fix"] else ""
-            lines.append(f"  {i['change_id'] or '项目'}  {fix}{i['title']}  已等 {duration_text(i['waiting_seconds'])}")
+            talking = "  讨论中" if i.get("discussion") else ""
+            lines.append(f"  {i['change_id'] or '项目'}  {fix}{i['title']}  已等 {duration_text(i['waiting_seconds'])}{talking}")
             said = " ".join(str(i["text"]).split())[:160] if i.get("text") else ""
             lines.append("    " + (f"{said}。" if said else "") + (f"可以运行：{i['commands'][0]}" if i["commands"] else ""))
     lines += ["", *dispatcher_lines(data["dispatcher"])]

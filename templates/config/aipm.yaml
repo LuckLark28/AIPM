@@ -442,6 +442,26 @@ agents:
   # claude-code：命令里要传这个设置文件，没传时调度器每次启动会话前写明“不受守卫约束”。
   # none：换成了没有 hook 机制的工具，明确承认会话不受守卫约束；调度器同样每次写明哪些保护不在了（见第 24 节的表）
   guard: claude-code
+  # 讨论会话（aipm discuss，人和当前阶段的角色讨论变更、草稿、需求候选；docs/design/02-engine.md 第 30 节）。
+  # command 留空：用上面的 command，只把其中的 CLAUDE_CODE_PROMPT_CACHE_TTL=… 换成 cache_ttl（后台会话的命令不变，仍是 5m）。
+  # 自己写时要和上面一样用 --settings "$AIPM_CLAUDE_SETTINGS" 和 $AIPM_SESSION_ARGS：不带守卫的命令不开讨论。
+  # cache_ttl 只能是 5m 或 1h。讨论默认 1h：人想一想再回话常常超过 5 分钟，1 小时档写入贵一些，但不用每轮重写整个前缀
+  # （哪种更省看 aipm stats 的缓存对比）。turn_minutes：一轮（人发一句，AI 回完）的时限；idle_minutes：多久没有新消息就关掉讨论
+  discussion:
+    command: ""
+    cache_ttl: 1h
+    turn_minutes: 15
+    idle_minutes: 60
+  # 缓存的价格倍数（相对基础输入单价），aipm stats 的缓存对比用。默认值取自
+  # https://platform.claude.com/docs/en/about-claude/pricing 和 https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  # （2026-12-08 查询）：5 分钟档写入 1.25 倍，1 小时档写入 2 倍，读 0.1 倍；有的模型读更便宜（read_by_model，键是模型名里的一段）。
+  # 价目表变了就在这里改。input_usd_per_mtok：模型的基础输入单价（美元/百万 token），配了才在对比里另给美元，例如 {opus-5-5: 5}
+  cache_pricing:
+    write_5m: 1.25
+    write_1h: 2
+    read: 0.1
+    read_by_model: {fable-5-2: 0.025, mythos-5-2: 0.025, fable-5-1: 0.025, mythos-5-1: 0.025, opus-5-5: 0.05, sonnet-5-5: 0.05}
+    input_usd_per_mtok: {}
   # 订阅额度的占用达到这个百分比时，暂不启动新会话，等额度重置后继续（变更不会被暂停，不需要人处理）。
   # five_hour 是 5 小时窗口，seven_day 是每周窗口。默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。
   # 额度是整个账号共用的，想给自己留余量就调低（例如 80）。删掉对应的行就完全不看这个窗口
