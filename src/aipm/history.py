@@ -417,7 +417,9 @@ def _approval_events(change_id: str, records: list[dict]) -> list[dict]:
                          stage=stage, decision=decision, by=by, via=via, artifacts=[a.get("artifact") for a in items], commit=commit,
                          audit=hashlib.sha256(signed["signature"].encode()).hexdigest()[:16] if signed else None,
                          policy=((items[0].get("policy") or {}).get("hash") if via == "policy" else None),
-                         refs=_refs(commits=commit)))
+                         created_from=next((a["created_from"] for a in items if a.get("created_from")), None),  # 和建变更一起批准的（第 28 节）
+                         refs=_refs(commits=commit, candidates=next((a["created_from"]["id"] for a in items
+                                                                     if (a.get("created_from") or {}).get("kind") == "candidate"), None))))
     return out
 
 
@@ -771,8 +773,10 @@ def describe(e: dict) -> str:
     if t == "transition":
         return f"{_fmt(e.get('from'))} → {_fmt(e.get('to'))}" + tail
     if t == "approval":
+        made = e.get("created_from") or {}
         return (f"审批记录 {e.get('stage')} {e.get('decision')}（{'、'.join(e.get('artifacts') or [])}）"
-                + (f"，提交 {e['commit'][:10]}" if e.get("commit") else "") + tail)
+                + (f"，提交 {e['commit'][:10]}" if e.get("commit") else "")
+                + (f"，建变更时一起批准（{'草稿' if made.get('kind') == 'draft' else '候选'} {made.get('id')} 的需求文档）" if made else "") + tail)
     if t == "human":
         what = "，".join(f"{k} {e[k]}" for k in ("stage", "decision", "operation", "task", "criterion", "verdict", "lane", "to_stage") if e.get(k) is not None)
         return f"人的动作 {e.get('action')}" + (f"（{what}）" if what else "") + tail

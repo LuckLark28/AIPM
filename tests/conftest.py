@@ -393,7 +393,7 @@ def ws(tmp_path, monkeypatch, capsys) -> Workspace:
 # 人的命令（approve 等）会被当成 agent 拒绝：失败的是后面的测试，而且只在两个测试正好排到同一个进程时才出现。
 # 所以在每个测试的全部清理做完之后核对一次：留下了就恢复环境，并把这个测试记为出错，直接点出是谁。
 
-AGENT_ENV = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")
+AGENT_ENV = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_CANDIDATE", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")
 _OUTER_ENV = {k: os.environ.get(k) for k in AGENT_ENV}  # 启动测试时就有的（在 agent 会话里跑测试）不算谁留下的
 
 

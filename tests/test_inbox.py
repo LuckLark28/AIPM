@@ -150,6 +150,10 @@ def test_candidates_incidents_and_reminders_at_project_level(ws):
     assert (inc["change_id"], inc["detail"]["signal"], inc["detail"]["severity"]) == (None, incident, "high")
     cand = shown[-1]
     assert cand["change_id"] is None and cand["detail"]["sources"][0]["signal"] == a and cand["text"] == "多位用户反馈引导步骤太多"
+    # 需求文档还没起草好：给出状态，不给批准的命令（02-engine.md 第 28 节；各状态见 test_candidate_docs.py）
+    assert cand["detail"]["doc_state"] == "not_started" and cand["detail"]["ready"] is False and cand["detail"]["gates"] == {}
+    assert cand["detail"]["open_questions"] == {"count": 0, "ids": []} and "AI 正在起草需求文档" in cand["detail"]["why_not"]
+    assert not any("candidate approve" in c for c in cand["commands"])
 
 
 # ---------- 排序 ----------

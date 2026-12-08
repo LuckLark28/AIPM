@@ -262,12 +262,16 @@ flowchart TD
     HOTFIX --> CANDS
     POOL --> TRIAGE["triager 整理<br/>去重、合并、注明被否决过的相似候选"]
     TRIAGE --> CANDS["候选池<br/>按固定公式算出的优先级排序"]
-    CANDS --> H{"人批量处理"}
-    H -->|"批准"| NEWCHG(["创建新变更，进入 plan"])
+    CANDS --> DRAFT["planner 在候选旁边起草需求文档<br/>aipm candidate draft，P1–P3 通过才存下"]
+    DRAFT --> QA["人回答文档里的待定问题<br/>aipm open-question resolve --candidate"]
+    QA --> H{"人批量处理"}
+    H -->|"批准：一次签名"| NEWCHG(["建变更、放文档、提交、批准需求<br/>进入 design（minor 进入 architect）"])
     H -->|"否决，必须写理由"| REJ["理由留给下一次整理参考"]
 ```
 
-hotfix 的复盘候选带有时限。超过时限没有被人批准或否决，就不能再开新的 hotfix。
+hotfix 的复盘候选带有时限。超过时限没有被人批准或否决，就不能再开新的 hotfix。复盘的需求文档由引擎放一份初稿，planner 补全。
+
+批准的是候选连同它的需求文档，所以变更建出来时需求已经批准，不再为它启动 planner。几条一起批准时各自独立，一条不行不影响别的。被合并的候选的文档丢掉，留下的那条按合并后的来源重写；否决时还没起草好的不再起草。人自己提的需求也可以先在本机的草稿（`aipm draft`）里写好，用 `aipm new --draft` 同样一次签名建变更、批准需求。规则见 [02-engine.md](02-engine.md) 第 28 节。
 
 ## 11. 调度器：流程怎么自己往前走
 

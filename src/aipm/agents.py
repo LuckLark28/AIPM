@@ -31,6 +31,7 @@ from .repo import AipmError, Change, Project, append_line, find_work_root, git, 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
 OUTBOX = ".aipm/outbox.jsonl"  # 相对会话自己的目录。会话写不了主检出时，改变状态的命令先记在这里
 ARBITRATION = ".aipm/arbitration"  # 仲裁材料目录，相对主检出：<变更>/<变更请求>/
+CANDIDATE_WORK = ".aipm/candidates"  # planner 起草候选需求文档的目录，相对主检出：<候选>/（reqdoc.py，02-engine.md 第 28 节）
 GATED_STAGES = ("plan", "design", "architect", "deploy")  # 这些阶段把未通过的闸门写进任务说明
 
 
@@ -56,10 +57,14 @@ class Job:
     # develop：这个会话属于哪个工作单元（审查报告 G1），和这一次会话要做的任务（一个会话装不下单元的全部任务时分几次做）
     unit: str | None = None
     batch: list[str] = field(default_factory=list)
+    # 起草候选的需求文档（action 是 candidate_doc）：哪个候选。会话没有变更，只能写这个候选的起草目录（第 28 节）
+    candidate: str | None = None
 
     def as_dict(self) -> dict:
         out = {"key": self.key, "kind": self.kind, "role": self.role, "change_id": self.change_id,
                "cwd": str(self.cwd), "reason": self.reason, "details": self.details, "action": self.action}
+        if self.candidate:
+            out["candidate"] = self.candidate
         if self.unit:
             out["unit"], out["batch"] = self.unit, self.batch
         if self.failures:
@@ -444,6 +449,8 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
                     and not s["question"]["answer"].get("delivered")]
         jobs.append(Job("project:triager:signals", "agent", "triager", None, project.root, "整理未处理的信号",
                         [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh] + answered))
+    if only_change is None:
+        jobs += candidate_doc_jobs(project)
     # 人主动暂缓的变更：它的提醒（和暂缓之前那条暂停的信号）暂缓期间不列，恢复之后照旧（03-workbench.md 9.2）
     quiet, held = handoff.hidden_while_suspended({cid: project.change(cid).status for cid in project.change_ids()})
     for s in (s for s in everything if s["status"] == "new" and s["type"] == "incident" and s["id"] not in held):
@@ -458,6 +465,36 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
 
 
 # ---------- 启动 ----------
+
+def candidate_doc_jobs(project: Project) -> list[Job]:
+    """待处理、需求文档还没起草好的候选：各启动一个 planner 起草（02-engine.md 第 28 节）。没有 doc 的旧候选按还没开始。
+    起草失败（连续没有进展）的也列出：调度器按无进展次数把它放进等待，人 aipm dispatch --retry 之后再启动。"""
+    from . import reqdoc  # 避免循环导入
+    jobs = []
+    for c in maintain.pending(project):
+        meta = reqdoc.doc_meta(c)
+        if meta["state"] not in ("not_started", "drafting", "failed"):
+            continue
+        details = [f"候选 {c['id']}《{c['title']}》，triager 建议的通道 {c['suggested_lane']}",
+                   f"问题：{c['problem']}", f"提议：{c['proposal']}",
+                   *[f"来源信号 {s['signal']}（{s['type']}）：{s['summary']}" for s in c.get("sources") or []]]
+        if c["related"].get("changes"):
+            details.append(f"相关的变更：{'、'.join(c['related']['changes'])}（aipm status --change <变更> 查看）")
+        if c["related"].get("candidates"):
+            details.append(f"合并进来的候选：{'、'.join(c['related']['candidates'])}")
+        if c["related"].get("previously_rejected"):
+            details.append(f"相似的候选曾被否决：{'、'.join(c['related']['previously_rejected'])}（aipm candidate show <候选> 看否决理由）")
+        if meta.get("reason") and meta["state"] == "drafting":
+            details.append(f"这次起草的原因：{meta['reason']}")
+        if meta.get("by") == "engine":
+            details.append("起草的目录里已经有一份引擎放的初稿（hotfix 的复盘）：在它的基础上补全")
+        details.append(f"在起草的目录（工作目录）里写 intent.md 和 trace.yaml（只写 success_criteria），写好后运行 "
+                       f"aipm candidate draft {c['id']} --lane <minor|feature|critical> --reason \"<为什么是这个通道>\" 交给引擎；"
+                       "minor 用简版模板（templates/intent-lite.md），换通道时照着 templates/ 里对应的模板改")
+        jobs.append(Job(f"project:planner:{c['id']}", "agent", "planner", None, project.root / CANDIDATE_WORK / c["id"],
+                        f"起草候选 {c['id']} 的需求文档", details, action="candidate_doc", candidate=c["id"]))
+    return jobs
+
 
 def settings(project: Project) -> dict:
     return project.config.get("agents") or {}
@@ -632,6 +669,10 @@ def fingerprint(project: Project, job: Job) -> str:
     digest = hashlib.sha256()
     state = project.state_root
     roots, places = [state / "signals", state / "candidates"], {job.cwd}
+    if job.candidate:  # 起草候选的需求文档：进展是这个候选和它存下的文档变了（别的候选、主检出的变化不算）
+        roots, places = [state / "candidates" / job.candidate], set()
+        own = state / "candidates" / f"{job.candidate}.yaml"
+        digest.update(own.read_bytes() if own.is_file() else b"")
     if job.change_id:
         ws = project.change(job.change_id).workspace
         roots += [ws / "contracts", ws / "scripts", ws / "changes" / job.change_id, state / "changes" / job.change_id]
@@ -671,7 +712,7 @@ def _own_view(project: Project, job: Job, path: Path) -> bytes:
 # 会话的环境变量只给白名单里的：调度器所在的环境里可能有密钥、云厂商和 CI 的凭据、SSH agent 的套接字
 SESSION_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LANGUAGE", "TERM", "TZ", "__CF_USER_TEXT_ENCODING",
                "CLAUDE_CONFIG_DIR")
-NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY", "AIPM_WORK_ROOT",
+NOT_FOR_SESSIONS = ("AIPM_TASK", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_CANDIDATE", "AIPM_SIGNING_KEY", "AIPM_BRIDGE_KEY", "AIPM_WORK_ROOT",
                     "AIPM_CLAUDE_SETTINGS")
 
 
@@ -748,6 +789,9 @@ def launch(project: Project, job: Job) -> dict:
         lock.flush()  # running_sessions 读它：暂缓之后显示还有哪些会话在收尾
         if job.action == "brief":  # 仲裁：先准备只含规格和测试的材料目录
             crs.brief(project.change(job.change_id), job.task)
+        if job.action == "candidate_doc":  # 起草候选的需求文档：准备起草的目录（已有的、存下的文档或模板）
+            from . import reqdoc  # 避免循环导入
+            reqdoc.prepare_work_dir(project, job.candidate)
         # 配置了接续的角色：同一件事再次启动时接着上一次的会话，不用重新读一遍上游文档。接续只为省 token：
         # 缓存过期了、退回或恢复了、上一次失败了就新开（resume_decision）。reviewer 每次新开（配置里列了也不接续）
         resumable = job.role in (conf.get("resume_roles") or []) and job.role != "reviewer"
@@ -772,6 +816,8 @@ def launch(project: Project, job: Job) -> dict:
         env.update(AIPM_MODEL=model, AIPM_EFFORT=effort)
         if job.change_id:
             env["AIPM_CHANGE"] = job.change_id
+        if job.candidate:  # 守卫、待办箱、aipm candidate draft 按它判定只能写这一个候选的文档
+            env["AIPM_CANDIDATE"] = job.candidate
         if plan.status == "refused":
             return {"key": job.key, "skipped": plan.label(), "isolation": "refused"}
         session_box = _isolate(project, job, plan, env, prompt_file) if plan.isolated else None
@@ -816,7 +862,7 @@ def launch(project: Project, job: Job) -> dict:
         progressed = fingerprint(project, job) != before
         ended = now()
     return {"key": job.key, "role": job.role, "unit": job.unit, "batch": job.batch, "change_id": job.change_id,
-            "exit": code, "timed_out": code is None,
+            "candidate": job.candidate, "exit": code, "timed_out": code is None,
             "ok": code == 0 and not usage.get("is_error"), "progressed": progressed, "log": str(log), "started_at": started,
             "ended_at": ended, "not_started": unstarted,
             "cost_usd": cost, "tokens": usage.get("tokens"), "turns": usage.get("turns"), "model": usage.get("model"),
@@ -916,7 +962,7 @@ def _isolate(project: Project, job: Job, plan, env: dict, prompt_file: Path) -> 
     objects = Path(rules.env["GIT_OBJECT_DIRECTORY"]) if rules.env.get("GIT_OBJECT_DIRECTORY") else None
     if objects is not None:
         objects.mkdir(parents=True, exist_ok=True)
-    identity = {k: env.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")}
+    identity = {k: env.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_UNIT", "AIPM_CANDIDATE", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")}
     proxy = broker.Broker(project, identity, Path(job.cwd), scratch, objects).start()
     env.update(rules.env)
     env.update(proxy.env())
@@ -1211,6 +1257,12 @@ def session_dir(state_root: Path) -> Path | None:
         inside = ()
     if len(inside) >= 2:  # arbiter 在材料目录里工作，那里没有 aipm.yaml，往上找会找到主检出
         return state_root / ARBITRATION / inside[0] / inside[1]
+    try:  # 起草候选需求文档的 planner 在 .aipm/candidates/<候选>/ 里工作，同样往上找会找到主检出
+        inside = Path.cwd().resolve().relative_to(state_root / CANDIDATE_WORK).parts
+    except ValueError:
+        inside = ()
+    if inside:
+        return state_root / CANDIDATE_WORK / inside[0]
     try:
         work_root = find_work_root()
     except AipmError:
@@ -1223,7 +1275,8 @@ def enqueue(work_root: Path, argv: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"argv": argv, "role": os.environ.get("AIPM_ROLE"), "change": os.environ.get("AIPM_CHANGE"),
-                            "task": os.environ.get("AIPM_TASK"), "unit": os.environ.get("AIPM_UNIT"), "at": now()},
+                            "task": os.environ.get("AIPM_TASK"), "unit": os.environ.get("AIPM_UNIT"),
+                            "candidate": os.environ.get("AIPM_CANDIDATE"), "at": now()},
                            ensure_ascii=False) + "\n")
     return path
 
@@ -1232,7 +1285,10 @@ def drain(project: Project, run_command) -> list[dict]:
     """执行各工作区和仲裁材料目录的待办箱里的命令。由调度器调用，它不受会话沙箱的限制。run_command(argv) 返回 (退出码, 输出)。"""
     done = []
     bases = (project.worktrees_root, project.root / ARBITRATION)  # 变更的工作区和角色的工作区都在 worktrees_root/<变更>/ 下
-    for path in sorted(p for base in bases if base.is_dir() for p in base.glob(f"*/*/{OUTBOX}")):
+    paths = [p for base in bases if base.is_dir() for p in base.glob(f"*/*/{OUTBOX}")]
+    drafting = project.root / CANDIDATE_WORK  # 起草候选需求文档的目录：<候选>/.aipm/outbox.jsonl
+    paths += list(drafting.glob(f"*/{OUTBOX}")) if drafting.is_dir() else []
+    for path in sorted(paths):
         entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         path.unlink()
         for e in entries:
@@ -1240,17 +1296,18 @@ def drain(project: Project, run_command) -> list[dict]:
             if refused:  # 待办箱在会话自己的目录里：会话写得到它，所以里面写的身份和命令都不能直接当真
                 done.append({"argv": e.get("argv"), "role": e.get("role"), "change": e.get("change"), "ok": False, "output": refused})
                 continue
-            saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_STATE_ROOT")}
+            saved = {k: os.environ.get(k) for k in ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_CANDIDATE", "AIPM_STATE_ROOT")}
             try:
                 for key, value in (("AIPM_ROLE", e.get("role")), ("AIPM_CHANGE", e.get("change")), ("AIPM_TASK", e.get("task")),
-                                   ("AIPM_UNIT", e.get("unit")), ("AIPM_STATE_ROOT", str(project.root))):
+                                   ("AIPM_UNIT", e.get("unit")), ("AIPM_CANDIDATE", e.get("candidate")),
+                                   ("AIPM_STATE_ROOT", str(project.root))):
                     os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
                 code, output = run_command(e["argv"])
             finally:
                 for key, value in saved.items():
                     os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
-            done.append({"argv": e["argv"], "role": e.get("role"), "unit": e.get("unit"), "change": e.get("change"), "ok": code == 0,
-                         "output": output.strip()})
+            done.append({"argv": e["argv"], "role": e.get("role"), "unit": e.get("unit"), "change": e.get("change"),
+                         "candidate": e.get("candidate"), "ok": code == 0, "output": output.strip()})
     return done
 
 
@@ -1266,6 +1323,19 @@ def _outbox_refusal(project: Project, path: Path, entry: dict) -> str | None:
     folder = path.parent.parent  # <工作区>/.aipm/outbox.jsonl
     owner = folder.name
     change = folder.parent.name
+    try:
+        drafting = folder.resolve().parent == (project.root / CANDIDATE_WORK).resolve()
+    except OSError:
+        drafting = False
+    if drafting:  # 起草候选需求文档的目录：只代这个候选的 planner 交它的文档（按目录核对，记录里写的候选不当真）
+        if role != "planner" or entry.get("change"):
+            return f"候选 {owner} 的起草目录里的待办箱只能代起草它的 planner 执行命令"
+        if positional[:3] != ["candidate", "draft", owner]:
+            return f"候选 {owner} 的起草目录里的待办箱只能执行 aipm candidate draft {owner}"
+        entry["candidate"] = owner
+        return None
+    if entry.get("candidate"):
+        return "只有候选的起草目录里的待办箱能代起草候选需求文档的 planner 执行命令"
     if owner != "change":  # 工作单元的工作区：只能代这个单元执行（审查报告 G1）。单元写在记录里，记录在会话够得着的地方，所以按目录核对
         trace = project.change(change).trace if change in project.change_ids() else None
         found = units.unit(trace, owner)
@@ -1317,6 +1387,14 @@ def record(project: Project, job: Job, result: dict) -> tuple[int, bool]:
             meter["sessions"] += 1
             meter["seconds"] += int(result.get("seconds") or 0)
             meter["usd"] = round(meter.get("usd", 0.0) + float(result.get("cost_assumed_usd") or DEFAULT_UNREADABLE_USD), 4)
+        if job.candidate and (result.get("cost_usd") or result.get("usage") == "unreadable"):
+            # 起草候选的需求文档：记在项目上，另记一份属于哪个候选；批准成变更时转到变更上（move_candidate_cost）
+            own = state.setdefault("_candidate_cost", {}).setdefault(job.candidate, {"usd": 0.0, "sessions": 0, "seconds": 0, "unmetered_usd": 0.0})
+            own["usd"] = round(own["usd"] + float(result.get("cost_usd") or 0.0), 4)
+            if result.get("usage") == "unreadable":
+                own["sessions"] += 1
+                own["seconds"] += int(result.get("seconds") or 0)
+                own["unmetered_usd"] = round(own["unmetered_usd"] + float(result.get("cost_assumed_usd") or DEFAULT_UNREADABLE_USD), 4)
         if result.get("quota"):
             # 额度是整个账号共用的：和上一次看到的值相比涨了多少，记在这次会话和这个变更名下。
             # 并行的会话、同时在用的其他 Claude 客户端都会算进来，所以单次的数只是近似
@@ -1342,11 +1420,35 @@ def _events_file(project: Project) -> Path:
     return project.state_root / "agents" / "events.jsonl"
 
 
+def move_candidate_cost(project: Project, candidate: str, change_id: str) -> dict | None:
+    """候选批准成了变更：起草它的需求文档花的钱从项目转到这个变更上（计入变更的费用上限）。返回转过去的，没有时 None。"""
+    with maintain.project_lock(project):
+        state = load_state(project)
+        own = (state.get("_candidate_cost") or {}).pop(candidate, None)
+        if not own:
+            return None
+        totals = state.setdefault("_cost", {})
+        if own.get("usd"):
+            totals["project"] = round(max(0.0, totals.get("project", 0.0) - own["usd"]), 4)
+            totals[change_id] = round(totals.get(change_id, 0.0) + own["usd"], 4)
+        if own.get("sessions"):
+            meters = state.setdefault("_unmetered", {})
+            src = meters.setdefault("project", {"sessions": 0, "seconds": 0, "usd": 0.0})
+            dst = meters.setdefault(change_id, {"sessions": 0, "seconds": 0, "usd": 0.0})
+            for k, v in (("sessions", own["sessions"]), ("seconds", own.get("seconds", 0)), ("usd", own.get("unmetered_usd", 0.0))):
+                src[k] = round(max(0, src.get(k, 0) - v), 4) if k == "usd" else max(0, src.get(k, 0) - v)
+                dst[k] = round(dst.get(k, 0) + v, 4) if k == "usd" else dst.get(k, 0) + v
+        save_state(project, state)
+    return own
+
+
 def log_event(project: Project, type: str, job: Job | None = None, **fields) -> None:
     """追加一条记录。只追加不修改；在状态分支上，随状态一起提交和共享。和状态变化是同一份记录（history.py）。"""
     entry = {"type": type}
     if job:
         entry.update(key=job.key, change=job.change_id, role=job.role, reason=job.reason)
+        if job.candidate:
+            entry["candidate"] = job.candidate
         if job.unit:
             entry.update(unit=job.unit, batch=job.batch)
     entry.update({k: v for k, v in fields.items() if v is not None})
@@ -1470,7 +1572,13 @@ def stall(project: Project, job: Job, count: int) -> str:
         return pause(project, job.change_id, why, gate=handoff.STALL, quote=[job.reason, *job.details[:5]],
                      commands=[f"看日志 {last.get('log') or '.aipm/agents/logs/'}",
                                *handoff.default_commands(job.change_id)], states=("in_progress",))
-    log_event(project, "pause", job, why=why)  # 项目级的事（整理信号）：没有变更可以暂停，提醒人
+    log_event(project, "pause", job, why=why)  # 项目级的事（整理信号、起草候选的需求文档）：没有变更可以暂停，提醒人
+    if job.candidate:  # 候选的需求文档记为起草失败：评审页、aipm candidate show 据此显示，不能批准
+        from . import reqdoc  # 避免循环导入
+        try:
+            reqdoc.set_state(project, job.candidate, "failed", f"planner 连续 {count} 次没有进展")
+        except AipmError:
+            pass  # 候选已经处理掉了（批准、否决、合并）
     sig = maintain.ingest(project, type="reminder", source="engine", change=None, severity="high",
                           summary=f"项目：{why}。看日志后用 aipm dispatch --retry {job.key} 重新尝试")
     return sig["id"]

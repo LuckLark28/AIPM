@@ -298,10 +298,30 @@ def test_triager_in_the_main_checkout_cannot_reach_engine_files(merged):
     "aipm", "aipm --json approve", "aipm config set commands.test x", "aipm config set base_branch main",
     "aipm config approver add --name m --public-key k --can all", "aipm config approver remove --name alice",
     "aipm config approver update --name alice --can all", "aipm config", "aipm --json config set agents.command x",
+    "aipm new --draft D-0001", "aipm --json new --draft D-0001 --key k", "aipm draft new --title x", "aipm draft discard D-0001",
+    "aipm candidate approve CAND-0001 CAND-0002", "aipm open-question resolve intent.md:1 --candidate CAND-0001 --text x",
 ])
 def test_human_and_engine_commands_are_refused_before_they_run(merged, command):
     reason = no(merged, "test", command)
     assert "只能由人执行" in reason or "不是 agent 能运行的命令" in reason, reason
+
+
+def test_draft_reading_is_open_and_candidate_draft_is_only_for_that_candidates_planner(merged):
+    """草稿的 list、show、check 只读，谁都能运行；交候选的需求文档只有为那个候选启动的 planner（02-engine.md 第 28 节）。"""
+    for command in ("aipm draft list", "aipm draft show D-0001", "aipm draft check D-0001 --json"):
+        ok(merged, "test", command)
+    for role in ("test", "planner"):  # 带着变更的会话不能交候选的需求文档
+        assert "只由引擎为一个候选启动的 planner" in no(merged, role, "aipm candidate draft CAND-0001 --lane feature --reason x")
+    project = Project(merged.root)
+    work = merged.root / ".aipm" / "candidates" / "CAND-0001"
+    work.mkdir(parents=True)
+    planner = guard.Who(project, "planner", None, None, work, work, candidate="CAND-0001")
+    assert guard.decide_bash(planner, "aipm candidate draft CAND-0001 --lane feature --reason x") is None
+    assert "只能交它的" in guard.decide_bash(planner, "aipm candidate draft CAND-0002 --lane feature --reason x")
+    assert "不能对 CHG-0001" in guard.decide_bash(planner, "aipm status --change CHG-0001")
+    for command in ("aipm candidate approve CAND-0001", "aipm new --draft D-0001", "cat ../CAND-0002/intent.md",
+                    f"cat {merged.root}/aipm.yaml", "cd ../../drafts"):
+        assert guard.decide_bash(planner, command) is not None, command
 
 
 def test_engine_commands_only_for_the_own_change(merged):

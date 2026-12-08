@@ -32,7 +32,8 @@ from . import permissions, units
 from .repo import AipmError, Project, git
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
-# candidate approve/reject、answer、open-question resolve、config set、config approver、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）
+# candidate approve/reject、answer、open-question resolve、config set、config approver、dispatch、new（含 new --draft）、draft new/discard、
+# init、develop、eval run、health、monitor、verify、guard……）
 # 只能由人或引擎运行
 AGENT_AIPM = {
     ("status",), ("check",), ("submit",), ("stats",), ("task", "start"), ("task", "done"), ("test", "result"),
@@ -40,6 +41,8 @@ AGENT_AIPM = {
     ("review", "show"), ("review", "request"), ("review", "comment"), ("review", "respond"), ("review", "resolve"),
     ("review", "reopen"), ("review", "done"), ("review", "verdict"),
     ("candidate", "brief"), ("candidate", "new"), ("candidate", "list"), ("candidate", "show"), ("candidate", "merge"),
+    ("candidate", "draft"),  # 只有为这个候选启动的 planner（AIPM_CANDIDATE）：见 _aipm
+    ("draft", "list"), ("draft", "show"), ("draft", "check"),  # 人的草稿：只读的这几个谁都能运行；new、discard 只能由人
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
     ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",), ("open-question", "list"),
     ("inbox",), ("metrics",), ("config", "get"),  # 只读的汇总（第 27 节）；config set、config approver 只能由人运行
@@ -139,6 +142,7 @@ class Who:
     cwd: Path
     extra_roots: list[Path] = field(default_factory=list)
     unit: str | None = None  # develop 的会话属于哪个工作单元（AIPM_UNIT）；没有时按旧写法就是角色
+    candidate: str | None = None  # 起草候选需求文档的 planner：哪个候选（AIPM_CANDIDATE，02-engine.md 第 28 节）
 
     def __post_init__(self) -> None:
         real = lambda p: Path(os.path.realpath(p))
@@ -149,6 +153,16 @@ class Who:
         # 在主检出里工作的角色（triager）：引擎的本机文件、状态和各变更的工作区都不算它的
         self.excluded = [x for x in (real(self.project.state_root), real(self.project.root / ".aipm"), real(self.project.worktrees_root))
                          if not _under(self.work_root, x)]
+        # 起草候选需求文档的 planner 在主检出里只读（03-workbench.md 第 5 节）：能读主检出的代码和文档，读不到引擎的本机文件、
+        # 状态、各变更的工作区、草稿和别的候选的起草目录；写和运行命令仍只在自己的起草目录里
+        self.read_roots = [real(self.project.root)] if self.candidate else []
+        self.read_excluded = [real(self.project.root / ".aipm"), real(self.project.state_root), real(self.project.worktrees_root)]
+
+    def readable(self, path: Path) -> bool:
+        if self.inside(path):
+            return True
+        p = Path(os.path.realpath(path))
+        return any(_under(p, r) for r in self.read_roots) and not any(_under(p, x) for x in self.read_excluded)
 
     def inside(self, path: Path) -> bool:
         p = Path(os.path.realpath(path))
@@ -447,6 +461,12 @@ def _aipm(who: Who, args: list[str]) -> None:
         raise Refused(f"aipm {name} 不是 agent 能运行的命令：审批、驳回、回答待定问题、恢复、退回、取消、指定通道、发布、回滚、评估成功标准、"
                       "批准或否决候选、调度这些只能由人执行（要用审批人的密钥签名）。需要人决定的事，写进你的产出或提审查意见、变更请求。"
                       + _allowed_text(who))
+    if head == ("candidate", "draft"):
+        wanted = positional[2] if len(positional) > 2 else None
+        if who.role != "planner" or not who.candidate or who.change_id:
+            raise Refused("aipm candidate draft 只由引擎为一个候选启动的 planner 运行（起草这个候选的需求文档）。" + _allowed_text(who))
+        if wanted != who.candidate:
+            raise Refused(f"你在起草 {who.candidate} 的需求文档，只能交它的：aipm candidate draft {who.candidate} --lane <通道> --reason <理由>")
     if head in REVIEWER_ONLY and who.role != "reviewer":
         raise Refused(f"aipm {' '.join(head)} 只有审查的角色（reviewer）能运行：{who.role} 不能给审查下结论、结束审查或确认意见解决了没有，"
                       "更不能给自己的产出下结论。对审查意见有不同看法，用 aipm review respond 回应。")
@@ -649,7 +669,7 @@ def _git_in(who: Who, sub: str, rest: list[str], g: _Git) -> None:
             raise Refused(f"git {sub} 要写明具体的文件。")
         for raw in paths:
             d = permissions.decide(who.project, who.work_root, who.role, who.change_id, who.task,
-                                   Path(raw) if os.path.isabs(raw) else g.cwd / raw, who.unit)
+                                   Path(raw) if os.path.isabs(raw) else g.cwd / raw, who.unit, who.candidate)
             if not d.allowed:
                 raise Refused(f"git {sub} 会改写 {raw}：{d.reason}")
 
@@ -713,6 +733,6 @@ def decide_read(who: Who, tool: str, tool_input: dict) -> str | None:
             raws.append(str(base / (fixed.rsplit("/", 1)[0] if "/" in fixed else "")) if not os.path.isabs(fixed) else fixed.rsplit("/", 1)[0] or "/")
     for raw in raws:
         p = Path(raw) if os.path.isabs(raw) else who.cwd / raw
-        if not who.inside(p):
+        if not who.readable(p):
             return outside_message(who, raw)
     return None

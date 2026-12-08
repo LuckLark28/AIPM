@@ -81,6 +81,20 @@ def task_scopes(trace: dict, role: str, task_id: str | None = None, unit: str | 
     return [g for t in tasks for g in t.get("scope") or []]
 
 
+def _candidate_doc(project: Project, role: str, change_id: str | None, candidate: str, target: Path) -> Decision:
+    """起草候选需求文档的会话：没有变更，只写这一个候选的两份文件。别的候选的、草稿、变更的文件和主检出都不行。"""
+    if role != "planner" or change_id:
+        return Decision(False, f"只有起草候选需求文档的 planner 带着候选（AIPM_CANDIDATE={candidate}）工作；{role} 不能这样写文件。")
+    folder = (project.root / CANDIDATE_WORK / candidate).resolve()
+    if target in {folder / name for name in CANDIDATE_DOCS}:
+        return Decision(True)
+    if _in_temp(target) and not _is_under(target, project.root.resolve()):  # 临时文件不属于项目（项目自己碰巧在临时目录下面的不算）
+        return Decision(True)
+    return Decision(False, f"你在起草 {candidate} 的需求文档，只能写 {folder}/intent.md 和 trace.yaml（templates/ 里的模板只读）。"
+                           "主检出的代码和文档只读；别的候选、草稿和变更的文件都不归你。写好后运行 aipm candidate draft "
+                           f"{candidate} --lane <通道> --reason <理由> 交给引擎。")
+
+
 def _is_under(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -94,10 +108,15 @@ def _in_temp(path: Path) -> bool:
     return any(_is_under(path, r) for r in roots)
 
 
+CANDIDATE_WORK = ".aipm/candidates"  # 起草候选需求文档的目录，相对主检出（和 reqdoc.CANDIDATE_WORK 一样）
+CANDIDATE_DOCS = ("intent.md", "trace.yaml")
+
+
 def decide(project: Project, work_root: Path, role: str | None, change_id: str | None,
-           task_id: str | None, target: Path, unit: str | None = None) -> Decision:
+           task_id: str | None, target: Path, unit: str | None = None, candidate: str | None = None) -> Decision:
     """project.root 是主检出（状态和配置的来源），work_root 是 agent 所在的工作区：变更的工作区、单元的工作区或仲裁材料目录。
-    unit：develop 的会话属于哪个工作单元（AIPM_UNIT），没有时按旧写法就是角色。"""
+    unit：develop 的会话属于哪个工作单元（AIPM_UNIT），没有时按旧写法就是角色。
+    candidate：起草候选需求文档的 planner（AIPM_CANDIDATE）：只能写这个候选的起草目录里的 intent.md、trace.yaml（第 28 节）。"""
     if not role:
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
 
@@ -116,6 +135,9 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
     if _is_under(target, project.state_root.resolve()):
         return Decision(False, f"{target} 是引擎状态（状态分支的工作区 {STATE_DIR}/），只由引擎写。"
                                "任务状态用 aipm task start / done，变更请求用 aipm cr，信号和候选用 aipm signal / aipm candidate。")
+
+    if candidate:
+        return _candidate_doc(project, role, change_id, candidate, target)
 
     if _is_under(target, work_root):
         rel, area = target.relative_to(work_root).as_posix(), "work"

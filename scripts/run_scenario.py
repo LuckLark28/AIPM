@@ -6,7 +6,8 @@
 1. 出了岔子时引擎怎么办：实现写错、提交越界、测试写错或被掏空、已批准的文档被改、发布后检查失败。
    每种故障都有期望的结局（自己恢复，或拦住后交给人），脚本逐个核对。
 2. 变更一个接一个叠在同一个仓库上之后：旧的测试还过不过，追溯链里登记的测试有没有通过记录，
-   最后一个变更从一条用户反馈开始（信号 → 候选 → 人批准 → planner 起草需求），循环能不能自己转起来。
+   最后一个变更从一条用户反馈开始（信号 → 候选 → planner 在候选旁边起草需求文档 → 人一次签名批准候选和文档，
+   变更直接进入功能方案），循环能不能自己转起来。
 
 两种模式：
 
@@ -339,7 +340,8 @@ class Scenario:
         return cid
 
     def open_from_signal(self, spec: dict) -> str:
-        """一条用户反馈进来：triager 整理成候选，人批准后成为一个变更，由 planner 起草需求。"""
+        """一条用户反馈进来：triager 整理成候选，planner 在候选旁边起草需求文档，人回答其中的待定问题后一次签名批准，
+        引擎建变更、放文档、批准需求一次做完（02-engine.md 第 28 节）。"""
         signal = json.loads(self.aipm("signal", "ingest", "--type", "feedback", "--summary", spec["signal"], "--source", "support", "--json").stdout)["id"]
         self.note("收到一条用户反馈，记为信号")
         pending: list[dict] = []
@@ -352,11 +354,46 @@ class Scenario:
         if not pending:
             raise Halt("triager 没有把反馈整理成候选")
         cand = pending[0]
-        self.current["lane"] = cand["suggested_lane"]
-        cid = json.loads(self.aipm("candidate", "approve", cand["id"], "--by", self.by, "--json").stdout)["change_id"]
-        self.current["id"] = cid
-        self.human("approval", f"批准候选 {cand['id']}《{cand['title']}》（通道 {cand['suggested_lane']}），成为 {cid}")
+        # 批准之前 planner 先在候选旁边起草需求文档（02-engine.md 第 28 节）：调度到它交上来为止
+        doc: dict = {}
+        for _ in range(3):
+            self.dispatch(None, "--role", "planner")
+            doc = json.loads(self.aipm("candidate", "show", cand["id"], "--json").stdout)["doc"]
+            if doc["state"] == "drafted":
+                break
+        if doc.get("state") != "drafted":
+            raise Halt(f"planner 没有交上候选 {cand['id']} 的需求文档：{doc.get('why_not') or doc.get('state')}")
+        self.answer_candidate_questions(cand["id"])
+        r = self.aipm("candidate", "approve", cand["id"], "--by", self.by, "--json", check=False)
+        try:
+            result = json.loads(r.stdout)["results"][0]
+        except (ValueError, KeyError, IndexError):
+            raise Halt(f"aipm candidate approve 失败：{(r.stdout + r.stderr).strip()[-500:]}") from None
+        if not result.get("change_id"):
+            raise Halt(f"候选 {cand['id']} 没有批准：{result.get('error') or result.get('reason')}")
+        cid = result["change_id"]
+        self.current["id"], self.current["lane"] = cid, result.get("lane") or doc.get("lane") or cand["suggested_lane"]
+        self.human("approval", f"批准候选 {cand['id']}《{cand['title']}》和它的需求文档（通道 {self.current['lane']}），"
+                               f"一次签名建立 {cid}，现在是 {result.get('stage')} / {result.get('state')}")
+        if not result["ok"]:  # 变更已经建了，有一步没做完：按引擎给的下一步收尾
+            raise Halt(f"{cid} 建立了但没有做完：{result.get('reason')}。接下来：{'；'.join(result.get('next') or [])}")
         return cid
+
+    def answer_candidate_questions(self, cand: str) -> None:
+        """候选的需求文档里的待定问题：批准前由人回答（aipm open-question resolve --candidate）。决定是预先写好的，
+        措辞对不上，每个问题都答同一份统一答复；没有预先写好的决定就交给真人。"""
+        listed = json.loads(self.aipm("open-question", "list", "--candidate", cand, "--json").stdout)
+        left = [q for q in listed["questions"] if not q["answered"]]
+        if not left:
+            return
+        decisions = self.decisions()
+        if not decisions:
+            raise Halt(f"候选 {cand} 的需求文档里有 {len(left)} 个待定问题要由人回答："
+                       + "；".join(q["text"] for q in left) + f"。用 aipm open-question resolve <编号> --candidate {cand} --text <答案> 回答")
+        answer = "人的统一答复：" + " ".join(f"{i}. {d}" for i, d in enumerate(decisions, 1))
+        for q in left:
+            self.aipm("open-question", "resolve", q["id"], "--candidate", cand, "--text", answer, "--by", self.by)
+        self.human("approval", f"回答候选 {cand} 的需求文档里的 {len(left)} 个待定问题（按预先写好的决定）")
 
     # ---------- 调度一轮 ----------
 
@@ -1225,6 +1262,21 @@ def _fake_agent(data=data) -> int:
             run("aipm", "candidate", "new", "--title", spec["title"], *[x for s in signals for x in ("--signal", s)],
                 "--problem", spec["candidate"]["problem"], "--proposal", spec["candidate"]["proposal"], "--lane", "feature",
                 "--users-affected", "some", "--severity", "medium", "--confidence", "medium")
+        return 0
+
+    candidate = os.environ.get("AIPM_CANDIDATE")
+    if role == "planner" and candidate:
+        # 批准之前起草候选的需求文档（02-engine.md 第 28 节）：在候选的起草目录里写 intent.md、trace.yaml，交给引擎核对、存下
+        title = json.loads(run("aipm", "candidate", "show", candidate, "--json").stdout)["title"]
+        spec = next((c for c in data.CHANGES if c.get("source") == "signal" and c["title"] == title), None)
+        if spec is None:  # 剧本里没有的候选（例如 hotfix 的复盘）：不起草
+            return 0
+        text = (cwd / "intent.md").read_text(encoding="utf-8")
+        body = data.intent_body(title=spec["title"], **spec["intent"])
+        (cwd / "intent.md").write_text(text[: len(text) - len(md.split_front_matter(text)[1])] + body, encoding="utf-8")
+        (cwd / "trace.yaml").write_text(yaml.safe_dump({"success_criteria": data.success_criteria(spec["intent"]["criterion"])},
+                                                       allow_unicode=True, sort_keys=False), encoding="utf-8")
+        run("aipm", "candidate", "draft", candidate, "--lane", "feature", "--reason", "改变已有的约定，要完整的功能方案")
         return 0
 
     status = yaml.safe_load((root / STATE / "changes" / cid / "status.yaml").read_text(encoding="utf-8"))

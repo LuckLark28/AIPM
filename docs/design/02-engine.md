@@ -23,6 +23,9 @@
 | 命令 | 调用方 | 作用 |
 |---|---|---|
 | `aipm new --lane <lane> --origin <type> [--ref <id>]` | 人、引擎 | 从主干切出变更分支 `chg/<id>`，检出成这个变更的工作区，在里面建文档目录，写入初始通道。主检出不动。hotfix 还要给出回滚情况、修改范围和回归测试路径 |
+| `aipm new --draft <草稿> [--lane] [--reason] [--comment]` | 人（要签名，agent 会话里拒绝） | 把本机的一份草稿交给引擎：核对（`P1`–`P3`、成功标准的结构、通道、待定问题）和签名的权限都通过后，一次签名建变更、放进文档、提交、提交需求阶段、批准需求；做完删掉草稿。核对不过、签名不行时什么都不建；建了之后某一步没做完，退出码 2，变更留着（第 28 节） |
+| `aipm draft new --title --lane [--reason]` / `discard <草稿>` | 人（agent 会话里拒绝；不签名） | 在 `.aipm/drafts/<草稿>/` 建一份草稿（放这个通道的模板）；删掉一份草稿。草稿是本机文件，不是引擎状态，不写流转记录（第 28 节） |
+| `aipm draft list` / `show <草稿>` / `check <草稿> [--lane]` | 任何（agent 也能运行） | 只读：列出草稿；一份草稿的内容和核对结果；核对（和交给引擎时同一套），能交时退出码 0，不能时 1（第 28 节） |
 | `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
@@ -44,8 +47,8 @@
 | `aipm review show` | 任何（代码审查对 test、e2e 拒绝） | 审查状态、逐条的结论、每条意见、回应和确认 |
 | `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
 | `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
-| `aipm open-question list` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1） |
-| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1） |
+| `aipm open-question list [--candidate <候选>]` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1）。`--candidate`：需求候选的需求文档里的（第 28 节） |
+| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1）。`--candidate <候选>`：回答候选的需求文档里的问题，只在文档起草好、候选待处理时可用，引擎改状态分支上存下的文档（第 28 节） |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各单元的工作区：实现类（dev）合并整个变更分支；验证类（test、e2e）只拿上游文档和契约（做成一个提交），不拿别的单元的产出 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6）。`regress` 之后各角色新开会话（11.5）。人主动暂缓的变更，`resume` 回到暂缓之前的状态，什么计数都不清（19.7） |
@@ -76,9 +79,10 @@
 | `aipm signal ingest` / `list` / `dismiss` | 集成、人 | 记录、查看、忽略信号。事故和复盘信号只能由人忽略（要签名） |
 | `aipm signal report <CHG>` | 任何 | 一个变更的监控报告（planner 读不到状态目录，用它看） |
 | `aipm candidate brief` | triager | 整理材料：未处理的信号、待处理和被否决过的候选、进行中的变更 |
-| `aipm candidate new` / `merge` | triager、人 | 由信号建候选，合并重复的候选 |
-| `aipm candidate list` / `show` | 任何 | 按优先级查看候选 |
-| `aipm candidate approve` / `reject` | 人（要签名） | 批准后创建变更进入 plan；否决必须写理由 |
+| `aipm candidate new` / `merge` | triager、人 | 由信号建候选，合并重复的候选。合并后留下的那条的需求文档按合并后的来源重写，被合并的那条的文档丢掉（第 28 节） |
+| `aipm candidate list` / `show` | 任何 | 按优先级查看候选，每条带需求文档的状态、通道、`P1`–`P3` 的结果、没回答的待定问题、能不能批准；`show` 带文档全文（第 28 节） |
+| `aipm candidate draft <候选> --lane <通道> --reason` | 只由引擎为这条候选启动的 planner | 把起草目录里的需求文档交给引擎：核对通过才存到状态分支上候选的旁边，候选的文档状态改成 `drafted`；没通过退出码 1，什么都不存（第 28 节） |
+| `aipm candidate approve <候选>... [--lane] [--reason] [--comment]` / `reject` | 人（要签名） | 批准的是候选的需求文档：每条一次签名，建变更、放文档、提交、批准需求一次做完，变更进入需求之后的阶段；没起草好、核对不过、还有待定问题时什么都不建。几条各自独立（第 28 节）。否决必须写理由 |
 
 所有命令支持 `--json` 输出，供工作台和 CI 使用。退出码：0 做完了，1 做完了、结果是否定的，2 命令出错，4（加在 0、1 上）做完了但没推到远端（25.6）。标“要签名”的命令用 `--key <密钥>` 或环境变量 `AIPM_SIGNING_KEY` 指定审批人的 SSH 密钥（第 15 节）；没有角色时运行的命令就是在以人的身份行事，人的身份只认签名。
 
@@ -362,7 +366,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有七项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）。其余的（讨论会话的入口、批准时重新审查、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、修改请求同意时作废的范围）还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有九项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）、创建时接收需求文档和草稿的管理（`aipm new --draft`、`aipm draft`，第 28 节）、需求候选带需求文档（`aipm candidate draft`、`aipm candidate approve`，第 28 节）。其余的（讨论会话的入口、批准时重新审查、缓存的埋点、客户端关闭时的提醒、修改请求同意时作废的范围）还没有实现。
 
 ## 11. 调度器
 
@@ -377,7 +381,7 @@ aipm candidates triage（定时）
 | plan、design、architect、deploy 阶段（进行中或等审批），变更分支落后于主干 | 引擎自己把主干合进变更的工作区，重新过当前阶段的闸门；冲突时暂停，写明冲突的文件，交给人（13.5）。排在最前：不启动任何角色 |
 | 变更命中了通道的升级规则 | 引擎自己升级通道（只升不降），该退回哪个阶段就退回哪个阶段。排在所有角色之前：升级是确定性的，不留给某个角色碰巧想起来运行 `aipm lane verify --apply` |
 | 有角色上报的问题还没回答 | 不启动任何角色（变更已经暂停，等人 `aipm answer`） |
-| plan 进行中，变更由人直接提出 | 不启动。这一步需要和提需求的人对话 |
+| plan 进行中，变更由人直接提出 | 不启动。这一步需要和提需求的人对话。从草稿或候选的需求文档建的变更已经批准了需求，不会停在这里（第 28 节） |
 | design、architect 进行中，审查状态为“待审查” | 启动 reviewer（每次新开会话，第 22 节） |
 | design、architect 进行中，只差独立审查（没审、内容变了） | 引擎自己请求审查，下一轮启动 reviewer；不再启动作者 |
 | develop 的全部任务完成、代码审查“待审查” | 在变更的工作区里启动 reviewer，任务说明里有逐条的条目、改动范围和这次闸门运行的结果 |
@@ -394,6 +398,7 @@ aipm candidates triage（定时）
 | deploy 等待发布，确认再也用不了（主干前进了、确认之后又有提交、核对不过） | 引擎作废确认，回到 deploy 的进行中，之后跟上主干、重新确认（17.8） |
 | 事故的修复停下来了（暂停、取消） | 事故的结局记为交给人，运行 `on_urgent`（每一轮都核对，17.2） |
 | 有未处理的信号（事故和提醒除外） | 启动 triager |
+| 有待处理的候选，需求文档还没起草好（`not_started`、`drafting`；没有 `doc` 的旧候选按 `not_started`） | 在候选的起草目录 `.aipm/candidates/<候选>/` 里启动 planner，任务键 `project:planner:<候选>`，起草这条候选的需求文档（第 28 节）。启动前引擎把文档状态记为 `drafting`；连续没有进展记为 `failed`，交给人，`aipm dispatch --retry project:planner:<候选>` 重来 |
 
 不启动任何人的情况：等人审批、等人评估、已暂停、需要人裁决的变更请求、未处理的事故、线上观察中、发布已由人确认等发布作业执行。事故的修复变更和别的变更一样推进，角色的任务说明里带着事故的证据（17.2）。这些会列在输出的“等待”里。
 
@@ -405,7 +410,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 ### 11.2 怎么启动
 
-- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自工作单元的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、develop 的会话还有 `AIPM_UNIT`（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
+- 启动命令在 `aipm.yaml` 的 `agents.command` 里配置。引擎负责设置工作目录（plan、design、architect、reviewer、releaser 在变更的工作区里；dev、test、e2e 在各自工作单元的工作区里；arbiter 在仲裁材料目录里；triager 在主检出里，它不写文件；起草候选需求文档的 planner 在候选的起草目录里，第 28 节）和环境变量：`AIPM_ROLE`、`AIPM_CHANGE`、`AIPM_STATE_ROOT`、`AIPM_WORK_ROOT`、develop 的会话还有 `AIPM_UNIT`、起草候选需求文档的会话有 `AIPM_CANDIDATE`、没有 `AIPM_CHANGE`（hook 靠它们判断权限），`AIPM_CLAUDE_SETTINGS`（hook 的设置文件），以及 `AIPM_PROMPT_FILE`、`AIPM_PROMPT`（这次会话的提示词）。
 - 会话只拿到白名单里的环境变量，在自己的进程组里运行，超时时连同它启动的进程一起结束（第 14 节）。命令里没有用 `--settings "$AIPM_CLAUDE_SETTINGS"`、或 `agents.guard` 写的不是 `claude-code` 时，调度器每次启动会话之前在输出里逐条写明哪些保护不在了、哪些还在（24.4），埋点记 `guarded: false`。
 - 提示词由两部分拼成：角色的提示词，加上这一次的任务说明（哪个变更、要做什么、相关信息）。
 - 角色的提示词在项目的 `prompts/` 目录里，`aipm init` 会复制一份默认的。它们属于 AI 配置：agent 不能修改，改动会触发 AI 配置回归。
@@ -447,6 +452,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 - 在写入之前就能发现的错误（任务不存在、角色不对）仍然当场报给会话，不会排队。
 - 只留下了排队命令的会话也算有进展。
 - 待办箱在会话自己的目录里，会话写得到它，所以里面写的身份和命令都不直接当真：没有角色的（人的命令不经过待办箱）、不是 agent 能运行的命令、在一个工作单元的工作区里却写着别的单元或别的角色、`--change` 不是这个目录所属的变更，一律不执行，失败原因带给那个角色。
+- 起草候选需求文档的 planner 在 `.aipm/candidates/<候选>/` 里工作，同样可能写不了状态：它的 `aipm candidate draft` 记进这个目录的待办箱，调度器带着 `AIPM_CANDIDATE` 执行。这个目录的待办箱只认 planner、没有变更、命令是 `candidate draft <这条候选>` 的一行，别的一律不执行；别的目录里写着候选的也不执行（第 28 节）。
 
 ### 11.5 费用
 
@@ -471,6 +477,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 | 记录每次会话的费用 | 用量的格式可以换（`agents.usage`，24.3）：默认是 Claude Code 的，启动命令带 `--output-format json` 时，引擎记下费用、轮数和 token 用量；别的工具按约定的 `aipm-usage/1` 输出一行，或由项目的命令转换。读不出用量的会话如实记成“读不出”，按 `agents.usage.unreadable_session_usd` 计入费用上限，不当成 0。接续的会话报告的费用是整个会话的累计值（Claude Code 2.1.277 起），引擎减去上次的累计值，只记本次的部分；token 用量和轮数本来就是本次的 |
 | 记录订阅额度的占用 | 启动命令用 `--output-format stream-json --verbose` 时，会话会报告 5 小时和 7 天两个窗口的占用比例。引擎记下最新值，以及每次会话、每个变更让它涨了多少。额度是整个账号共用的，并行的会话和其他客户端的用量都会算进来，单次会话的数只是近似。美元是按 API 单价换算的参考值，订阅账号不按它扣款 |
 | 额度用完时暂缓 | `agents.quota_pause_percent`，默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。占用达到后不启动新会话，等重置时间过了自动继续。变更不暂停，不需要人处理。想给自己留余量就调低 |
+| 候选的起草费用 | 起草候选需求文档的会话还没有变更：费用记在项目上（`_cost.project`、`_unmetered.project`），同时按候选记一笔（`agents/state.json` 的 `_candidate_cost.<候选>`：`usd`、`sessions`、`seconds`、`unmetered_usd`），会话的记录带 `candidate`。候选批准成变更时这一笔从项目转到变更上，计入变更的费用上限；`aipm candidate approve` 的结果里 `cost_moved_usd` 是转过去的金额。已经写下的会话记录不改，按变更汇总的 `aipm stats` 里这几次会话仍在项目名下（第 28 节） |
 | 每个变更的费用上限 | `agents.max_cost_usd_per_change`。超过后变更暂停，等人决定。计入的是报告了的费用加上读不出用量的会话的估算（24.3），暂停原因里写明其中估算的部分 |
 | 不白启动 | 待办箱修掉了“做完了却被重复启动”；无进展检测兜底 |
 | 修改轮接着原会话 | `agents.resume_roles`（默认 architect）。同一件事再次启动时用 `--resume` 接着上一次的会话，只发这一次的任务。只用于自己接自己的角色，reviewer、test、e2e、arbiter 必须每次新开（reviewer 列进来引擎也不接续，第 22 节）。接续只为省 token，省不了或会变差就新开，规则见下面的“会话接续” |
@@ -546,7 +553,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 单个变更走通只说明顺路没问题。`scripts/run_scenario.py` 在同一个仓库里连续跑五个互相依赖的变更，中途注入故障，逐个核对引擎拦不拦得住、能不能自己恢复。脚本扮演人：写前四个需求、审批、引擎停下来时动手修。人做的每件事都记数，分成审批（预期之内）和介入（引擎没能自己处理）。
 
-五个变更都改同一个小库。前四个由人写需求；第五个从一条用户反馈开始，经 triager 整理成候选、人批准、planner 起草需求，并且推翻第一个变更里的一条约定，旧测试必须跟着改。每个变更都真的发布到主干，走完观察期后关闭，再开下一个。
+五个变更都改同一个小库。前四个由人写需求；第五个从一条用户反馈开始，经 triager 整理成候选，planner 在候选旁边起草需求文档，脚本扮演的人回答其中的待定问题（`aipm open-question resolve --candidate`）后一次签名批准候选和文档，变更直接进入 design（第 28 节）；它推翻第一个变更里的一条约定，旧测试必须跟着改。每个变更都真的发布到主干，走完观察期后关闭，再开下一个。
 
 发布用的是示例项目自带的项目级脚本（把主干快进到被确认的提交），所有变更共用，agent 不能改，releaser 只填发布方案。脚本只执行这三个脚本，发布方案引用了别的东西就驳回。主干检出在主检出里：发布脚本在那里 `git merge --ff-only`，回滚脚本在那里 `git reset --keep`，主检出始终和主干对得上。全程不切换主检出的分支，脚本扮演人时（写需求、回答问题、修故障、发布确认前提交）都在变更的工作区里操作。
 
@@ -787,7 +794,7 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 
 | 程序 | 规则 |
 |---|---|
-| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）、`open-question list`。只允许人运行的（`approve`、`reject`、`answer`、`open-question resolve`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
+| `aipm` | 只有 agent 该用的子命令：`status`、`check`、`submit`、`stats`、`task start/done`、`test result`、`cr new/list/show/arbitrate/resolve/apply`、`review` 的各个子命令、`candidate brief/new/list/show/merge`、`signal list/dismiss/report`、`contract diff`、`lane verify`、`hotfix scope`、`outcome show`、`deploy ready`、`escalate`（第 19 节）、`open-question list`、`draft list/show/check`、`candidate draft`（只给为这条候选启动的 planner：有 `AIPM_CANDIDATE`、没有变更、候选就是它自己的，第 28 节）。只允许人运行的（`approve`、`reject`、`answer`、`open-question resolve`、`resume`、`regress`、`cancel`、`lane set`、`deploy run`、`rollback run`、`outcome set`、`candidate approve/reject`、`dispatch`、`new`（含 `new --draft`）、`draft new/discard`、`init`、`develop`、`eval run`、`health`、`monitor`、`verify`、`guard`）在这里就拦掉，不依赖命令内部的检查。`--change` 只能是自己的变更，参数名要写全。cli 自己也核对：所有解析器都不接受参数缩写；有角色、有 `AIPM_CHANGE` 时，对别的变更运行命令一律拒绝（待办箱代执行的命令同样） |
 | `git` | 见 14.2 |
 | `cd`、`pwd`、`echo`、`true`、`false` | `cd` 的目录要写成绝对路径或以 `./` 开头（不带的会按 `CDPATH` 去别处找），而且在工作区里 |
 | 项目配置的命令 | `aipm.yaml` 的 `agents.bash.<角色>`（和 `agents.bash.all`），按词匹配命令的开头，每个词可以用通配符，例如 `"python -m pytest"`、`"bash -n scripts/release/*"`。没列出的不能运行。模板默认全是空的 |
@@ -912,7 +919,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 15.2 什么要签，签什么
 
-- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）、`open-question resolve`（回答需求文档里的待定问题，签的内容里有文档改之前和改之后的哈希；回答同样不是批准）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
+- 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）、`open-question resolve`（回答需求文档里的待定问题，签的内容里有文档改之前和改之后的哈希；回答同样不是批准；`--candidate` 回答候选的需求文档里的）、`new --draft` 和 `candidate approve` 的那一次需求批准（签的内容里另有文档从哪里来，`created_from`，第 28 节）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
 - 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。
 - 存在哪：审批和驳回（含发布确认）的每条记录在 `status.yaml` 的 `approvals` 里带 `signed: {payload, signature}`；所有人的动作都追加到状态分支的 `audit/human.jsonl`；人裁决、落实变更请求时的签名还存在请求的 `resolution.signed`、`resolution.applied_signed` 里。引擎自己写的审批记录带 `via`：`cr` 是变更请求落实时记的批准（核对那个请求以这个版本落实了），`engine` 是退回、升级通道时作废之前的批准，`policy` 是事故修复按主检出的 `auto_release` 策略确认发布（不签名，带着当时的策略和每个条件的结果，`G3` 按依据核对、发布前重新判定，17.3）。它们都不进人的动作日志。
 
@@ -2444,6 +2451,151 @@ contracts:
 - 调度器的状态只看本机。
 - 配置写的是主检出的文件，本机的引擎立即按它运行，而 CI 和别的机器要等合入主干：两边不一致的这段时间，`aipm config get` 的 `pending` 列出来，客户端要显示。审批人的改动在本机先生效、主干的评审在后，和手工改文件一样（15.5）。
 - `aipm metrics` 只用有版本号的流转记录；引入流转记录之前的变更，流转时间算不出来（`cr_bounce` 按状态判断是否进入过 develop，只在不限时间时算）。
+
+## 28. 变更之外的需求文档：草稿、需求候选的需求文档（工作台 9.6、9.10）
+
+工作台要求需求文档在变更建立之前就写好、看过：人在本机的草稿里和 AI 写（[03-workbench.md](03-workbench.md) 3.1、9.6），信号整理出的候选由 planner 在批准之前起草（3.9、9.10）。两种文档交给引擎走同一条路：一次签名建变更、放文档、提交、提交需求阶段、批准需求。实现在 `reqdoc.py`（文档本身、核对、草稿和候选文档的存取）和 `cli.py` 的 `_create_and_approve`（交给引擎）。JSON 的字段名只增不改。
+
+### 28.1 一份需求文档，和它的核对
+
+一份需求文档是两个文件：`intent.md`（和变更里的一样，按通道用完整模板或简版 `intent-lite.md`），`trace.yaml` 里只写成功标准（`success_criteria`，写法和变更的 `trace.yaml` 一样，不能有别的项：验收标准、任务、测试、监控在之后的阶段写）。还没有变更号，核对时 front matter 和结构里用 `CHG-0000` 占位；放进变更时引擎把 front matter 的 `change_id`、`title`、`origin`、`origin_refs` 换成这个变更的，front matter 被删掉了就补上。
+
+核对（`reqdoc.check`，只读）在这份内容上运行变更里同一套 `P1`–`P3` 函数，另外核对三样：
+
+- 成功标准的结构：符合 `trace` 的格式、编号不重复、没有多余的项。
+- 通道的建议成不成立：通道要从需求阶段开始、需求阶段要人批准（批准就是交给引擎时那一次签名；hotfix 这类不从需求开始的通道不能用需求文档建，用 `aipm new`）；简版的“确认不触及”有没勾上的项时不成立，因为升级规则会把它升到更重的通道（`would_become`），建了就要从头重写。
+- 还有几个待定问题没回答。
+
+结果的字段：`ready`（能不能交给引擎）、`gates`（`P1`–`P3`，每项同 `aipm check --json`）、`structure`（结构问题）、`lane`（`lane`、`holds`、`would_become`、`unconfirmed`、`why`）、`open_questions`（`count`：没回答的个数；`items`：全部问题，每项同 `aipm open-question list`）、`problems`（不能交的原因，给人看的话）。
+
+### 28.2 草稿
+
+本机的 `.aipm/drafts/<草稿>/`：不进仓库、不进状态分支、不写流转记录。编号 `D-0001` 这样，本机流水（`.aipm/drafts/.last`），删掉的编号不再用，同一个编号总是指同一份草稿。一份草稿三个文件：`intent.md`、`trace.yaml`、`draft.yaml`。人和 AI 直接改文件，不经过命令。
+
+`draft.yaml`：
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 草稿的编号 |
+| `title` | 标题，建变更时用它 |
+| `source` | 现在总是 `human`，建出的变更来源是 `human` |
+| `lane`、`lane_reason` | 建议的通道和理由（AI 写或人写）；交给引擎时用它 |
+| `created_by`、`created_at` | 谁、什么时候建的 |
+| `handed_in` | 交给引擎之后没全部做完时的记录：`change_id`、`at`、`by`、`partial`。有这一项的草稿不能再交 |
+
+命令：
+
+- `aipm draft new --title <标题> --lane <通道> [--reason] [--by]`：人（agent 会话里在命令和 Bash 守卫两处拒绝），不签名。放这个通道的 intent 模板（标题填好、`origin: human`）和只有空 `success_criteria` 的 `trace.yaml`。输出 `draft`（同 `draft.yaml`，加 `updated_at`：三个文件最后修改的时间）、`dir`、`files`。
+- `aipm draft list`：只读，agent 也能运行。`drafts`：每份的 `draft.yaml` 字段加 `updated_at`、`dir`、`problems`（读不了的原因：`draft.yaml` 缺标题或通道、文件不存在、YAML 写错）。
+- `aipm draft show <草稿>`：只读。`draft`、`dir`、`intent`（原文）、`success_criteria`、`check`（28.1）。
+- `aipm draft check <草稿> [--lane <通道>]`：只读。输出 `draft` 和 28.1 的全部字段，读不了的问题和“已经交过”也算在 `problems` 里。能交时退出码 0，不能时 1。`--lane` 按另一个通道核对。
+- `aipm draft discard <草稿>`：人，不签名，删掉目录。输出 `draft`、`discarded`、`dir`。
+
+### 28.3 交给引擎：`aipm new --draft`
+
+`aipm new --draft <草稿> [--lane <通道>] [--reason] [--comment] [--by] [--key]`：人，要签名。不能和 `--title`、`--origin`、`--ref`、`--rollback`、`--scope`、`--test-path` 一起用（标题取自草稿，来源是人）。顺序：
+
+1. 读草稿、核对（28.1）。不能交：退出码 2，什么都不建，原因和改法写在错误里。
+2. 签名的前提先核对一遍（`signing.preflight`）：密钥在、是登记的审批人、`can` 里有需求阶段的批准。不行：什么都不建。
+3. 建变更（和 `aipm new` 同一个函数），把两份文件放进 `changes/<变更>/`，在变更的工作区里由引擎提交（“aipm: <人> 交给引擎的需求文档（草稿 D-xxxx）”）。
+4. 提交需求阶段（`aipm submit` 同一个函数），要停在需求阶段的等审批。
+5. 签名批准（`aipm approve` 同一个函数，批准时照常重新运行闸门）。签名的内容在平常的那些之外多了 `created_from`：`kind`（`draft`）、`id`（草稿编号）、`trace_sha256`（放进变更的 `trace.yaml` 的哈希）。`intent.md` 的哈希本来就在审批记录里，所以签名绑定了文档的内容。审批记录（`status.yaml` 的 `approvals` 里需求阶段那一条）多一项 `created_from`，`aipm verify` 核对签名时连它一起核对。
+6. 做完：删掉草稿，退出码 0。变更在需求之后的阶段（feature、critical 是 design，minor 是 architect），调度器接着启动那个阶段的角色。
+
+通道：不给 `--lane` 时用草稿的建议，理由是草稿里的；给了且和建议不同时，理由记为“人指定（草稿建议 X）：<--reason>”。
+
+成功的输出：`ok`（true）、`change_id`、`stage`、`state`、`lane`、`approved_by`、`created_from`、`notes`（批准时的提示）、`dir`、`workspace`、`draft`。
+
+建了变更之后某一步没做完（git 提交失败、需求阶段的闸门没过、批准时重新运行的闸门没过、签名在这时失败）：变更留着（编号已经用掉），退出码 2，输出 `ok`（false）、`partial`（true）、`change_id`、`stage`、`state`、`failed_step`（`commit`、`submit`、`approve`）、`reason`、`next`（接下来能运行的命令，例如 `aipm approve --change <变更>`），加 `draft`。草稿留着，`draft.yaml` 记下 `handed_in`，不能再交一次：同一份需求不会建出两个变更。
+
+建变更之前的那几条记录（建立、提交、出阶段的流转）和以前的 `aipm new` 一样按“没有签名的人”记，签名的那一次是需求阶段的批准。
+
+### 28.4 需求候选的需求文档
+
+存在状态分支上候选的旁边：`candidates/<候选>/intent.md`、`trace.yaml`（候选记录还是 `candidates/<候选>.yaml`，按 `CAND-*.yaml` 找，子目录不影响）。只由引擎写。候选记录多一项 `doc`（`schemas/candidate.schema.json`）：
+
+| 字段 | 含义 |
+|---|---|
+| `state` | 起草的状态，见下表 |
+| `lane`、`lane_reason` | planner 建议的通道和理由 |
+| `by`、`at` | 谁、什么时候存下的（planner 或 `engine`） |
+| `intent_sha256`、`trace_sha256` | 存下的两份文件的哈希。对不上时（不是经引擎写的）不能批准、不能回答问题 |
+| `since`、`reason` | 进入这个状态的时间和原因 |
+
+| `state` | 含义 | 怎么进入 |
+|---|---|---|
+| `not_started` | 还没开始，调度器下一轮启动 planner | 建候选时；没有 `doc` 的旧候选也按它；hotfix 复盘的候选由引擎放了初稿也是它 |
+| `drafting` | planner 在起草，或在重写 | 调度器启动 planner 之前；合并后留下的那条（原因“合并了 X，按合并后的来源重写”） |
+| `drafted` | 存下了，`P1`–`P3`、结构、通道在存下时都通过 | `aipm candidate draft` 通过 |
+| `failed` | planner 连续没有进展（`agents.max_no_progress`），不再自动启动 | 调度器的无进展检测。`aipm dispatch --retry project:planner:<候选>` 重来 |
+| `stopped` | 候选被否决时还没起草好，不再起草 | `aipm candidate reject` |
+| `discarded` | 被合并进别的候选，存下的文档删掉 | `aipm candidate merge` |
+
+**起草**。调度器对每条待处理、文档是 `not_started`、`drafting` 的候选（`failed` 的按无进展次数放进等待，`--retry` 之后再启动）启动一个 planner（11.1），任务键 `project:planner:<候选>`，工作目录是本机的起草目录 `.aipm/candidates/<候选>/`。启动前引擎准备好目录：`intent.md`、`trace.yaml`（已经有的不动，是上一次没交完的；没有时放存下的文档，再没有放模板），`templates/` 下两种 intent 模板供换通道时参考。任务说明里有候选的问题、提议、来源信号、相关变更和候选、被否决过的相似候选、这次起草的原因。会话的环境变量有 `AIPM_CANDIDATE`，没有 `AIPM_CHANGE`。
+
+`aipm candidate draft <候选> --lane <minor|feature|critical> --reason <理由>`：只由引擎为这条候选启动的 planner 运行（`AIPM_ROLE=planner`、`AIPM_CANDIDATE` 是它、没有 `AIPM_CHANGE`），别人运行一律拒绝。引擎从起草目录读两份文件、核对（28.1）：
+
+- 没通过：什么都不存，退出码 1，输出 `candidate`、`stored`（false）、`check`；planner 改好再交。
+- 通过：两份文件存到状态分支（`trace.yaml` 只留成功标准，加上说明的注释），`doc` 改成 `drafted`、记下通道、理由和哈希，退出码 0，输出 `candidate`、`stored`（true）、`doc`（同下面的摘要）、`check`。待定问题可以还有，那是给人回答的。
+
+**查看**。`aipm candidate list`、`show` 的每条候选多一项 `doc` 摘要：`state`、`lane`、`lane_reason`、`by`、`at`、`since`、`reason`、`intent_sha256`、`trace_sha256`、`gates`（`P1`–`P3` 的编号到结果）、`open_questions`（没回答的个数）、`ready`（现在能不能批准）、`why_not`（不能时的原因）。`show` 另有 `check`（28.1 的全部结果）、`intent`（原文）、`success_criteria`。`aipm inbox` 里 `candidate` 一项的 `detail` 多了 `doc_state`、`doc_lane`、`gates`、`open_questions`（`count`、`ids`）、`ready`、`why_not`；`commands` 只在能批准时给批准命令，有没回答的问题时给回答问题的命令。
+
+**待定问题**。`aipm open-question list --candidate <候选>`：输出 `candidate`、`doc_state`、`can_resolve`、`why_not`、`questions`（每项同变更的）。`aipm open-question resolve <intent.md:编号> --candidate <候选> --text|--option`：人，要签名（和变更里一样：`can` 里有 `open-question`、能批准需求阶段或 `all`），只在候选待处理、文档是 `drafted`、存下的文件哈希对得上时可用。和变更里一样只动待定问题那一节，引擎改状态分支上存下的 `intent.md`、更新 `intent_sha256`（拿着锁再核对一次签名期间内容没变）。签名的内容是 `candidate`、`stage`（plan）、`question`、`artifact`、改前改后的哈希、答案。输出 `candidate`、`question`、`doc`、`answer`、`chose`、`left`（还没回答的编号）。
+
+**批准**。`aipm candidate approve <候选>... [--lane] [--reason] [--comment] [--by] [--key]`：人，要签名。每条候选各自：
+
+1. 待处理、文档是 `drafted`、存下的文件哈希对得上，否则不批准。
+2. 核对（28.1，按 `--lane` 或建议的通道），有问题（包括还有待定问题）不批准。
+3. 签名的前提（`can` 里要有 `candidate` 和需求阶段的批准）。
+4. 和 28.3 的第 3 到 5 步一样：建变更（标题是候选的标题，复盘的去掉“复盘：”；来源按来源信号的种类，和以前一样；`origin_refs` 是来源信号）、放文档、提交、提交需求阶段、签名批准。签名里 `created_from` 是 `kind: candidate`、`id: <候选>`，另外签下 `candidate`。
+5. 候选记为已批准、成了这个变更（做了一半也这样，同一个候选不会建出两个变更），删掉起草目录，起草费用转到变更上。
+
+前三步不过：这条什么都不建。批准之后不再为它启动 planner：变更已经在需求之后的阶段。通道的理由记为“来自候选 X：<planner 的理由>”，人用 `--lane` 改了时记为“来自候选 X，人指定 Y（建议 Z）：<--reason>”。
+
+输出：`results`（每条一项：成功的同 28.3 的成功输出加 `candidate`、`cost_moved_usd`；不行的是 `candidate`、`ok`（false）、`error`，核对不过的还有 `check`；做了一半的同 28.3 的 `partial` 输出加 `candidate`，`failed_step` 还可能是 `decide`）、`approved`、`failed`。几条各自独立，一条不行不影响别的。退出码：都成了 0；有做了一半的 2；其余（只有没批准的）1。
+
+**否决、合并**。否决：起草目录删掉；还没起草好的文档状态改成 `stopped`，起草好了的留在状态分支上作记录。合并：留下的那条回到 `drafting`，planner 从存下的文档开始按合并后的来源重写；被合并的那条 `discarded`，存下的文档删掉；两条的起草目录都删掉。
+
+**hotfix 的复盘**。引擎起草复盘候选时，按简版放一份初稿在候选旁边（问题、依据由引擎写，`by: engine`，`state: not_started`），planner 在它的基础上补全成功标准、确认不触及、假设，和别的候选走同一条路。
+
+### 28.5 权限
+
+- 人才能运行的：`aipm new --draft`（和 `aipm new` 一样）、`aipm draft new`、`aipm draft discard`、`aipm candidate approve`、`aipm open-question resolve --candidate`。agent 会话里在命令（`_refuse_agents`）和 Bash 守卫两处拒绝。
+- agent 能运行的只读命令：`aipm draft list`、`show`、`check`。
+- `aipm candidate draft`：Bash 守卫只放行给 planner、有 `AIPM_CANDIDATE`、没有变更、而且候选就是它自己的那一条；命令里再核对一遍。
+- 起草候选文档的 planner：写文件只能写起草目录里的 `intent.md`、`trace.yaml`（写守卫）；读得到主检出（项目的文件、`lanes.yaml`、模板），读不到 `.aipm` 下的状态、工作区、草稿和别的候选的起草目录（读守卫）。在操作系统级的隔离里，起草目录是它的工作目录，可写；状态的改动经代理或待办箱（11.4）由引擎执行。
+- 待办箱：起草目录的待办箱只认 planner、没有变更、`candidate draft <这条候选>` 的一行，别的一律不执行；别的目录里写着候选的也不执行（11.4）。
+
+### 28.6 记录和费用
+
+- 审批：`status.yaml` 的审批记录和流转记录的 `approval` 多一项 `created_from`（别的批准没有这一项，流转记录里是 null），候选的还在 `refs.candidates` 里；`aipm history` 写成“建变更时一起批准（草稿|候选 X 的需求文档）”。签名的那次人的动作（`human`，`action: approve`）的 `subject` 是候选编号（候选的），`aipm history --change` 顺着它串到候选和来源信号。
+- 候选的文档状态的每次变化都在候选的记录（`candidate`）的 `fields.doc` 里（`{"from", "to"}`）。
+- 回答候选的待定问题：`open_question` 记录带 `subject`（候选编号）、没有 `change`（`schemas/event.schema.json` 允许两者之一）。
+- 会话：`session` 等记录多一项 `candidate`；`aipm dispatch --json` 的任务和结果也有 `candidate`，`change` 是 null。
+- 费用：见 11.5 的“候选的起草费用”。
+- 草稿不写任何记录：它不是引擎状态。
+
+### 28.7 讨论会话以后接在哪里（第 6 批）
+
+讨论入口（[03-workbench.md](03-workbench.md) 9.3）还没做，接入点留好了：
+
+- 草稿的讨论：会话在主检出里只读运行，只能写 `.aipm/drafts/<草稿>/` 里的两份文件；会话编号、对话记录、已花的费用放进同一个目录，`draft.yaml` 多几项。交给引擎时费用转到变更上，做法同候选。
+- 候选的讨论：用 planner 的身份，写的是同一个起草目录，交给引擎用同一个 `aipm candidate draft`（核对、存下、哈希都不变）。费用记在 `_candidate_cost` 上，批准时一起转走。
+
+### 28.8 测试
+
+`tests/test_draft.py`、`tests/test_candidate_docs.py`，另外 `tests/test_bash_guard.py`（新命令的放行和拒绝）、`tests/test_inbox.py`（候选的文档字段）、`tests/test_history.py`、`tests/test_maintain.py`、`tests/test_dispatch.py`（候选从起草到批准的新流程）。
+
+- 草稿：模板和可写的目录；列出、查看、丢弃；核对和变更里的 `P1`–`P3` 结果一致；待定问题、结构、简版没勾的确认；一次签名建出变更、审批记录和流转记录、`G1`、`aipm verify`；通道取草稿的或人指定；各种不能交时什么都不建（核对不过、没有密钥、不是审批人、`can` 里没有）；agent 在命令和 Bash 守卫两处被拒绝；原来的 `aipm new` 不变；做了一半时退出码 2、能用 `aipm approve` 收尾、草稿不能再交。
+- 候选：调度器起草、存下、记录和费用；存下前核对；只有自己的 planner 能交；写、读、Bash、待办箱的权限；隔离里的待办箱；每个状态下的 list、show、inbox，`--candidate` 回答问题；没起草好不能批准；一次批准之后不再启动 planner、费用转走、记录对；通道取文档的或人指定；批量批准各自独立；否决、合并；没有 `doc` 的旧候选；无进展后 `failed`；复盘的初稿。
+- `scripts/run_scenario.py` 的第五个变更走这条路（11.7）。
+
+### 28.9 还没解决的
+
+- 已经写下的起草会话的记录在项目名下，`aipm stats` 按变更汇总时不算进新建的变更（调度状态里的费用转过去了）。
+- 候选批准之后，状态分支上那份文档留着作记录，和变更里的那份是同一个内容，但不再更新。
+- 草稿只在本机：换一台机器看不到，客户端要提示。
+- 起草的 planner 在操作系统级的隔离里能不能顺利写起草目录、交给引擎，只在测试里的假会话上验证过，真实会话还没跑过。
 
 ## 10. 实现顺序
 

@@ -219,6 +219,37 @@ def human(project: Project, args, action: str, payload: dict, stage: str | None 
     return who, signed
 
 
+def preflight(project: Project, args, needs: list[tuple[str, str | None]]) -> str:
+    """先建东西、后签名的人的操作（aipm new --draft、aipm candidate approve：签的是放进新变更之后的需求文档）在动手之前用：
+    确认这把密钥登记过、是谁、能做 needs 里的每一件事（动作，阶段）。为了认出是谁，签一份不记录的内容（action 是 preflight），
+    不写审计日志、不写流转记录；之后真正的那一次签名照常记下。核对不过就失败，什么都还没建。返回审批人的名字。"""
+    by = getattr(args, "by", None)
+    if not enabled(project):  # 未启用签名：名字是自己报的，之后那次 human() 照常警告
+        who = by or _git_user() or os.environ.get("USER")
+        if not who:
+            raise AipmError("无法确定是谁，请用 --by 指定。")
+        return who
+    if not approvers(project):
+        raise AipmError("aipm.yaml 的 approvals.approvers 里还没有登记任何审批人，只能由人执行的操作都做不了。"
+                        "登记方法：每人一项 name、key（公钥，cat ~/.ssh/id_ed25519.pub）、can（能做的事，all 表示全部）。")
+    data = canonical({"v": 1, "action": "preflight", "needs": [list(n) for n in needs], "at": now()})
+    signature = _sign(_key_path(args), data)
+    names = principals(project, signature)
+    if not names:
+        raise AipmError("签名用的密钥没有登记在 aipm.yaml 的 approvals.approvers 里。")
+    if by and by not in names:
+        raise AipmError(f"--by {by} 和签名的密钥不符：这把密钥登记的名字是 {'、'.join(names)}。审批人由签名的密钥确定，--by 只能从中选一个。")
+    who = by or names[0]
+    why = check(project, data, signature, who)
+    if why:
+        raise AipmError(f"签名核对不过：{why}")
+    for action, stage in needs:
+        if not may(project, who, action, stage):
+            raise AipmError(f"{who} 没有被授权执行 {action}" + (f"（{stage} 阶段）" if stage else "")
+                            + "。见 aipm.yaml 的 approvals.approvers 里他的 can。什么都没有建")
+    return who
+
+
 def bridge(project: Project, on_behalf: str, action: str, payload: dict, evidence: dict, stage: str) -> tuple[str, dict]:
     """用桥接密钥签一条“平台上的人同意了 / 要求修改”的记录（第 21 节）。返回（桥接密钥登记的名字，签名记录）。
 
@@ -362,6 +393,8 @@ def approval_problem(project: Project, change_id: str, record: dict) -> str | No
         return None if payload.get("commit") == record.get("commit") else "签名里的提交和记录不一致"
     if (payload.get("artifacts") or {}).get(record["artifact"]) != record["sha256"]:
         return f"签名里没有 {record['artifact']} 这个版本"
+    if payload.get("created_from") != record.get("created_from"):  # 建变更时一起批准的（第 28 节）：来源也在签名里
+        return "签名里的需求文档来源（created_from）和记录不一致"
     return None
 
 

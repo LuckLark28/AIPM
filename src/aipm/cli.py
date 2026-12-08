@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, review, signing, units
+from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, review, signing, units
 from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -224,8 +224,199 @@ def _ignored_engine_paths(root: Path) -> list[str]:
 
 
 def cmd_new(args) -> int:
+    if args.draft:
+        return _new_from_draft(args)
+    if not args.title:
+        raise AipmError("aipm new 要有 --title。已经写好需求文档的，用 aipm new --draft <草稿> 交给引擎（aipm draft list 列出草稿）。")
+    if args.comment:
+        raise AipmError("--comment 只和 --draft 一起用（它是交给引擎时那一次批准的意见）。")
+    args.lane, args.origin = args.lane or "feature", args.origin or "human"
     created = _create_change(args)
     emit(args, {"change_id": created["change_id"], "dir": created["dir"], "notes": created["notes"]}, created["text"])
+    return 0
+
+
+# ---------- 交给引擎的需求文档：一次签名建变更、放文档、提交、批准（02-engine.md 第 28 节） ----------
+
+def _doc_signer(project: Project, args, created_from: dict, candidate: str | None):
+    """需求阶段那一次批准的签名：除了平常的内容，还签下需求文档从哪里来（created_from）；候选的还签下候选的编号。"""
+    def sign(action: str, payload: dict, stage: str) -> tuple[str, dict]:
+        extra = {"created_from": created_from, **({"candidate": candidate} if candidate else {})}
+        by, signed = signing.human(project, args, action, {**payload, **extra}, stage)
+        return by, {**({"signed": signed} if signed else {}), "created_from": created_from}
+    return sign
+
+
+def _partial(change_id: str, step: str, why: str) -> dict:
+    """建了变更之后某一步没做完：变更留着（编号已经用掉），说清楚停在哪里、接下来怎么做。"""
+    project = Project(find_project_root())
+    status = project.change(change_id).status
+    stage, state = status["stage"], status["state"]
+    if state == "awaiting_approval":
+        nxt = [f"aipm approve --change {change_id}", f"aipm reject --change {change_id} --reason \"<理由>\""]
+    else:
+        nxt = [f"aipm check --change {change_id}（看闸门）", f"aipm submit --change {change_id}", f"aipm approve --change {change_id}",
+               f"aipm cancel --change {change_id} --reason \"<理由>\"（不要这个变更了）"]
+        if step == "commit":
+            nxt.insert(0, f"在 {project.change(change_id).workspace} 里提交 changes/{change_id}/")
+    text = {"commit": "提交需求文档", "submit": "提交需求阶段", "approve": "批准需求阶段", "decide": "把候选记为已批准"}[step]
+    return {"ok": False, "partial": True, "change_id": change_id, "stage": stage, "state": state, "failed_step": step,
+            "reason": f"已经建了 {change_id}（{stage} / {state}），{text}这一步没有做完：{why}", "next": nxt}
+
+
+def _create_and_approve(project: Project, args, who: str, *, kind: str, source: str, title: str, origin: str, refs: list[str],
+                        lane: str, reason: str, intent: str, sc: list, comment: str) -> dict:
+    """aipm new --draft 和 aipm candidate approve 共用：建变更，放进需求文档（intent.md、trace.yaml 的成功标准），在变更的工作区里
+    提交，提交需求阶段，签名批准。调用方已经核对过文档（P1–P3、待定问题、通道）和签名的权限（signing.preflight）。
+
+    建变更之前出错：什么都没建（抛出 AipmError）。建了之后出错：变更留着，返回 _partial 的结果（ok 是 False，partial 是 True）。"""
+    created = _create_change(argparse.Namespace(title=title, origin=origin, ref=refs, lane=lane, reason=reason, by=who,
+                                                rollback=None, scope=None, test_path=None))
+    cid = created["change_id"]
+    change = project.change(cid)
+    step = "commit"
+    try:
+        text, trace = reqdoc.change_docs(intent, sc, cid, title, origin, refs)
+        change.path("intent.md").write_text(text, encoding="utf-8")
+        dump_yaml(trace, change.path("trace.yaml"))
+        created_from = {"kind": kind, "id": source, "trace_sha256": sha256(change.path("trace.yaml"))}
+        if project.uses_git:
+            rel = f"changes/{cid}"
+            r = git_run(change.workspace, "add", "--", rel)
+            if r.returncode == 0:
+                r = git_run(change.workspace, *ENGINE_COMMIT, "commit", "-q", "--no-verify", "-m",
+                            f"aipm: {who} 交给引擎的需求文档（{'草稿' if kind == 'draft' else '候选'} {source}）", "--", rel)
+            if r.returncode != 0:
+                return _partial(cid, step, (r.stderr or r.stdout).strip()[:300])
+        step = "submit"
+        code, data, out = _submit(change)
+        status = change.status
+        if code != 0 or (status["stage"], status["state"]) != ("plan", "awaiting_approval"):
+            failed = [f"{c['id']} {'；'.join(c.get('messages') or [])}" for c in data.get("checks") or [] if c.get("status") == "fail"]
+            return _partial(cid, step, "需求阶段的闸门没有通过：" + ("；".join(failed) or out)[:600] if code != 0
+                            else f"提交之后是 {status['stage']} / {status['state']}，不在等需求阶段的批准")
+        step = "approve"
+        code, data, out = _approve(change, status, argparse.Namespace(comment=comment, by=getattr(args, "by", None),
+                                                                      key=getattr(args, "key", None), json=False),
+                                   _doc_signer(project, args, created_from, source if kind == "candidate" else None))
+        if code != 0:
+            failed = [f"{c['id']} {'；'.join(c.get('messages') or [])}" for c in data.get("checks") or [] if c.get("status") == "fail"]
+            return _partial(cid, step, "批准时重新运行的闸门没有通过：" + "；".join(failed)[:600])
+    except AipmError as e:
+        return _partial(cid, step, str(e))
+    status = change.status
+    by = next((a["by"] for a in reversed(status["approvals"]) if a.get("stage") == "plan"), who)
+    return {"ok": True, "change_id": cid, "stage": status["stage"], "state": status["state"], "lane": status["lane"],
+            "approved_by": by, "created_from": created_from, "notes": data.get("notes") or [], "dir": created["dir"],
+            "workspace": created["workspace"]}
+
+
+def _check_text(problems: list[str]) -> str:
+    return "\n  ".join(problems)
+
+
+def _new_from_draft(args) -> int:
+    """aipm new --draft <草稿>：把本机的一份草稿交给引擎（人，要签名）。草稿核对不过、签名不行时什么都不建。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    extra = [flag for flag, value in (("--title", args.title), ("--origin", args.origin), ("--ref", args.ref), ("--rollback", args.rollback),
+                                       ("--scope", args.scope), ("--test-path", args.test_path)) if value]
+    if extra:
+        raise AipmError(f"--draft 不能和 {'、'.join(extra)} 一起用：标题、来源取自草稿（来源是人），草稿只能建从需求阶段开始的变更。什么都没有建")
+    loaded = reqdoc.load_draft(project, args.draft)
+    meta = loaded["meta"]
+    lane = args.lane or meta["lane"]
+    result = reqdoc.draft_check(project, loaded, lane)
+    if not result["ready"]:
+        raise AipmError(f"草稿 {args.draft} 还不能交给引擎，什么都没有建：\n  {_check_text(result['problems'])}\n"
+                        f"改好草稿（{loaded['dir']}）后用 aipm draft check {args.draft} 核对，再交")
+    who = signing.preflight(project, args, [("approve", "plan")])
+    if args.lane and args.lane != meta["lane"]:
+        reason = f"人指定（草稿建议 {meta['lane']}）" + (f"：{args.reason}" if args.reason else "")
+    else:
+        reason = args.reason or meta.get("lane_reason") or "草稿里建议的通道"
+    with history.because(f"交给引擎的草稿 {args.draft}"):
+        out = _create_and_approve(project, args, who, kind="draft", source=args.draft, title=meta["title"], origin="human", refs=[],
+                                  lane=lane, reason=reason, intent=loaded["intent"], sc=reqdoc.success_criteria(loaded["trace"]),
+                                  comment=args.comment or "")
+    out["draft"] = args.draft
+    if out["ok"]:
+        reqdoc.discard_draft(project, args.draft)
+        emit(args, out, f"已从草稿 {args.draft} 建立 {out['change_id']} 并批准需求（{out['approved_by']}）：现在是 {out['stage']} / {out['state']}。"
+                        f"草稿已删除。" + "；".join(out["notes"]))
+        return 0
+    reqdoc.mark_handed_in(project, args.draft, out["change_id"], who, partial=True)
+    emit(args, out, f"错误：{out['reason']}。草稿 {args.draft} 留着，记下了它成了 {out['change_id']}，不能再交一次。接下来：\n  "
+                    + "\n  ".join(out["next"]))
+    return EXIT_ERROR
+
+
+# ---------- 草稿（03-workbench.md 9.6）：本机的需求文档草稿，不是引擎状态 ----------
+
+def _draft_line(meta: dict) -> str:
+    handed = f"  已交给引擎，成了 {meta['handed_in'].get('change_id')}" if meta.get("handed_in") else ""
+    return f"{meta['id']}  {meta.get('lane') or '?':<8} {meta.get('title') or '（没有标题）'}  最后修改 {meta.get('updated_at')}{handed}"
+
+
+def _check_lines(result: dict) -> list[str]:
+    lines = [f"  [{MARK.get(g['status'], g['status'])}] {g['id']} {g['title']}" + "".join(f"\n           {m}" for m in g.get("messages") or [])
+             for g in result["gates"]]
+    advice = result["lane"]
+    lines.append(f"  通道 {advice['lane']}：" + ("成立" if advice["holds"] else f"不成立（{advice['why']}）"))
+    lines.append(f"  待定问题：没回答的 {result['open_questions']['count']} 个")
+    lines += [f"  结构：{x}" for x in result["structure"]]
+    lines.append("  可以交给引擎" if result["ready"] else "  还不能交给引擎：\n    " + "\n    ".join(result["problems"]))
+    return lines
+
+
+def cmd_draft_new(args) -> int:
+    """建一份草稿（人）：放这个通道的模板，之后人和 AI 直接改 .aipm/drafts/<草稿>/ 里的文件。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    who = args.by or git(Path.cwd(), "config", "user.name") or os.environ.get("USER") or "unknown"
+    loaded = reqdoc.new_draft(project, args.title, args.lane, args.reason, who)
+    emit(args, {"draft": loaded["meta"], "dir": loaded["dir"], "files": [f"{loaded['dir']}/{n}" for n in (*reqdoc.DOC_FILES, reqdoc.DRAFT_META)]},
+         f"已建草稿 {loaded['meta']['id']}：{loaded['dir']}/\n写好 intent.md 和 trace.yaml 的 success_criteria，"
+         f"aipm draft check {loaded['meta']['id']} 核对，通过后 aipm new --draft {loaded['meta']['id']} 交给引擎")
+    return 0
+
+
+def cmd_draft_list(args) -> int:
+    project = Project(find_project_root())
+    metas = []
+    for did in reqdoc.draft_ids(project):
+        loaded = reqdoc.load_draft(project, did)
+        metas.append({**loaded["meta"], "dir": loaded["dir"], "problems": loaded["problems"]})
+    emit(args, {"drafts": metas}, "\n".join(_draft_line(m) for m in metas) if metas else "没有草稿。")
+    return 0
+
+
+def cmd_draft_show(args) -> int:
+    project = Project(find_project_root())
+    loaded = reqdoc.load_draft(project, args.draft)
+    result = reqdoc.draft_check(project, loaded)
+    data = {"draft": loaded["meta"], "dir": loaded["dir"], "intent": loaded["intent"],
+            "success_criteria": reqdoc.success_criteria(loaded["trace"]), "check": result}
+    emit(args, data, "\n".join([_draft_line(loaded["meta"]), f"  目录：{loaded['dir']}",
+                                 f"  建议的通道 {loaded['meta'].get('lane')}：{loaded['meta'].get('lane_reason') or '没有写理由'}",
+                                 f"  成功标准 {len(data['success_criteria'])} 条", *_check_lines(result)]))
+    return 0
+
+
+def cmd_draft_check(args) -> int:
+    """只读：在草稿上运行 P1–P3，核对成功标准的结构、通道的建议和待定问题。能交给引擎时退出码 0，不能时 1。"""
+    project = Project(find_project_root())
+    loaded = reqdoc.load_draft(project, args.draft)
+    result = reqdoc.draft_check(project, loaded, args.lane)
+    emit(args, {"draft": args.draft, **result}, "\n".join([f"草稿 {args.draft}（按通道 {args.lane or loaded['meta'].get('lane')}）：", *_check_lines(result)]))
+    return 0 if result["ready"] else EXIT_NO
+
+
+def cmd_draft_discard(args) -> int:
+    _refuse_agents()
+    project = Project(find_project_root())
+    where = reqdoc.discard_draft(project, args.draft)
+    emit(args, {"draft": args.draft, "discarded": True, "dir": where}, f"已丢弃草稿 {args.draft}（删除了 {where}）")
     return 0
 
 
@@ -714,7 +905,8 @@ def _guard_who(role: str, payload: dict) -> guard.Who:
     extra = [Path(payload["transcript_path"]).parent / payload["session_id"]] \
         if payload.get("transcript_path") and payload.get("session_id") else []
     return guard.Who(Project(find_project_root()), role, os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"),
-                     work, Path(payload.get("cwd") or work), extra, os.environ.get("AIPM_UNIT") or None)
+                     work, Path(payload.get("cwd") or work), extra, os.environ.get("AIPM_UNIT") or None,
+                     os.environ.get("AIPM_CANDIDATE") or None)
 
 
 def _verdict(role: str, kind: str, target, reason: str | None) -> int:
@@ -741,7 +933,7 @@ def cmd_guard_write(args) -> int:
             return 0  # 不是引擎启动的 agent 会话，或这次调用不写文件
         decision = permissions.decide(Project(find_project_root()), _work_root(), role,
                                       os.environ.get("AIPM_CHANGE"), os.environ.get("AIPM_TASK"), Path(target),
-                                      os.environ.get("AIPM_UNIT") or None)
+                                      os.environ.get("AIPM_UNIT") or None, os.environ.get("AIPM_CANDIDATE") or None)
         reason = None if decision.allowed else decision.reason
     except Exception as e:  # 判定不了时，对 agent 会话一律拒绝
         if not role:
@@ -1464,7 +1656,18 @@ def _signal_line(s: dict) -> str:
 
 def _cand_line(c: dict) -> str:
     due = f"  截止 {c['due_at']}" if c.get("due_at") and c["status"] == "pending" else ""
-    return f"{c['id']}  {c['priority']['score']:>3}  {c['suggested_lane']:<8} {c['status']:<8} {c['title']}（{len(c['sources'])} 条信号）{due}"
+    doc = c.get("doc") if isinstance(c.get("doc"), dict) and "ready" in c["doc"] else None  # 带了需求文档的摘要（reqdoc.summary）时
+    state = f"  需求文档 {DOC_STATE_TEXT.get(doc['state'], doc['state'])}" + ("，可以批准" if doc["ready"] else "") if doc and c["status"] == "pending" else ""
+    return f"{c['id']}  {c['priority']['score']:>3}  {c['suggested_lane']:<8} {c['status']:<8} {c['title']}（{len(c['sources'])} 条信号）{due}{state}"
+
+
+DOC_STATE_TEXT = {"not_started": "还没开始起草", "drafting": "AI 正在起草", "drafted": "已起草好", "failed": "起草失败",
+                  "stopped": "不再起草", "discarded": "已丢弃"}
+
+
+def _with_doc(project: Project, c: dict, full: bool = False) -> dict:
+    """候选，doc 换成需求文档的摘要（状态、通道、P1–P3、待定问题、能不能批准，reqdoc.summary）。"""
+    return {**c, "doc": reqdoc.summary(project, c, full)}
 
 
 def cmd_signal_ingest(args) -> int:
@@ -1556,13 +1759,15 @@ def cmd_candidate_new(args) -> int:
 
 def cmd_candidate_list(args) -> int:
     project = Project(find_project_root())
-    items = maintain.candidates(project) if args.all else maintain.pending(project)
+    items = [_with_doc(project, c) for c in (maintain.candidates(project) if args.all else maintain.pending(project))]
     emit(args, {"candidates": items}, "\n".join(_cand_line(c) for c in items) if items else "候选池是空的。")
     return 0
 
 
 def cmd_candidate_show(args) -> int:
-    c = maintain.candidate(Project(find_project_root()), args.candidate)
+    project = Project(find_project_root())
+    c = _with_doc(project, maintain.candidate(project, args.candidate), full=True)
+    doc = c["doc"]
     lines = [_cand_line(c), f"  问题：{c['problem']}", f"  建议：{c['proposal']}",
              f"  影响面 {c['priority']['users_affected']}，严重程度 {c['priority']['severity']}，证据 {c['priority']['confidence']}",
              *[f"  信号 {s['signal']}（{s['type']}）：{s['summary']}" for s in c["sources"]]]
@@ -1570,39 +1775,108 @@ def cmd_candidate_show(args) -> int:
         lines.append(f"  相似的候选曾被否决：{', '.join(c['related']['previously_rejected'])}")
     if c["decision"]:
         lines.append(f"  处理：{c['status']}（{c['decision']['by']}）{c['decision']['reason']}")
+    lines.append(f"  需求文档：{DOC_STATE_TEXT.get(doc['state'], doc['state'])}" + (f"，通道 {doc['lane']}（{doc['lane_reason']}）" if doc["lane"] else "")
+                 + (f"，{doc['reason']}" if doc["reason"] else ""))
+    if doc["gates"]:
+        lines.append("  闸门：" + " ".join(f"{k} {MARK.get(v, v)}" for k, v in doc["gates"].items()) + f"，没回答的待定问题 {doc['open_questions']} 个")
+    lines.append("  可以批准：aipm candidate approve " + c["id"] if doc["ready"] else f"  还不能批准：{doc['why_not']}")
     emit(args, c, "\n".join(lines))
     return 0
 
 
 def cmd_candidate_merge(args) -> int:
     _triage_actor(args)
-    c = maintain.merge(Project(find_project_root()), args.keep, args.absorb)
-    emit(args, c, f"已把 {args.absorb} 合并进 {_cand_line(c)}")
+    project = Project(find_project_root())
+    c = maintain.merge(project, args.keep, args.absorb)
+    for cid in (args.keep, args.absorb):  # 留下的按合并后的来源重写（从存下的文档开始），被合并的不再起草
+        reqdoc.clear_work_dir(project, cid)
+    emit(args, c, f"已把 {args.absorb} 合并进 {_cand_line(c)}。{args.keep} 的需求文档会按合并后的来源重写，{args.absorb} 的丢弃")
+    return 0
+
+
+def cmd_candidate_draft(args) -> int:
+    """planner 把起草好的候选需求文档交给引擎（02-engine.md 第 28 节）。只由引擎为这个候选启动的 planner 运行：
+    引擎从它的起草目录读 intent.md、trace.yaml，核对 P1–P3、成功标准的结构、通道，通过了存到状态分支上候选的旁边。"""
+    role, mine = os.environ.get("AIPM_ROLE"), os.environ.get("AIPM_CANDIDATE")
+    if role != "planner" or mine != args.candidate or os.environ.get("AIPM_CHANGE"):
+        raise AipmError(f"aipm candidate draft 只由引擎为 {args.candidate} 启动的 planner 运行（AIPM_ROLE=planner、AIPM_CANDIDATE={args.candidate}）。"
+                        "人要改候选的需求文档：在评审页上和 AI 讨论，或者回答其中的待定问题（aipm open-question resolve --candidate）")
+    project = Project(find_project_root())
+    if not args.reason or not args.reason.strip():
+        raise AipmError("--reason 要写为什么是这个通道（人在评审页上看得到）。")
+    item, result = reqdoc.store(project, args.candidate, args.lane, args.reason.strip(), role)
+    if item is None:
+        emit(args, {"candidate": args.candidate, "stored": False, "check": result},
+             f"{args.candidate} 的需求文档没有存下（引擎核对没过），改好之后再运行一次：\n  " + "\n  ".join(result["problems"]))
+        return EXIT_NO
+    doc = reqdoc.summary(project, item)
+    left = result["open_questions"]["count"]
+    emit(args, {"candidate": args.candidate, "stored": True, "doc": doc, "check": result},
+         f"已存下 {args.candidate} 的需求文档（通道 {args.lane}）。" + (f"还有 {left} 个待定问题等人回答" if left else "等人批准"))
     return 0
 
 
 def cmd_candidate_approve(args) -> int:
-    """批准一个候选：创建对应的变更，回到 plan 阶段。"""
+    """批准候选（人，要签名）：批准的是它的需求文档。每个候选一次签名，建变更、放文档、提交、批准需求一次做完，
+    feature、critical 进入功能方案，minor 进入技术方案（02-engine.md 第 28 节）。几个候选各自独立：一个不行不影响别的。"""
     _refuse_agents()
     project = Project(find_project_root())
-    c = maintain.candidate(project, args.candidate)
+    results = []
+    for cid in dict.fromkeys(args.candidate):
+        with history.keep_actor():  # 每个候选的签名只算它自己的：下一个候选的核对不记在上一个审批人名下
+            try:
+                results.append(_approve_candidate(project, args, cid))
+            except AipmError as e:
+                results.append({"candidate": cid, "ok": False, "error": str(e)})
+    ok = [r for r in results if r["ok"]]
+    lines = []
+    for r in results:
+        if r["ok"]:
+            lines.append(f"{r['candidate']}：已批准，建立 {r['change_id']}（{r['lane']}），现在是 {r['stage']} / {r['state']}")
+        elif r.get("partial"):
+            lines.append(f"{r['candidate']}：{r['reason']}。接下来：" + "；".join(r["next"]))
+        else:
+            lines.append(f"{r['candidate']}：没有批准，什么都没有建。{r['error']}")
+    emit(args, {"results": results, "approved": len(ok), "failed": len(results) - len(ok)}, "\n".join(lines))
+    if len(ok) == len(results):
+        return 0
+    return EXIT_ERROR if any(r.get("partial") for r in results) else EXIT_NO
+
+
+def _approve_candidate(project: Project, args, cid: str) -> dict:
+    c = maintain.candidate(project, cid)
     if c["status"] != "pending":
-        raise AipmError(f"{args.candidate} 的状态是 {c['status']}，不能再处理。")
-    by = signing.human(project, args, "candidate", {"candidate": c["id"], "decision": "approve", "lane": args.lane, "reason": args.reason})[0]
-    types = [s["type"] for s in c["sources"]]
-    origin = next(t for t in ("postmortem", "incident", "metrics", "ticket", "feedback") if t in types)
-    created = _create_change(argparse.Namespace(
-        title=c["title"].removeprefix("复盘："), origin=origin, ref=[s["signal"] for s in c["sources"]],
-        lane=args.lane or c["suggested_lane"], reason=f"来自候选 {c['id']}", by=by,
-        rollback=None, scope=None, test_path=None))
-    maintain.decide(project, c["id"], approved=True, by=by, reason=args.reason or "", change_id=created["change_id"])
-    change = project.change(created["change_id"])
-    intent = change.path("intent.md")
-    seed = f"<!-- 来自候选 {c['id']}。问题：{c['problem']} 建议：{c['proposal']} -->\n"
-    intent.write_text(intent.read_text(encoding="utf-8") + "\n" + seed, encoding="utf-8")
-    emit(args, {"candidate": c["id"], **{k: created[k] for k in ("change_id", "dir", "notes")}},
-         f"已批准 {c['id']}，" + created["text"])
-    return 0
+        raise AipmError(f"{cid} 的状态是 {c['status']}，不能再处理。")
+    meta = reqdoc.doc_meta(c)
+    if meta["state"] != "drafted":
+        raise AipmError(reqdoc.not_drafted_text(cid, meta))
+    problem = reqdoc.stored_problem(project, c)
+    if problem:
+        raise AipmError(f"{problem}，不能批准。aipm dispatch --retry project:planner:{cid} 让 AI 重新起草")
+    d = reqdoc.candidate_docset(project, c, args.lane)
+    result = reqdoc.check(d)
+    if not result["ready"]:
+        return {"candidate": cid, "ok": False, "check": result,
+                "error": f"需求文档（按通道 {d.lane_name}）还不能批准：\n  {_check_text(result['problems'])}"
+                         + (f"\n回答待定问题：aipm open-question list --candidate {cid}" if result["open_questions"]["count"] else "")}
+    who = signing.preflight(project, args, [("candidate", None), ("approve", "plan")])
+    lane = d.lane_name
+    reason = f"来自候选 {cid}" + (f"，人指定 {lane}（建议 {meta['lane']}）" + (f"：{args.reason}" if args.reason else "")
+                                   if args.lane and args.lane != meta["lane"] else f"：{meta['lane_reason']}" if meta.get("lane_reason") else "")
+    with history.because(f"批准候选 {cid} 的需求文档"):
+        out = _create_and_approve(project, args, who, kind="candidate", source=cid, title=c["title"].removeprefix("复盘："),
+                                  origin=reqdoc.origin_of(c), refs=[s["signal"] for s in c["sources"]], lane=lane, reason=reason,
+                                  intent=d.read("intent.md"), sc=reqdoc.success_criteria(d.trace), comment=args.comment or "")
+    out = {"candidate": cid, **out}
+    try:  # 建了变更（做完了或做了一半）：候选记为已批准、成了这个变更，同一个候选不会建出两个变更
+        maintain.decide(project, cid, approved=True, by=out.get("approved_by") or who, reason=args.reason or "", change_id=out["change_id"])
+    except AipmError as e:
+        if out["ok"]:
+            out = {"candidate": cid, **_partial(out["change_id"], "decide", str(e))}
+    reqdoc.clear_work_dir(project, cid)
+    moved = agents.move_candidate_cost(project, cid, out["change_id"])
+    out["cost_moved_usd"] = round(moved["usd"] + moved.get("unmetered_usd", 0.0), 4) if moved else 0.0
+    return out
 
 
 def cmd_candidate_reject(args) -> int:
@@ -1610,6 +1884,7 @@ def cmd_candidate_reject(args) -> int:
     project = Project(find_project_root())
     by = signing.human(project, args, "candidate", {"candidate": args.candidate, "decision": "reject", "reason": args.reason})[0]
     c = maintain.decide(project, args.candidate, approved=False, by=by, reason=args.reason)
+    reqdoc.clear_work_dir(project, args.candidate)  # 不再起草；起草好了的文档留在状态分支上，是当时的记录
     emit(args, c, f"已否决 {c['id']}。理由：{args.reason}")
     return 0
 
@@ -2526,7 +2801,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
         if failed:  # 留给下一次启动这个角色时告诉它
             state = agents.load_state(project)
             for d in failed:
-                state.setdefault("_outbox_errors", {}).setdefault(f"{d['change']}:{d.get('unit') or d['role']}", []).append(
+                state.setdefault("_outbox_errors", {}).setdefault(f"{d.get('candidate') or d['change']}:{d.get('unit') or d['role']}", []).append(
                     f"上次你运行的 aipm {' '.join(d['argv'])} 没有成功：{d['output'][-300:]}")
             agents.save_state(project, state)
         return done
@@ -2545,7 +2820,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
         jobs, waiting = agents.plan(project, args.change, args.role)
         errors = agents.load_state(project).get("_outbox_errors") or {}
         for j in jobs:
-            j.details += errors.get(f"{j.change_id}:{j.unit or j.role}", [])
+            j.details += errors.get(f"{j.change_id or j.candidate}:{j.unit or j.role}", [])
         costly = {j.change_id for j in jobs if j.kind == "agent" and agents.over_budget(project, j.change_id) is not None}
         for cid in sorted(c for c in costly if c):
             total, limit = agents.charged(project, cid), conf["max_cost_usd_per_change"]
@@ -2653,6 +2928,9 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             elif box.status == "unisolated":
                 lines.append(f"  注意：{box.label()}。会话里的代码读得到私钥、状态分支的检出，写得到主检出（docs/design/isolation.md）")
                 entry["isolation"] = {"status": box.status, "why": box.why}
+        for j in (j for j in sessions if j.candidate):  # 候选的需求文档：起草中（评审页显示“AI 正在起草需求文档”）
+            if reqdoc.doc_meta(maintain.candidate(project, j.candidate))["state"] != "drafting":
+                reqdoc.set_state(project, j.candidate, "drafting", "调度器启动 planner 起草")
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
             results = list(pool.map(lambda j: agents.launch(project, j), sessions))
         if sessions:  # 会话可能改了被 git 忽略的文件（提交和干净与否看不出来）：之前的检查结果不再复用（审查报告 G5）
@@ -2691,7 +2969,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             state = agents.load_state(project)
             for j, r in zip(sessions, results):
                 if not r.get("not_started"):  # 没有启动起来的会话什么也没看到：留着，下次再带给它
-                    (state.get("_outbox_errors") or {}).pop(f"{j.change_id}:{j.unit or j.role}", None)
+                    (state.get("_outbox_errors") or {}).pop(f"{j.change_id or j.candidate}:{j.unit or j.role}", None)
             agents.save_state(project, state)
         entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
         lines += [f"  {n}" for n in incident.sync(project)]
@@ -3056,8 +3334,32 @@ def _question_lines(items: list[dict]) -> list[str]:
     return lines
 
 
+def _candidate_questions(project: Project, cid: str) -> tuple[dict, "reqdoc.DocSet | None", str | None]:
+    """需求候选的需求文档里的待定问题：（候选，文档，不能回答的原因）。"""
+    c = maintain.candidate(project, cid)
+    meta = reqdoc.doc_meta(c)
+    d = reqdoc.candidate_docset(project, c)
+    why = (f"{cid} 的状态是 {c['status']}，不能再回答" if c["status"] != "pending" else
+           reqdoc.not_drafted_text(cid, meta) if meta["state"] != "drafted" else reqdoc.stored_problem(project, c))
+    return c, d, why
+
+
 def cmd_open_question_list(args) -> int:
-    """只读：一个变更现在的需求文档（intent.md、spec.md）里的待定问题（02-engine.md 24.2.1）。"""
+    """只读：一个变更现在的需求文档（intent.md、spec.md）里的待定问题（02-engine.md 24.2.1）；
+    --candidate：需求候选的需求文档里的（第 28 节）。"""
+    if args.candidate:
+        if args.change:
+            raise AipmError("--change 和 --candidate 只能给一个。")
+        project = Project(find_project_root())
+        c, d, why = _candidate_questions(project, args.candidate)
+        items = questions.listing(d) if d is not None else []
+        left = [q for q in items if not q["answered"]]
+        head = (f"{c['id']}（候选，需求文档 {DOC_STATE_TEXT.get(reqdoc.doc_meta(c)['state'])}）：待定问题 {len(items)} 个，没回答的 {len(left)} 个"
+                + ("" if not left else f"。用 aipm open-question resolve <编号> --candidate {c['id']} --text <答案>（或 --option <第几个候选>）回答"
+                   if why is None else f"。{why}"))
+        emit(args, {"candidate": c["id"], "doc_state": reqdoc.doc_meta(c)["state"], "can_resolve": why is None, "why_not": why,
+                    "questions": items}, "\n".join([head, *_question_lines(items)]))
+        return 0
     change = Project(find_project_root()).resolve_change(args.change)
     items = questions.listing(change)
     status = change.status
@@ -3076,6 +3378,10 @@ def cmd_open_question_resolve(args) -> int:
     只动待定问题那一节，所以独立审查不作废（review.stale）；回答不是批准，批准仍要 aipm approve。"""
     _refuse_agents()
     project = Project(find_project_root())
+    if args.candidate:
+        if args.change:
+            raise AipmError("--change 和 --candidate 只能给一个。")
+        return _resolve_candidate_question(args, project)
     change = project.resolve_change(args.change)
     status = change.status
     problem = questions.state_problem(status)
@@ -3115,6 +3421,31 @@ def cmd_open_question_resolve(args) -> int:
     return 0
 
 
+def _resolve_candidate_question(args, project: Project) -> int:
+    """人回答需求候选的需求文档里的一个待定问题（要签名，和变更里的一样只动待定问题那一节）：引擎改状态分支上存下的 intent.md，
+    候选的 doc 记新的哈希。批准候选之前要答完（第 28 节）。"""
+    cid = args.candidate
+    c, d, why = _candidate_questions(project, cid)
+    if why:
+        raise AipmError(f"{why}。")
+    plan = questions.prepare(d, args.question, args.text, args.option)
+    by, signed = signing.human(project, args, "open-question", {
+        "candidate": cid, "stage": "plan", "question": args.question, "artifact": plan.doc,
+        "before": hashlib.sha256(plan.before.encode("utf-8")).hexdigest(), "after": hashlib.sha256(plan.after.encode("utf-8")).hexdigest(),
+        "reason": plan.answer}, "plan")
+    reqdoc.replace_intent(project, cid, plan.before, plan.after)  # 拿着锁再核对一次：签名期间状态和内容都没有变
+    history.record(project, "open_question", subject=cid, question=args.question, doc=plan.doc, stage="plan",
+                   text=plan.question["text"], answer=plan.answer, chose=plan.chose, refs=history._refs(candidates=cid),
+                   why=f"{by} 回答候选 {cid} 的需求文档的待定问题：{plan.question['text']} → {plan.answer}")
+    left = questions.unanswered(reqdoc.candidate_docset(project, maintain.candidate(project, cid)))
+    tail = (f"还有 {len(left)} 个没回答：{'、'.join(q['id'] for q in left)}" if left else
+            f"待定问题都答完了，可以 aipm candidate approve {cid}")
+    emit(args, {"candidate": cid, "question": args.question, "doc": plan.doc, "answer": plan.answer, "chose": plan.chose,
+                "left": [q["id"] for q in left]},
+         f"{cid}：{by} 回答了需求文档的待定问题“{plan.question['text']}”：{plan.answer}。{tail}")
+    return 0
+
+
 def cmd_cancel(args) -> int:
     change, by = _human_change(args, "cancel", reason=args.reason)
     with change.locked_status() as status:
@@ -3150,13 +3481,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init", parents=[common], help="在当前目录初始化项目").set_defaults(func=cmd_init)
 
-    s = sub.add_parser("new", parents=[common], help="创建一个变更")
-    s.add_argument("--title", required=True)
-    s.add_argument("--origin", default="human", choices=["human", "metrics", "feedback", "ticket", "incident", "postmortem"])
+    s = sub.add_parser("new", parents=[common, signer], help="创建一个变更；--draft：把写好的草稿交给引擎，一次签名建变更并批准需求（仅限人）")
+    s.add_argument("--title", help="标题（不用 --draft 时必须给）")
+    s.add_argument("--draft", metavar="D-NNNN", help="交给引擎的草稿（aipm draft list）：建变更、放进需求文档、提交、批准需求一次做完，要签名")
+    s.add_argument("--comment", help="--draft：批准需求时的意见")
+    s.add_argument("--origin", choices=["human", "metrics", "feedback", "ticket", "incident", "postmortem"], help="来源；默认 human")
     s.add_argument("--ref", action="append", help="来源信号或候选的 ID，可重复")
-    s.add_argument("--lane", default="feature", choices=["hotfix", "minor", "feature", "critical"])
+    s.add_argument("--lane", choices=["hotfix", "minor", "feature", "critical"], help="通道；默认 feature，--draft 时默认取草稿里建议的")
     s.add_argument("--reason", help="选择该通道的理由")
-    s.add_argument("--by", help="创建人；默认取 git 用户名")
+    s.add_argument("--by", help="创建人；默认取 git 用户名。--draft 时是审批人，由签名的密钥确定")
     s.add_argument("--rollback", choices=["attempted", "inapplicable"], help="hotfix：回滚已尝试无效，或不适用")
     s.add_argument("--scope", action="append", metavar="GLOB", help="hotfix：允许修改的实现文件，可重复")
     s.add_argument("--test-path", metavar="PATH", help="hotfix：回归测试文件的路径")
@@ -3347,6 +3680,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--by")
     s.set_defaults(func=cmd_signal_dismiss)
 
+    dft = sub.add_parser("draft", help="本机的需求文档草稿（.aipm/drafts/，不是引擎状态）：新建、列出、查看、核对、丢弃").add_subparsers(
+        dest="draft_command", required=True)
+    s = dft.add_parser("new", parents=[common], help="新建一份草稿，放这个通道的模板（仅限人）")
+    s.add_argument("--title", required=True)
+    s.add_argument("--lane", default="feature", choices=["minor", "feature", "critical"], help="建议的通道；minor 用简版模板")
+    s.add_argument("--reason", help="建议这个通道的理由")
+    s.add_argument("--by", help="谁建的；默认取 git 用户名")
+    s.set_defaults(func=cmd_draft_new)
+    dft.add_parser("list", parents=[common], help="列出草稿（只读）").set_defaults(func=cmd_draft_list)
+    for name, fn, text in (("show", cmd_draft_show, "查看一份草稿：内容、成功标准、元数据和核对结果（只读）"),
+                           ("check", cmd_draft_check, "核对一份草稿能不能交给引擎：P1–P3、成功标准的结构、通道、待定问题（只读；不能交时退出码 1）"),
+                           ("discard", cmd_draft_discard, "丢弃一份草稿（仅限人）")):
+        s = dft.add_parser(name, parents=[common], help=text)
+        s.add_argument("draft", metavar="D-NNNN")
+        if name == "check":
+            s.add_argument("--lane", choices=["minor", "feature", "critical"], help="按另一个通道核对（交给引擎时用 --lane 改通道）")
+        s.set_defaults(func=fn)
+
     cd = sub.add_parser("candidate", help="intent 候选池").add_subparsers(dest="candidate_command", required=True)
     cd.add_parser("brief", parents=[common], help="给 triager 的整理材料").set_defaults(func=cmd_candidate_brief)
     s = cd.add_parser("new", parents=[common], help="由信号整理出一个候选（triager 或人）")
@@ -3373,10 +3724,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("absorb", metavar="CAND-并入")
     s.add_argument("--by")
     s.set_defaults(func=cmd_candidate_merge)
-    s = cd.add_parser("approve", parents=[common, signer], help="批准候选并创建变更（仅限人）")
+    s = cd.add_parser("draft", parents=[common], help="把起草好的候选需求文档交给引擎（只由为这个候选启动的 planner 运行）")
     s.add_argument("candidate", metavar="CAND-NNNN")
-    s.add_argument("--lane", choices=["minor", "feature", "critical"], help="默认用候选建议的通道")
-    s.add_argument("--reason")
+    s.add_argument("--lane", required=True, choices=["minor", "feature", "critical"], help="建议的通道：minor 用简版模板")
+    s.add_argument("--reason", required=True, help="为什么是这个通道")
+    s.set_defaults(func=cmd_candidate_draft)
+    s = cd.add_parser("approve", parents=[common, signer], help="批准候选的需求文档：每个候选一次签名，建变更并批准需求（仅限人）")
+    s.add_argument("candidate", metavar="CAND-NNNN", nargs="+", help="可以一次给几个，各自独立")
+    s.add_argument("--lane", choices=["minor", "feature", "critical"], help="默认用需求文档建议的通道")
+    s.add_argument("--reason", help="批准的理由（记在候选上）；改了通道时也是改的理由")
+    s.add_argument("--comment", help="批准需求时的意见")
     s.add_argument("--by")
     s.set_defaults(func=cmd_candidate_approve)
     s = cd.add_parser("reject", parents=[common, signer], help="否决候选（仅限人）")
@@ -3500,6 +3857,7 @@ def build_parser() -> argparse.ArgumentParser:
     oq = sub.add_parser("open-question", help="需求文档（intent.md、spec.md）里的待定问题：列出、回答（回答仅限人，要签名）").add_subparsers(
         dest="open_question_command", required=True)
     s = oq.add_parser("list", parents=[common, target], help="列出待定问题：编号、原文、是否已回答、答案、候选答案和 AI 的建议（只读）")
+    s.add_argument("--candidate", metavar="CAND-NNNN", help="需求候选的需求文档里的待定问题（不和 --change 一起用）")
     s.set_defaults(func=cmd_open_question_list)
     s = oq.add_parser("resolve", parents=[common, target, signer],
                       help="回答一个待定问题（仅限人，要签名，只在 plan、design 等审批时）：勾上那一项、写上答案并提交。不作废独立审查，也不是批准")
@@ -3507,6 +3865,7 @@ def build_parser() -> argparse.ArgumentParser:
     how = s.add_mutually_exclusive_group(required=True)
     how.add_argument("--text", help="答案（一行）")
     how.add_argument("--option", type=int, metavar="N", help="选第 N 个候选答案（从 1 数）")
+    s.add_argument("--candidate", metavar="CAND-NNNN", help="回答需求候选的需求文档里的问题（不和 --change 一起用）")
     s.add_argument("--by")
     s.set_defaults(func=cmd_open_question_resolve)
 

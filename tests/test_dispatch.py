@@ -163,23 +163,27 @@ def test_tech_plan_under_an_accepted_change_request_is_not_treated_as_edited(sta
     assert planned(started) == [] and "spec.md" in waiting(started) and "tech-plan.md" not in waiting(started)
 
 
-def test_change_started_from_a_candidate_gets_a_planner(ws):
+def test_change_started_from_a_candidate_starts_at_design_without_a_planner(ws):
+    """候选的需求文档在批准之前就由 planner 起草好了：批准一次建变更并批准需求，之后不再启动 planner（第 28 节）。"""
+    from test_candidate_docs import draft_candidate
     new_candidate(ws, ingest(ws, "引导太长", type="metrics"))
+    assert planned(ws) == [(None, "planner", "起草候选 CAND-0001 的需求文档")]
+    assert draft_candidate(ws, "CAND-0001")[0] == 0
     assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
-    assert ("CHG-0002", "planner", "根据来源信号和候选起草 intent") in planned(ws)
-    assert planned(ws, "--change", "CHG-0002", "--role", "planner") == [("CHG-0002", "planner", "根据来源信号和候选起草 intent")]
+    assert ("CHG-0002", "designer", "根据 intent 编写 spec") in planned(ws)
+    assert planned(ws, "--role", "planner") == []
 
 
 def test_minor_plan_waits_for_the_human_who_asked_and_a_drafted_one_waits_for_approval(ws):
-    """minor 在 plan 由人批准需求：人提的需求不启动 planner；从候选来的由 planner 起草，闸门通过后引擎提交，转给人批准。"""
+    """minor 在 plan 由人批准需求：人提的需求不启动 planner。从候选来的需求文档在批准之前由 planner 起草（第 28 节）；
+    还停在需求阶段的、不是人提的 minor 变更（例如交给引擎时没做完）仍由 planner 补，闸门通过后引擎提交，转给人批准。"""
     from conftest import Workspace
     from test_lanes import LITE_BODY, LITE_SC
     assert ws.run("new", "--title", "修正引导页跳转", "--lane", "minor", "--by", "alice")[0] == 0
     assert planned(ws, "--change", "CHG-0002") == []
     assert "需要和提需求的人对话" in waiting(ws)
 
-    new_candidate(ws, ingest(ws, "注册后跳到了首页"), title="修正注册后的跳转", extra=("--lane", "minor"))
-    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
+    assert ws.run("new", "--title", "修正注册后的跳转", "--lane", "minor", "--origin", "feedback", "--by", "alice")[0] == 0
     drafted = Workspace(ws.root, ws.capsys, "CHG-0003")
     assert drafted.status()["lane"] == "minor"
     assert planned(ws, "--change", "CHG-0003") == [("CHG-0003", "planner", "根据来源信号和候选起草 intent")]
@@ -569,7 +573,8 @@ def test_triager_session_can_curate_through_commands(ws):
     assert result["ok"] and result["progressed"]
     cand = yaml.safe_load((ws.state / "candidates" / "CAND-0001.yaml").read_text(encoding="utf-8"))
     assert cand["created_by"] == "triager" and cand["sources"][0]["signal"] == sid
-    assert planned(ws) == []  # 信号整理完，没事可做了
+    # 信号整理完，triager 没事可做了；接着为新候选启动 planner 起草需求文档（02-engine.md 第 28 节）
+    assert planned(ws) == [(None, "planner", "起草候选 CAND-0001 的需求文档")]
 
 
 # ---------- 配置和边界 ----------

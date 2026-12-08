@@ -17,7 +17,7 @@ import yaml
 
 from aipm import cli, guard, history, permissions
 from aipm.repo import AipmError, Project
-from conftest import TRACE_SC, record_problems
+from conftest import PLAN_BODY, SPEC_BODY, TRACE_AC, TRACE_REST, TRACE_SC, record_problems
 from test_cr import as_agent, new_cr, widen_scope
 from test_deploy import deploying, set_config, write_release_plan  # noqa: F401
 from test_develop import CHG, DevWorkspace, ENV_VARS, commit_file, dev, git, started  # noqa: F401
@@ -87,9 +87,18 @@ def test_signal_to_candidate_to_change_to_release_from_the_record_alone(git_proj
     ws.as_role(monkeypatch, "triager")
     assert ws.run("candidate", "new", "--title", "新手引导", "--signal", "SIG-0001", "--problem", "p", "--proposal", "q")[0] == 0
     ws.as_role(monkeypatch, None)
+    from test_candidate_docs import draft_candidate  # planner 起草候选的需求文档，人批准它：一次建变更并批准需求（第 28 节）
+    from conftest import INTENT_BODY
+    assert draft_candidate(ws, "CAND-0001", INTENT_BODY)[0] == 0
     code, out = ws.run("candidate", "approve", "CAND-0001", "--by", "alice", "--reason", "值得做")
     assert code == 0, out
-    ws.to_architect_filled()
+    ws.write_body("spec.md", SPEC_BODY)
+    ws.write_trace(acceptance_criteria=TRACE_AC)
+    ws.review_pass("spec")
+    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    ws.write_body("tech-plan.md", PLAN_BODY)
+    ws.write_trace(**TRACE_REST)
+    ws.review_clean()
     ws.commit_all("上游文档")
     assert ws.run("submit")[0] == 0 and ws.run("develop", "start")[0] == 0
     ws.finish_all_work(monkeypatch)
@@ -112,7 +121,9 @@ def test_signal_to_candidate_to_change_to_release_from_the_record_alone(git_proj
     cand_created = next(i for i, e in enumerate(events) if e["type"] == "candidate" and e.get("created"))
     approved = next(i for i, e in enumerate(events) if e["type"] == "candidate" and CHG in (e.get("refs") or {}).get("changes", []))
     created = kinds.index(("created", CHG))
-    assert signal < cand_created < created and cand_created < approved
+    drafted = next(i for i, e in enumerate(events) if e["type"] == "candidate" and not e.get("created")
+                   and "'to': 'drafted'" in str((e.get("fields") or {}).get("doc")))
+    assert signal < cand_created < drafted < created < approved
     assert events[cand_created]["refs"]["signals"] == ["SIG-0001"] and events[created]["refs"]["signals"] == ["SIG-0001"]
     # 每个阶段、每个状态：只靠记录还原
     assert places(events, CHG) == ["plan/in_progress", "plan/awaiting_approval", "design/in_progress", "design/awaiting_approval",
@@ -120,8 +131,9 @@ def test_signal_to_candidate_to_change_to_release_from_the_record_alone(git_proj
                                    "deploy/awaiting_release", "maintain/in_progress"]
     assert places(events, CHG)[-1] == f"{ws.status()['stage']}/{ws.status()['state']}"
     # 人的每个审批都有时间和人；发布有提交
-    humans = [(e["action"], e["actor"]["name"]) for e in events if e["type"] == "human"]
-    assert humans == [("candidate", "alice"), ("approve", "alice"), ("approve", "alice"), ("approve", "bob"), ("deploy", "alice")]
+    # 批准候选就是批准它的需求文档：一次签名（落在候选上），不再单独批准一次需求
+    humans = [(e["action"], e.get("subject"), e["actor"]["name"]) for e in events if e["type"] == "human"]
+    assert humans == [("approve", "CAND-0001", "alice"), ("approve", None, "alice"), ("approve", None, "bob"), ("deploy", None, "alice")]
     release = next(e for e in events if e["type"] == "release")
     commit = ws.status()["releases"][0]["commit"]
     assert release["ok"] and release["actor"] == {"kind": "human", "name": "alice"}
@@ -190,6 +202,9 @@ def test_chain_does_not_pull_in_unrelated_changes(git_project, monkeypatch):
     assert ws.run("candidate", "new", "--title", "t", "--signal", "SIG-0001", "--problem", "p", "--proposal", "q",
                   "--related-change", CHG)[0] == 0
     ws.as_role(monkeypatch, None)
+    from test_candidate_docs import draft_candidate
+    from conftest import INTENT_BODY
+    assert draft_candidate(ws, "CAND-0001", INTENT_BODY)[0] == 0
     assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
     data = history_json(ws, "CHG-0002")
     # 来源信号说的是 CHG-0001：信号本身在路径上，CHG-0001 的流转不在

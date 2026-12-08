@@ -1,5 +1,5 @@
 # intent 候选。这个文件只由引擎写：triager agent 通过 `aipm candidate new` 创建，人通过
-# `aipm candidate approve / reject` 处理。这里展示的是文件格式，供阅读和排查时参考。
+# `aipm candidate approve / reject` 处理（批准的是它的需求文档）。这里展示的是文件格式，供阅读和排查时参考。
 id: CAND-0000
 created_at: "2026-01-01T00:00:00Z"
 created_by: triager
@@ -28,6 +28,19 @@ priority:
   confidence: medium             # 证据的充分程度：low | medium | high
 
 due_at: null                     # 处理时限。hotfix 复盘有时限，超时后不能再开新的 hotfix
+
+# 需求文档（docs/design/02-engine.md 第 28 节）：planner 在批准之前起草，存在状态分支上这个候选的旁边
+# （candidates/CAND-0000/intent.md、trace.yaml）。人批准候选时一起批准这份文档。没有这一项的旧候选按 not_started
+doc:
+  state: not_started             # not_started | drafting | drafted | failed | stopped | discarded
+  lane: null                     # planner 建议的通道和理由（aipm candidate draft --lane --reason）
+  lane_reason: null
+  by: null                       # 谁、什么时候存下的
+  at: null
+  intent_sha256: null            # 存下的两份文件的哈希，只由引擎写
+  trace_sha256: null
+  since: "2026-01-01T00:00:00Z"  # 进入这个状态的时间和原因
+  reason: null
 
 status: pending                  # pending | approved | rejected | merged
 decision: null

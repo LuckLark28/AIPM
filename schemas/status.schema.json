@@ -268,6 +268,32 @@
                 "type": "string"
               }
             }
+          },
+          "created_from": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "trace_sha256"
+            ],
+            "description": "这条批准是和建变更一起做的（aipm new --draft、aipm candidate approve，02-engine.md 第 28 节）：需求文档从哪里来（草稿或候选的编号）和放进变更时 trace.yaml（成功标准）的哈希。和别的字段一起在签名里",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "draft",
+                  "candidate"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "trace_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
           }
         }
       }

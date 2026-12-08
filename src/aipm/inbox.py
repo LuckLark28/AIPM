@@ -19,7 +19,7 @@ import threading
 from datetime import datetime, timezone
 
 from . import cr as crs
-from . import handoff, history, maintain, questions, release
+from . import handoff, history, maintain, questions, release, reqdoc
 from .repo import Change, Project, now
 
 # 事项的类型。字段名定了就写进了 02-engine.md 27.1，客户端照着解析：只增不改
@@ -260,18 +260,32 @@ def _candidate_items(project: Project, at: str) -> list[dict]:
         due = parse_time(c.get("due_at"))
         overdue = bool(postmortem and due and current and due < current)
         kind = "postmortem_overdue" if overdue else "candidate"
+        doc = reqdoc.summary(project, c)  # 需求文档：起草的状态、P1–P3、待定问题、能不能批准（02-engine.md 第 28 节）
+        left = _candidate_questions(project, c) if doc["state"] == "drafted" else []
+        commands = [f"aipm candidate show {c['id']}"]
+        if doc["ready"]:
+            commands.append(f"aipm candidate approve {c['id']}（要签名）")
+        if left:
+            commands += [f"aipm open-question list --candidate {c['id']}",
+                         f"aipm open-question resolve <编号> --candidate {c['id']} --text \"<答案>\"（要签名）"]
+        commands += [f"aipm candidate reject {c['id']} --reason \"<理由>\"（要签名）", f"aipm candidate merge <留下的候选> {c['id']}"]
         out.append(_item(kind, f"{kind}:{c['id']}", change_id=None, title=c.get("title") or c["id"], text=c.get("problem"),
-                         since=c.get("created_at"),
-                         commands=[f"aipm candidate show {c['id']}", f"aipm candidate approve {c['id']}（要签名）",
-                                   f"aipm candidate reject {c['id']} --reason \"<理由>\"（要签名）",
-                                   f"aipm candidate merge <留下的候选> {c['id']}"],
+                         since=c.get("created_at"), commands=commands,
                          detail={"candidate_id": c["id"], "sources": [{"signal": src.get("signal"), "type": src.get("type"),
                                                                        "summary": src.get("summary")} for src in c.get("sources") or []],
                                  "suggested_lane": c.get("suggested_lane"), "priority": (c.get("priority") or {}).get("score"),
                                  "related_changes": (c.get("related") or {}).get("changes") or [],
                                  "previously_rejected": (c.get("related") or {}).get("previously_rejected") or [],
-                                 "due_at": c.get("due_at"), "postmortem": postmortem}))
+                                 "due_at": c.get("due_at"), "postmortem": postmortem,
+                                 "doc_state": doc["state"], "doc_lane": doc["lane"], "gates": doc["gates"],
+                                 "open_questions": {"count": doc["open_questions"], "ids": left},
+                                 "ready": doc["ready"], "why_not": doc["why_not"]}))
     return out
+
+
+def _candidate_questions(project: Project, c: dict) -> list[str]:
+    d = reqdoc.candidate_docset(project, c)
+    return [q["id"] for q in questions.listing(d) if not q["answered"]] if d is not None else []
 
 
 def _order(item: dict) -> tuple:
