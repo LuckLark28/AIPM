@@ -277,7 +277,8 @@ def test_the_scheduler_starts_nothing_for_a_suspended_change(started):
     use_agents(started, {"dev": "echo x >> note.txt", "test": "echo x >> note.txt"})
     assert suspend(started)[0] == 0
     rounds = dispatch(started)
-    assert rounds[0]["jobs"] == [] and any("已暂停" in w["reason"] for w in rounds[0]["waiting"])
+    # 暂缓的变更不在等待列表里（03-workbench.md 9.2：它名下的一切都不列，恢复之后重新列出）
+    assert rounds[0]["jobs"] == [] and not any(w.get("change_id") == CHG for w in rounds[0]["waiting"])
     assert calls(started) == []
     assert resume(started)[0] == 0
     dispatch(started)

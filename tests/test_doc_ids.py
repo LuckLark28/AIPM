@@ -184,6 +184,12 @@ def make(tmp_path: Path, monkeypatch, capsys, lang: str) -> Workspace:
     return Workspace(root, capsys)
 
 
+def submit_and_approve(ws: Workspace) -> None:
+    for argv in (("submit",), ("approve", "--by", "alice")):
+        code, out = ws.run(*argv)
+        assert code == 0, f"aipm {' '.join(argv)} 退出码 {code}：{out}"
+
+
 def advance(ws: Workspace, lang: str, stage: str) -> None:
     """用这种语言的文档把变更推进到 stage 的开头（文档写好）。"""
     b = BODIES[lang]
@@ -191,13 +197,13 @@ def advance(ws: Workspace, lang: str, stage: str) -> None:
     ws.write_trace(success_criteria=TRACE_SC)
     if stage == "plan":
         return
-    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    submit_and_approve(ws)
     ws.write_body("spec.md", b["spec.md"])
     ws.write_trace(acceptance_criteria=TRACE_AC)
     if stage == "design":
         return
     ws.review_pass("spec")
-    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    submit_and_approve(ws)
     ws.write_body("tech-plan.md", b["tech-plan.md"])
     ws.write_trace(**TRACE_REST)
     ws.review_clean()
@@ -245,7 +251,7 @@ def test_spec_and_plan_are_created_from_the_configured_templates(tmp_path, monke
     ws = make(tmp_path, monkeypatch, capsys, "en")
     ws.write_body("intent.md", INTENT_EN)
     ws.write_trace(success_criteria=TRACE_SC)
-    assert ws.run("submit")[0] == 0 and ws.run("approve", "--by", "alice")[0] == 0
+    submit_and_approve(ws)
     spec = (ws.dir / "spec.md").read_text(encoding="utf-8")
     assert "# Spec: 新手引导" in spec and "<!-- @security -->" in spec
 

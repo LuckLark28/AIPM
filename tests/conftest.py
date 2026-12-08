@@ -388,6 +388,28 @@ def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     return Workspace(tmp_path, capsys)
 
 
+# ---------- agent 的身份：每个测试之后核对没有留在进程里 ----------
+# 测试都在同一个进程里调用引擎，角色靠环境变量（AIPM_ROLE 等）。一个测试结束时把它留在了进程里，后面没有主动清它的测试里，
+# 人的命令（approve 等）会被当成 agent 拒绝：失败的是后面的测试，而且只在两个测试正好排到同一个进程时才出现。
+# 所以在每个测试的全部清理做完之后核对一次：留下了就恢复环境，并把这个测试记为出错，直接点出是谁。
+
+AGENT_ENV = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_STATE_ROOT", "AIPM_WORK_ROOT")
+_OUTER_ENV = {k: os.environ.get(k) for k in AGENT_ENV}  # 启动测试时就有的（在 agent 会话里跑测试）不算谁留下的
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    try:
+        return (yield)
+    finally:
+        left = {k: os.environ.get(k) for k in AGENT_ENV if os.environ.get(k) != _OUTER_ENV[k]}
+        for k in left:
+            os.environ.pop(k, None) if _OUTER_ENV[k] is None else os.environ.__setitem__(k, _OUTER_ENV[k])
+        if left:
+            pytest.fail(f"{item.nodeid} 结束时把 agent 的身份留在了进程的环境变量里：{left}。已经恢复。"
+                        "切换角色用 Workspace.run_as，或者把恢复放进 finally", pytrace=False)
+
+
 # ---------- 流转记录：每个测试之后核对 ----------
 
 def pytest_configure(config):

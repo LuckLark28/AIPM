@@ -117,6 +117,22 @@ def suspended(status: dict) -> dict | None:
     return p if p and p.get("key") == SUSPENDED_KEY else None
 
 
+def hidden_while_suspended(statuses: dict[str, dict]) -> tuple[set[str], set[str]]:
+    """暂缓期间不出现在任何等人的列表里，也不提醒（03-workbench.md 9.1、9.2）：返回（暂缓着的变更，要一起藏起来的信号）。
+    信号是暂缓之前那条暂停的提醒（paused.held 里的 signal，可能是事故信号：回滚引起的暂停用事故信号本身）。
+    别的提醒信号由调用方按变更号跳过。恢复之后这些都重新列出：它们本来就还在，只是这里不再藏。"""
+    changes, signals = set(), set()
+    for cid, status in statuses.items():
+        record = suspended(status)
+        if record is None:
+            continue
+        changes.add(cid)
+        held = (record.get("held") or {}).get("paused") or {}
+        if held.get("signal"):
+            signals.add(held["signal"])
+    return changes, signals
+
+
 def suspended_hint(change_id: str, status: dict) -> str:
     """暂缓着的变更上，只能在特定状态下做的命令被拒绝时给人看的话。"""
     p = suspended(status) or {}

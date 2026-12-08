@@ -25,13 +25,15 @@ import errno
 import fcntl
 import hashlib
 import io
+import re
+from datetime import timezone
 
 from concurrent.futures import ThreadPoolExecutor
 
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, develop, docs, gates, guard, isolation, lanes, md, permissions, quality, questions, review, signing, units
+from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, review, signing, units
 from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -2285,6 +2287,165 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def _time_arg(value: str | None, flag: str) -> str | None:
+    """--at、--since、--until：2026-01-31T00:00:00Z，或只写日期 2026-01-31（那天 0 点，UTC）。统一成引擎写时间的格式。"""
+    if value is None:
+        return None
+    text = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        text += "T00:00:00Z"
+    found = inbox.parse_time(text)
+    if found is None or not re.match(r"\d{4}-\d{2}-\d{2}T", text):
+        raise AipmError(f"{flag} 的时间 {value} 看不懂：写成 2026-01-31T00:00:00Z（UTC），或只写日期 2026-01-31。")
+    return found.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cmd_inbox(args) -> int:
+    """待人处理的汇总和调度器的状态（第 27.1、27.2 节）。只读：不产生状态提交，不写流转记录，谁都能运行。"""
+    project = Project(find_project_root())
+    data = inbox.collect(project, _time_arg(args.at, "--at"))
+    emit(args, data, inbox.text(data))
+    return 0
+
+
+def _metrics_text(data: dict) -> str:
+    pct = lambda r: "—" if r is None else f"{r * 100:.0f}%"
+    span = lambda s: "—" if s is None or s.get("median") is None else \
+        f"中位 {inbox.duration_text(int(s['median']))}，最长 {inbox.duration_text(int(s['max']))}"
+    scope = "全部记录" if not data["since"] and not data["until"] else f"{data['since'] or '最早'} 到 {data['until'] or '现在'}"
+    lines = [f"系统健康（流程类指标，{scope}）"]
+    b = data["cr_bounce"]
+    lines.append("\n被变更请求打回的比率（进入过 develop 的变更里，该阶段的产出被同意的变更请求改过的比例）：")
+    if b is None:
+        lines.append(f"  没法算：{data['missing']['cr_bounce']}")
+    else:
+        for stage, r in b["by_stage"].items():
+            lines.append(f"  {stage}（{'、'.join(r['levels'])}）：{r['bounced']}/{r['changes']}，{pct(r['rate'])}"
+                         + (f"（{r['why_null']}）" if r["why_null"] else ""))
+    d = data["test_disputes"]
+    lines.append("\n测试争议的裁决：")
+    if d is None:
+        lines.append(f"  没法算：{data['missing']['test_disputes']}")
+    else:
+        v = d["verdicts"]
+        lines.append(f"  共 {d['disputes']} 个：实现错 {v['code_wrong']}，测试错 {v['test_wrong']}，规格有歧义 {v['spec_ambiguous']}，"
+                     f"判断不了 {v['undecided']}，还没结论 {v['pending']}；转人 {d['escalated_to_human']}；测试错的比例 {pct(d['test_wrong_rate'])}")
+    lines.append("\n各通道各阶段的流转时间（走完的每一段；等人的时间单独列，暂缓的时间另算）：")
+    if data["flow_times"] is None:
+        lines.append(f"  没法算：{data['missing']['flow_times']}")
+    else:
+        for r in data["flow_times"]:
+            lines.append(f"  {r['lane']} / {r['stage']}：{r['visits']} 段；总时长 {span(r['total_seconds'])}；等人 {span(r['human_wait_seconds'])}"
+                         + (f"；暂缓 {span(r['suspended_seconds'])}" if r["suspended_seconds"]["max"] else ""))
+    lc = data["lane_changes"]
+    lines.append("\n通道变化：")
+    if lc is None:
+        lines.append(f"  没法算：{data['missing']['lane_changes']}")
+    else:
+        pairs = "，".join(f"{p['from']}→{p['to']} {p['count']} 次" for p in lc["by_pair"]) or "没有"
+        lines.append(f"  {lc['changes_seen']} 个变更；升级 {lc['upgrades']} 次，降级 {lc['downgrades']} 次：{pairs}")
+    o = data["outcomes"]
+    lines.append("\n成功标准的达成率：")
+    if o is None:
+        lines.append(f"  没法算：{data['missing']['outcomes']}")
+    else:
+        c = o["criteria"]
+        lines.append(f"  {o['changes']} 个变更：达成 {c['met']}，没达成 {c['not_met']}，等人评估 {c['not_evaluated']}；达成率 {pct(o['rate'])}；"
+                     f"还在观察期的 {o['observing']} 个")
+    e = data["ai_config_evals"]
+    lines.append("\nAI 配置回归（本机）：")
+    if e is None:
+        lines.append(f"  没有：{data['missing']['ai_config_evals']}")
+    else:
+        for r in e[-10:]:
+            lines.append(f"  {r['at']}{'（冒烟）' if r['smoke'] else ''}：通过率 {pct(r['pass_rate'])}（门槛 {pct(r['min_pass_rate'])}），"
+                         f"{'达标' if r['passed'] else '没达标'}，退步 {r['regressions']} 个")
+    lines += ["", f"会话、费用和额度见 {data['see_also']['sessions_and_cost']}；可用率和事故见 {data['see_also']['availability_and_incidents']}。"]
+    return "\n".join(lines)
+
+
+def cmd_metrics(args) -> int:
+    """流程类的健康指标（第 27.3 节）。只读。"""
+    project = Project(find_project_root())
+    since, until = _time_arg(args.since, "--since"), _time_arg(args.until, "--until")
+    if since and until and since >= until:
+        raise AipmError(f"--since（{since}）要早于 --until（{until}）。")
+    data = metrics.gather(project, since, until)
+    emit(args, data, _metrics_text(data))
+    return 0
+
+
+def _config_value_text(value) -> str:
+    if value is None:
+        return "（没有设置）"
+    if isinstance(value, list):
+        return "\n".join(f"    - {a.get('name')}：{'、'.join(map(str, a.get('can') or ['all']))}" + (f"（平台账号 {a['forge']}）" if a.get("forge") else "")
+                         if isinstance(a, dict) else f"    - {a}" for a in value) or "    （空）"
+    return str(value)
+
+
+def cmd_config_get(args) -> int:
+    """读项目配置（第 27.4 节）：主检出里文件的值和主干上提交了的值。只读，谁都能运行。"""
+    project = Project(find_project_root())
+    data = configedit.read(project)
+    if args.key:
+        if args.key not in configedit.KEYS:
+            raise AipmError(f"不认识的键 {args.key}。能读的是：{'、'.join(configedit.KEYS)}。")
+        data = {**data, "items": {args.key: data["items"][args.key]}, "pending": [k for k in data["pending"] if k == args.key]}
+    lines = [f"项目配置（{data['file']}；主干 {data['base_branch']}）"]
+    for key, item in data["items"].items():
+        value = _config_value_text(item["value"])
+        lines.append(f"  {key}（{item['what']}）：" + ("\n" + value if isinstance(item["value"], list) else value))
+        if item["same"] is False:
+            lines.append(f"    主干上提交的是：" + ("\n" + _config_value_text(item["trunk"]) if isinstance(item["trunk"], list) else _config_value_text(item["trunk"])))
+    if data["trunk_problem"]:
+        lines.append(f"\n主干上的值读不到：{data['trunk_problem']}")
+    if data["pending"]:
+        lines.append(f"\n文件里改了、还没提交到主干的：{'、'.join(data['pending'])}。本机的引擎已经按文件里的值运行；"
+                     "CI、发布作业和别的机器从主干读，提交（审批人的改动经过评审）合入主干之后才生效。")
+    lines += [f"\n文件里审批人名单的问题：{p}" for p in data["approver_problems"]]
+    emit(args, data, "\n".join(lines))
+    return 0
+
+
+def _config_written(args, data: dict, what: str) -> int:
+    data = {**data, "file": str(configedit.file_path(Project(find_project_root()))), "committed": False,
+            "next": "把 aipm.yaml 的这处改动提交到主干（审批人的改动经过评审），CI、发布作业和别的机器才按新值运行；本机的引擎现在就按文件里的值运行。"}
+    emit(args, data, f"{what}\n只改了 {data['file']}，没有提交。{data['next']}")
+    return 0
+
+
+def cmd_config_set(args) -> int:
+    """改一项配置（第 27.4 节）：只改主检出里 aipm.yaml 的那一行，不提交、不推送。只能由人运行。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    old, new = configedit.set_value(project, args.key, args.value)
+    if old == new:
+        data = {"key": args.key, "old": old, "value": new, "changed": False, "file": str(configedit.file_path(project)), "committed": False,
+                "next": None}
+        emit(args, data, f"{args.key} 已经是 {new}，没有改动。")
+        return 0
+    return _config_written(args, {"key": args.key, "old": old, "value": new, "changed": True}, f"{args.key}：{old} → {new}")
+
+
+def cmd_config_approver(args) -> int:
+    """登记、修改、删除审批人（第 27.4 节）：只动名单里那一项的那几行。只能由人运行。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    op = args.approver_command
+    if op == "add":
+        entry = configedit.add(project, args.name, configedit.public_key_arg(args.public_key), args.can, args.forge)
+        what = f"登记了审批人 {entry['name']}（{'、'.join(entry['can'])}）。"
+    elif op == "update":
+        key = configedit.public_key_arg(args.public_key) if args.public_key is not None else None
+        entry = configedit.update(project, args.name, key, args.can, args.forge, args.no_forge)
+        what = f"改了审批人 {entry['name']}（现在：{'、'.join(entry['can'])}）。"
+    else:
+        entry = configedit.remove(project, args.name)
+        what = f"删掉了审批人 {entry.get('name')}。"
+    return _config_written(args, {"op": op, "approver": entry, "changed": True}, what)
+
+
 def _dispatch_lock(project: Project):
     """同一个项目同一时间只有一个调度器在推进，引擎自己的动作（合并、升级通道、暂停）不会撞在一起。
     返回（持有锁的文件，None）或（None，正在运行的那一个的说明）。锁随进程结束自动释放，不会留下死锁。"""
@@ -2300,7 +2461,7 @@ def _dispatch_lock(project: Project):
         return None, holder
     lock.seek(0)
     lock.truncate()
-    lock.write(f"进程 {os.getpid()}，{now()} 开始\n")
+    lock.write(inbox.lock_text(os.getpid(), now()))
     lock.flush()
     return lock, None
 
@@ -2314,16 +2475,34 @@ def cmd_dispatch(args) -> int:
         return _dispatch(args, project)
     lock, holder = _dispatch_lock(project)
     if lock is None:
-        # 定时任务撞上上一次还没跑完是正常的，不算失败
+        # 定时任务撞上上一次还没跑完是正常的，不算失败。也不算一次调度：不改“最近一次调度”的记录
         emit(args, {"skipped": True, "running": holder, "rounds": []},
              f"已有一个 aipm dispatch 在运行（{holder}），这次什么都没做。等它结束后再运行；"
              "它卡住了就结束那个进程，锁随进程结束自动释放")
         return 0
-    with lock:
-        return _dispatch(args, project)
+    # 最近一次调度的开始、结束和结果记在本机（和调度锁放在一起，不进状态分支）：没有事情可做的那一次也记，
+    # 但不能因此产生状态提交（一天一千多次调度）。待人处理的汇总（aipm inbox）读它，03-workbench.md 第 7 节、9.2
+    with lock:  # 记录在锁里写：下一次调度要等这次写完才开始，不会被这次晚到的记录盖掉
+        lock.seek(0)
+        started = inbox.parse_lock(lock.read())[1] or now()
+        summary, code, error = {}, EXIT_ERROR, None
+        try:
+            code = _dispatch(args, project, summary)
+            return code
+        except AipmError as e:
+            error = str(e)
+            raise
+        except Exception as e:
+            error = f"{type(e).__name__}：{e}"
+            raise
+        finally:
+            try:
+                inbox.record_dispatch(project, os.getpid(), started, now(), code, summary, error)
+            except OSError as e:  # 记不下只提示，不影响调度本身的结果
+                print(f"提示：最近一次调度的记录没写下来（{e}），aipm inbox 里看到的会是上一次的", file=sys.stderr)
 
 
-def _dispatch(args, project: Project) -> int:
+def _dispatch(args, project: Project, summary: dict | None = None) -> int:
     conf = agents.settings(project)
     if args.retry:
         state = agents.load_state(project)
@@ -2520,6 +2699,8 @@ def _dispatch(args, project: Project) -> int:
         if entry.get("not_started", {}).get("signal"):  # 已经提醒过人了还是启动不了：这次调度不再一轮一轮地试
             break
     final = agents.load_state(project)
+    if summary is not None:  # 最近一次调度的结果摘要（aipm inbox 的 dispatcher.last），取这次输出里现成的数
+        summary.update(inbox.dispatch_summary(rounds, refused_sessions, unstarted_sessions))
     emit(args, {"rounds": rounds, "cost_usd": final.get("_cost") or {}, "unmetered": final.get("_unmetered") or {},
                 "quota": final.get("_quota") or {}, "quota_used": final.get("_quota_used") or {},
                 "not_started": final.get("_not_started")}, "\n".join(lines))
@@ -3235,6 +3416,45 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
     s.set_defaults(func=cmd_stats)
+
+    s = sub.add_parser("inbox", parents=[common], help="列出所有等人处理的事项（按阻塞的影响面排序）和调度器的状态（只读）")
+    s.add_argument("--at", metavar="时间", help="以这个时间算等了多久（格式 2026-01-31T00:00:00Z），默认为现在")
+    s.set_defaults(func=cmd_inbox)
+
+    s = sub.add_parser("metrics", parents=[common], help="流程类的健康指标：打回率、争议裁决、流转时间、通道变化、成功标准、AI 配置回归（只读）")
+    s.add_argument("--since", metavar="时间", help="只算这个时间（含）之后的，2026-01-01 或 2026-01-01T00:00:00Z（UTC）")
+    s.add_argument("--until", metavar="时间", help="只算这个时间（不含）之前的")
+    s.set_defaults(func=cmd_metrics)
+
+    cf = sub.add_parser("config", help="项目配置（aipm.yaml）的读写：主干分支、审批人、Agent 启动命令、测试命令").add_subparsers(
+        dest="config_command", required=True)
+    s = cf.add_parser("get", parents=[common], help="读配置：文件里的值和主干上提交了的值（只读）")
+    s.add_argument("key", nargs="?", choices=list(configedit.KEYS), help="只读这一项")
+    s.set_defaults(func=cmd_config_get)
+    s = cf.add_parser("set", parents=[common], help="改一项：只改主检出里 aipm.yaml 的那一行，不提交（仅限人）")
+    s.add_argument("key", choices=list(configedit.SCALARS))
+    s.add_argument("value")
+    s.set_defaults(func=cmd_config_set)
+    ap = cf.add_parser("approver", help="登记、修改、删除审批人（仅限人；只改 aipm.yaml，不提交）").add_subparsers(
+        dest="approver_command", required=True)
+    s = ap.add_parser("add", parents=[common], help="登记一个审批人")
+    s.add_argument("--name", required=True, help="名字：字母、数字和 . _ @ -")
+    s.add_argument("--public-key", required=True, metavar="公钥", help="SSH 公钥那一行，或 .pub 文件的路径")
+    s.add_argument("--can", action="append", required=True, metavar="权限",
+                   help="能做的事：all、approve、deploy……，只批准某个阶段写 approve:<阶段>；可重复，也可用逗号隔开")
+    s.add_argument("--forge", metavar="账号", help="在代码托管平台上的账号（平台上的批准回流时对应到这个人）")
+    s.set_defaults(func=cmd_config_approver)
+    s = ap.add_parser("update", parents=[common], help="改一个审批人的公钥、权限或平台账号")
+    s.add_argument("--name", required=True)
+    s.add_argument("--public-key", metavar="公钥", help="新的公钥那一行，或 .pub 文件的路径（换密钥）")
+    s.add_argument("--can", action="append", metavar="权限", help="新的权限（整个替换）；可重复，也可用逗号隔开")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--forge", metavar="账号", help="新的平台账号")
+    g.add_argument("--no-forge", action="store_true", help="去掉平台账号")
+    s.set_defaults(func=cmd_config_approver)
+    s = ap.add_parser("remove", parents=[common], help="删掉一个审批人")
+    s.add_argument("--name", required=True)
+    s.set_defaults(func=cmd_config_approver)
 
     s = sub.add_parser("history", parents=[common], help="原样列出流转记录：一个变更（连同来源信号、候选、事故和修复变更），或全部")
     s.add_argument("--change", metavar="CHG", help="只列这个变更和顺着引用串起来的对象；不给时列出全部记录")

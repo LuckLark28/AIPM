@@ -248,6 +248,8 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if state == "awaiting_evaluation":
         return [], [Waiting(cid, "等人评估不可度量的成功标准（aipm outcome show）")]
     if state == "blocked":
+        if handoff.suspended(status):  # 人主动暂缓：不推进，也不出现在等人的列表里（03-workbench.md 9.2），恢复之后照旧
+            return [], []
         return [], [Waiting(cid, f"已暂停，等人处理：{status['blocked_reason']}")]
     asked = open_questions(status)
     if asked:  # 有上报的问题还没回答：不启动任何角色（正常情况下变更已经暂停，这里防止被别的途径解除暂停之后接着跑）
@@ -442,10 +444,13 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
                     and not s["question"]["answer"].get("delivered")]
         jobs.append(Job("project:triager:signals", "agent", "triager", None, project.root, "整理未处理的信号",
                         [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh] + answered))
-    for s in (s for s in maintain.signals(project) if s["status"] == "new" and s["type"] == "incident"):
+    # 人主动暂缓的变更：它的提醒（和暂缓之前那条暂停的信号）暂缓期间不列，恢复之后照旧（03-workbench.md 9.2）
+    quiet, held = handoff.hidden_while_suspended({cid: project.change(cid).status for cid in project.change_ids()})
+    for s in (s for s in everything if s["status"] == "new" and s["type"] == "incident" and s["id"] not in held):
         waiting.append(Waiting(s["change"], f"事故信号 {s['id']} 未处理，等人：引擎没有自动修复它（原因见 aipm health report）。"
                                             "先回滚，回滚解决不了再开 hotfix"))
-    for s in (s for s in maintain.signals(project) if s["status"] == "new" and s["type"] == "reminder"):
+    for s in (s for s in everything if s["status"] == "new" and s["type"] == "reminder"
+              and s["id"] not in held and s.get("change") not in quiet):
         waiting.append(Waiting(s["change"], f"提醒 {s['id']}：{s['summary']}（处理后用 aipm signal dismiss 关闭）"))
     if only_role:
         jobs = [j for j in jobs if j.role == only_role]

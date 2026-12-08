@@ -60,7 +60,9 @@ def test_everyday_commands_in_the_own_workspace_pass(merged):
                     "aipm test result TS-01 fail", "aipm review show", "python3 -m pytest -q tests", "python3 -m pytest tests 2>&1",
                     "git status > /dev/null", "cd ./tests && git status", f"cd {t.wt('test')} && git log -1", "pwd", "echo 好了",
                     "git status && git diff", "git log --oneline | git status", "git diff --stat; git status",
-                    "git log --grep='修复' --author=agent", "git log -p wt/CHG-0001/test^!", "git rev-parse --show-toplevel"):
+                    "git log --grep='修复' --author=agent", "git log -p wt/CHG-0001/test^!", "git rev-parse --show-toplevel",
+                    "aipm inbox", "aipm inbox --json", "aipm metrics --json --since 2026-01-01", "aipm config get",
+                    "aipm config get approvals.approvers --json"):
         ok(t, "test", command)
 
 
@@ -293,7 +295,9 @@ def test_triager_in_the_main_checkout_cannot_reach_engine_files(merged):
     "aipm outcome set SC-1 met --note x", "aipm candidate approve CAND-0001", "aipm candidate reject CAND-0001 --reason x",
     "aipm dispatch", "aipm new --title x", "aipm init", "aipm develop merge", "aipm develop sync", "aipm guard bash --command x",
     "aipm eval run", "aipm health check", "aipm monitor run", "aipm verify", "aipm signal ingest --type feedback --summary x --source y",
-    "aipm", "aipm --json approve",
+    "aipm", "aipm --json approve", "aipm config set commands.test x", "aipm config set base_branch main",
+    "aipm config approver add --name m --public-key k --can all", "aipm config approver remove --name alice",
+    "aipm config approver update --name alice --can all", "aipm config", "aipm --json config set agents.command x",
 ])
 def test_human_and_engine_commands_are_refused_before_they_run(merged, command):
     reason = no(merged, "test", command)
@@ -444,8 +448,9 @@ def test_engine_executes_queued_commands_only_for_the_own_change(started, monkey
     ran = []
 
     def run(argv):
-        monkeypatch.setenv("AIPM_ROLE", "test")
-        monkeypatch.setenv("AIPM_CHANGE", CHG)
+        # 身份由 drain 按待办箱的记录设好、执行完恢复。这里不能再用 monkeypatch 设：它会把 drain 设的值当成“原来的值”，
+        # 测试结束时恢复回去，角色就留在了进程里，连累后面的测试
+        assert (os.environ.get("AIPM_ROLE"), os.environ.get("AIPM_CHANGE")) == ("test", CHG)
         code = cli.main(argv)
         ran.append(code)
         return code, ""

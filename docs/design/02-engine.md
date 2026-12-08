@@ -55,6 +55,10 @@
 | `aipm guard write` / `bash` / `read` | hook | 写文件、运行 Bash 命令、读文件之前判断当前角色能不能做（第 14 节） |
 | `aipm verify` | 人、CI | 重新核对全部审批记录和人的动作日志的签名；核对流转记录只追加（对照状态分支的 git 历史），并从记录重放每个变更的流转、和 `status.yaml` 对照（第 18 节）。发现被改动过的状态 |
 | `aipm history [--change CHG] [--json]` | 人、CI、测试 | 原样列出流转记录：一个变更，连同顺着引用串起来的来源信号、候选、变更请求、事故和修复变更；不给 `--change` 时列出全部。只列数据，不汇总（第 18 节）。agent 不能运行 |
+| `aipm inbox [--at <时间>] [--json]` | 任何（agent 也能运行） | 只读：一次列出所有等人处理的事项，每项带固定的类型、所属变更、标题和原话、从什么时候开始等、等了多久、人能运行的命令和这一类自己的字段，按阻塞的影响面排序；同时给出调度器的状态（有没有调度在运行、最近一次调度的结果）。人主动暂缓的变更和它名下的事项不列。不产生状态提交、不写流转记录（第 27.1、27.2 节） |
+| `aipm metrics [--since <时间>] [--until <时间>] [--json]` | 任何（agent 也能运行） | 只读：流程类的健康指标：各阶段被变更请求打回的比率、测试争议的裁决分布、各通道各阶段的流转时间和其中等人的时间、通道变化、成功标准的达成率、AI 配置回归的趋势。记录不够算的给 null 和原因（第 27.3 节） |
+| `aipm config get [<键>] [--json]` | 任何（agent 也能运行） | 只读：`aipm.yaml` 里的主干分支、审批人、Agent 启动命令、项目的测试命令，主检出里文件的值和主干上提交了的值，两边不一样的列出来（第 27.4 节） |
+| `aipm config set <键> <值>`；`aipm config approver add\|update\|remove` | 人（agent 会话里拒绝；不签名） | 改那一项：只改主检出里 `aipm.yaml` 的目标那几行，注释和别的内容不动，改完核对；不提交、不推送，输出说明要提交到主干才在 CI 和别的机器上生效（第 27.4 节） |
 | `aipm contract diff [--conformance]` | CI、任何 | 契约相对分叉点的不兼容改动；加 `--conformance` 同时核对实现与契约是否一致 |
 | `aipm eval run [--smoke] [--change]` | CI | 运行 AI 配置回归，结果写入 `.aipm/evals/`。带 `--change` 时结果记在那个变更工作区里的那份配置名下（`R3` 核对的就是它），不带时是主检出里的 |
 | `aipm eval status [--change]` | CI | 当前的 AI 配置是否已有达标的回归结果 |
@@ -358,7 +362,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有四项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）。其余的（待人处理的汇总和调度器状态、讨论会话的入口、批准时重新审查、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、系统健康的汇总、项目配置的读写、修改请求同意时作废的范围）还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有七项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）。其余的（讨论会话的入口、批准时重新审查、创建时接收需求文档、缓存的埋点、客户端关闭时的提醒、需求候选带需求文档、修改请求同意时作废的范围）还没有实现。
 
 ## 11. 调度器
 
@@ -668,6 +672,8 @@ plan、design、architect、deploy 四个阶段启动角色时，引擎先跑一
 ### 12.6 调度锁
 
 `aipm dispatch` 运行期间持有 `.aipm/locks/dispatch.lock`（`flock`）。同一个项目的第二个调度器立即退出，退出码 0：定时任务撞上上一次还没跑完是正常的，不算失败。输出里写明正在运行的那个的进程号和开始时间。锁随进程结束自动释放。`--dry-run` 只读，不排队。
+
+锁里写的是“进程 <号>，<开始时间> 开始”。拿到锁的调度在结束时（成功、失败、出错都算，还在锁里）把这一次的开始、结束时间和结果写进本机的 `.aipm/locks/dispatch-last.json`：不在状态分支上，不算引擎写了状态，所以空转的调度也更新它、但不产生状态提交；被锁挡住而立即退出的那几次不更新它。`aipm inbox` 读这两个文件给出调度器的状态（27.2）。
 
 ### 12.7 还没解决的
 
@@ -1306,7 +1312,8 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 
 - **流转记录**：暂缓记一条 `human`（`action: suspend`）、一条 `suspend`（`before` 是暂缓之前的状态）和状态的变化（`transition`，原来就暂停着的是 `update`）；恢复记一条 `human`（`action: resume`，`operation: unsuspend`）、一条 `unsuspend` 和状态的变化。`aipm verify` 照常从记录重放。schema 里 `suspend`、`unsuspend` 都要有 `change`、`before`，执行者是人。
 - **测试**：`tests/test_suspend.py`。四种原状态暂缓再恢复回到原状态；恢复后逐个计数都没清，会话编号清了而无进展次数还在；原来的 `resume` 照旧清零；等审批时暂缓、期间文档被改过，恢复后批准被闸门挡住；暂缓期间待定问题、上报的问题、变更请求都不能处理，恢复后照旧等人；上线之后、取消之后、重复暂缓拒绝；agent 在命令和 Bash 守卫两处都被拒绝；`can` 里没有 `suspend` 的人被拒绝；调度器不为它启动角色；收尾中的会话读得出来，暂缓时还在运行的会话在恢复之后才结束也不会被接续；`aipm verify` 通过。
-- **还没解决的**：`running_sessions` 只看本机；在别的机器上运行的调度器启动的会话看不到。暂缓不关掉原来那条暂停的提醒信号：它在 `aipm dispatch` 的等待列表里仍然列着，待人处理的汇总（9.2）要按 `paused.key` 跳过暂缓的变更和它的提醒。
+- **等人的列表里不列**：暂缓不关掉原来那条暂停的提醒信号，但 `aipm inbox`（27.1）和 `aipm dispatch` 的等待列表都用同一个过滤（`handoff.hidden_while_suspended`）：暂缓的变更、它原来的暂停（`paused.held`）和那条提醒、关于这个变更的别的提醒都不列，恢复之后重新列出。
+- **还没解决的**：`running_sessions` 只看本机；在别的机器上运行的调度器启动的会话看不到。
 
 ## 20. 检查命令的执行环境、结果的复用、git 判定不了（G4、G5、G6）
 
@@ -2245,6 +2252,198 @@ contracts:
 - 时间差：自检的结果缓存着，之后系统设置变了（例如外层的沙箱、内核的用户命名空间）而键没变，要等人重新运行 `aipm doctor isolation`。
 - 示例场景和演练只在“没有隔离”下跑过（26.9）；假沙箱只拦 Python 进程。
 - 跨进程复用检查结果没有做（26.8）。
+
+## 27. 工作台用的汇总和配置：待人处理、调度器的状态、系统健康、项目配置
+
+工作台（[03-workbench.md](03-workbench.md) 9.2、9.11、9.12）要一次拿到的数据和要改的配置。三个只读命令谁都能运行（agent 也可以，Bash 守卫放行 `aipm inbox`、`aipm metrics`、`aipm config get`），不产生状态提交、不写流转记录；改配置的命令只能由人运行。JSON 的字段名定了就是给客户端解析的：只增不改。
+
+### 27.1 待人处理：`aipm inbox`
+
+实现在 `inbox.collect`。`--at <时间>` 以这个时间算等了多久（默认现在），测试用它固定时间。
+
+输出的顶层：
+
+| 字段 | 含义 |
+|---|---|
+| `at` | 算等了多久用的时间 |
+| `items` | 全部事项，已排好序（见下） |
+| `counts` | 每种类型有几项，只列有的类型 |
+| `dispatcher` | 调度器的状态（27.2） |
+
+每一项：
+
+| 字段 | 含义 |
+|---|---|
+| `type` | 类型，固定的枚举，见下表 |
+| `key` | 这一项的标识，同一件事每次读都一样（客户端据此判断是不是新进来的事项，用来发通知） |
+| `change_id` | 所属变更；项目级的（triager 的问题、候选、没有对应变更的事故和提醒）是 null |
+| `title` | 一句话的标题 |
+| `text` | 原话：问题原文、变更请求的主张、暂停的原话、退回的理由、候选的问题……没有时 null |
+| `lane`、`stage`、`state` | 所属变更现在的通道、阶段、状态；项目级的是 null |
+| `since` | 从什么时候开始等：问题是上报的时间，变更请求是提出的时间，暂停是暂停的时间，审批、发布确认、需求讨论是最近一次流转到现在这个状态的时间（流转记录里没有时用 `updated_at`），上线评估是观察期结束的时间，候选是建立的时间，信号是收到的时间 |
+| `waiting_seconds` | 从 `since` 到 `at` 的整秒数；时间读不懂时 null，不当成 0 |
+| `commands` | 人接下来能运行的命令（文字，给人看的）。暂停的事项用暂停记录里的 `paused.commands` |
+| `incident_fix` | 所属变更是不是事故的修复变更（`status.yaml` 有 `incident`）；是的话排在最前面一组 |
+| `rank` | 排序用的组号，数字小的在前 |
+| `detail` | 这一类自己的字段，见下表 |
+
+类型和顺序（`rank` 相同的按 `waiting_seconds` 从大到小，算不出的放在这一组的最后）：
+
+| `rank` | `type` | 什么时候列出 | `detail` |
+|---|---|---|---|
+| 0 | `incident` | 没有处理的事故信号（`status: new`），没有被哪个暂停代表 | `signal`、`severity`、`monitor` |
+| 0 | `rolled_back` | 变更暂停着，`paused.gate` 是“回滚” | 同 `paused` |
+| 1 | `release_approval` | deploy 阶段 `awaiting_approval` | `stage`、`approval_reasons` |
+| 1 | `awaiting_release` | `awaiting_release`，而且发布确认是人做的；按策略确认的由调度器执行，不列 | `commit`、`confirmed_by`、`confirmed_at` |
+| 2 | `paused` | 交给人的暂停（无进展、费用上限、审查轮数、熔断、修复次数、合并、跟上主干、归人的闸门……） | `gate`、`quote`、`key`、`signal`（那条暂停的提醒）、`from`、`blocked_reason` |
+| 2 | `approved_doc_edited` | 暂停着，`paused.gate` 是 `G1`（已批准的文档被改动） | 同 `paused` |
+| 3 | `approval` | plan、design、architect 阶段 `awaiting_approval` | `stage`、`approval_reasons`、`open_questions`（`count`、`ids`：这个阶段的文档里还没回答的待定问题，批准之前要答完） |
+| 3 | `plan_discussion` | 由人提出（`origin.type: human`）、在 plan 阶段 `in_progress` 的变更：引擎不启动 planner，没有角色在做它 | `returned`：回到需求阶段的原因（plan 最近一次驳回或作废的 `decision`、`by`、`at`、`reason`），新建的是 null |
+| 4 | `question` | 角色上报、还没回答的问题；triager 的问题是项目级的（`change_id` 为 null） | `question_id`（`Q-n` 或信号编号）、`role`、`stage`、`signal` |
+| 4 | `change_request` | 要人裁决的变更请求（L3、L4、破坏性的 L2），`open` 或 `under_review` | `cr_id`、`level`、`target`、`breaking`、`raised_by`、`evidence`、`proposed_change`、`blocking_tasks`、`signal` |
+| 4 | `test_dispute` | 升级到人的测试争议 | `cr_id`、`disputed_test`、`raised_by`、`evidence`、`blocking_tasks`、`arbitration`（`verdict`、`cited_clauses`、`reasoning`，没有仲裁过是 null）、`signal` |
+| 5 | `evaluation` | `awaiting_evaluation`：等人评估不可度量的成功标准 | `criteria`（每条：`id`、`statement`、`how`、`by`、`when`）、`evaluate_by`、`overdue` |
+| 6 | `postmortem_overdue` | 来源是复盘、`due_at` 已过的候选 | 同 `candidate` |
+| 7 | `candidate` | 待处理的需求候选 | `candidate_id`、`sources`（每条：`signal`、`type`、`summary`）、`suggested_lane`、`priority`、`related_changes`、`previously_rejected`、`due_at`、`postmortem` |
+| 8 | `reminder` | 其余没处理的提醒信号（偶发失败、会话启动不起来、评估逾期……），没有被哪个暂停代表 | `signal`、`severity` |
+
+事故的修复变更名下的事项不管是什么类型都在第 0 组（`incident_fix: true`）。
+
+- **一件事只列一次**。因为上报暂停的变更由它的问题代表，因为变更请求暂停的由那个变更请求代表，不另列一项暂停；暂停自己发的那条提醒由暂停（或代表它的问题、变更请求）代表，`detail.signal` 是它，不另列一项提醒。
+- **人主动暂缓的变更不列**（19.7，9.1）：它和它名下的一切（原来的暂停 `paused.held`、那条提醒、上报的问题、变更请求、待定问题、关于这个变更的别的提醒）都不列，恢复之后重新列出。`aipm dispatch` 的等待列表用同一个过滤（`handoff.hidden_while_suspended`）。
+- **已经签名、在等重新审查的变更不列**（9.4）：9.4 还没有实现，现在没有这种状态；实现时在 `inbox._change_items` 里按那条记录排除（代码里留了说明）。
+- 读不了的状态文件跳过，不让整个汇总失败（`aipm status`、`aipm verify` 会报出来）。
+
+文字输出按类型分组，每组一个标题，每项一行标题和等了多久、一行原话和第一条命令，最后是调度器的状态。
+
+### 27.2 调度器的状态
+
+`aipm inbox` 的 `dispatcher`：
+
+| 字段 | 含义 |
+|---|---|
+| `running` | 现在有没有调度在运行：试一下调度锁（共享锁，不等），被占着就是有。锁随进程结束释放，所以不会被死掉的进程骗。锁文件不存在时不建它 |
+| `current` | 在运行的那一次：`pid`、`started_at`（锁里记的）；没有在运行时 null |
+| `last` | 最近一次结束了的调度；从没调度过（或者是有这个记录之前调度的）是 null |
+
+`last` 的字段（本机的 `.aipm/locks/dispatch-last.json`，12.6）：
+
+| 字段 | 含义 |
+|---|---|
+| `pid`、`started_at`、`ended_at` | 进程号、开始和结束时间 |
+| `exit_code` | `aipm dispatch` 的退出码 |
+| `ok` | 退出码是 0、会话都启动起来了（没有因为隔离用不上不启动、没有启动不起来的）、每件事都做成了。交给人、退回返工、因为隔离或返工上限跳过的不算没做成 |
+| `rounds`、`jobs`、`failed_jobs` | 推进了几轮、决定执行了几件事、其中没做成的几件（会话失败或超时、引擎的动作没完成）；命令出错时可能是 null |
+| `error` | 不成功时的原因：出错的信息、会话没启动的原因，或“N 件事没做成” |
+| `consecutive_failures` | 连续几次没有成功；成功一次归零 |
+
+客户端据此判断“调度器是否在运行”（03-workbench.md 第 7 节）：`running`，或者 `last.ended_at` 离现在不超过三个定时任务的间隔；`consecutive_failures` 大于 1 时提示“调度器在跑，但每次都失败”，带上 `error`；`running` 而 `current.started_at` 已经很久时提示可能卡住了。只看本机：别的机器上的调度器看不到（和 `running_sessions` 一样）。
+
+### 27.3 系统健康：`aipm metrics`
+
+实现在 `metrics.py`：算法只接收数据（流转记录的行、各变更的 `status.yaml`、变更请求、通道表、回归结果）、返回数字，不读文件，用固定的记录测试；读文件的是 `metrics.gather`。记录不够算的指标给 null，原因写在 `missing` 里，不给 0。
+
+`--since`、`--until` 切时间范围 [since, until)，写成 `2026-01-31T00:00:00Z` 或只写日期（那天 0 点，UTC）。每个指标按哪个时间切写在下面。
+
+| 字段 | 含义 |
+|---|---|
+| `since`、`until` | 时间范围；不限时是 null |
+| `cr_bounce` | 各阶段被变更请求打回的比率 |
+| `test_disputes` | 测试争议的裁决分布 |
+| `flow_times` | 各通道各阶段的流转时间 |
+| `lane_changes` | 通道变化 |
+| `outcomes` | 成功标准的达成率 |
+| `ai_config_evals` | AI 配置回归的趋势 |
+| `missing` | 是 null 的那几项：为什么算不出 |
+| `see_also` | 已经有命令汇总、这里不重复算的：会话、费用和额度（`aipm stats --json`），可用率和事故（`aipm health report --json`） |
+
+**`cr_bounce`**：按变更请求改的是哪个阶段的产出分：L4 → plan（`intent.md`），L3 → design（`spec.md`），L1、L2 → architect（技术方案、契约）。
+
+- `changes`：进入过 develop 的变更数（变更请求只在 develop 提出）。按第一次进入 develop 的时间切；流转记录里没有这个时间的旧变更只在不限时间时算。
+- `by_stage.<plan|design|architect>`：`levels`（算进来的级别）、`changes`（分母：进入过 develop、通道里有这个阶段的变更数；通道变过的，任何一条有都算）、`bounced`（分子：其中至少有一个改这个阶段产出的变更请求被同意——`accepted` 或 `applied`——的变更数）、`rate`（`bounced / changes`，分母是 0 时 null）、`why_null`。
+- `by_level.<L1|L2|L3|L4>`：`raised`、`accepted`、`rejected`、`open`（还没裁决的）。
+
+**`test_disputes`**：带 `disputed_test` 的变更请求（包括仲裁认定规格有歧义、改成上游请求的），按提出的时间切。
+
+- `disputes`：个数。
+- `verdicts`：按现在的仲裁结论数：`code_wrong`（测试对、实现错）、`test_wrong`（测试错）、`spec_ambiguous`（规格有歧义）、`undecided`（判断不了，转人；人裁决后结论会盖掉它，所以只数还没被人处理的）、`pending`（还没有结论）。
+- `escalated_to_human`：现在仍是测试争议、要人仲裁的。
+- `test_wrong_rate`：`test_wrong /（code_wrong + test_wrong + spec_ambiguous）`；还没有给出结论的争议时 null，原因在 `why_null`。
+
+**`flow_times`**：从流转记录还原每个变更在每个（通道，阶段）里连续待的一段（`metrics.visits`）：从进入它到离开它（换了阶段或通道，或变更完成）。以取消结束的、还没离开的不算。按离开的时间切。每个（通道，阶段）一项：
+
+- `lane`、`stage`、`visits`（几段）。
+- `total_seconds`：每段的总时长，含暂缓。
+- `human_wait_seconds`：每段里等人的时长：状态是 `awaiting_approval`、`awaiting_release`、`blocked`、`awaiting_evaluation` 而且不在人主动暂缓中的时间。
+- `suspended_seconds`：每段里人主动暂缓的时长（从 `suspend` 到 `unsuspend` 的记录），单独算，不算等人。
+- `waits.<状态>`：每种等人的状态各等了几次、每次多久（同一个状态连续的一段算一次，暂缓切开的算两次）。
+- 时长都是 `{count, median, max}`（秒；中位数偶数个时取中间两个的平均）。没有 `v` 的旧记录不用。
+
+**`lane_changes`**：每个变更的 `lane_history` 里相邻两条之间的变化，按后一条的时间切。
+
+- `changes_seen`：时间范围内建立的变更数（作为“多少变更里改了几次”的分母）。
+- `by_pair`：每一种“从哪条到哪条”：`from`、`to`、`count`、`direction`（按 `lanes.yaml` 的 `rank`：`upgrade`、`downgrade`；读不到 `rank` 时 null）。
+- `upgrades`、`downgrades`：各自的次数之和。
+
+**`outcomes`**：有观察期结论（`status.yaml` 的 `outcome.criteria`）的变更，按观察期结束的时间（`outcome.evaluated_at`）切。
+
+- `changes`；`criteria`：`met`、`not_met`、`not_evaluated`（等人评估）各几条。
+- `rate`：`met /（met + not_met）`，还在等人评估的不进分母；都在等时 null，原因在 `why_null`。
+- `observing`：现在还在观察期内的变更数（不切时间）。
+
+**`ai_config_evals`**：本机 `.aipm/evals/` 下每次 `aipm eval run` 的结果（按时间命名的文件；`latest.json` 是其中一份的副本，不重复算），按时间排：`at`、`smoke`、`pass_rate`、`min_pass_rate`、`passed`、`regressions`（退步的任务数）、`tasks`（任务数）、`config_hash`（前 12 位）。结果只在跑过回归的那台机器上，不在状态分支上。
+
+### 27.4 项目配置的读写：`aipm config`
+
+实现在 `configedit.py`。能读写的四项：`base_branch`（主干分支）、`approvals.approvers`（审批人）、`agents.command`（Agent 启动命令）、`commands.test`（项目的测试命令）。
+
+**读**：`aipm config get [<键>] [--json]`。
+
+| 字段 | 含义 |
+|---|---|
+| `file` | 主检出里 `aipm.yaml` 的路径 |
+| `base_branch` | 文件里的主干分支（读主干上的值用它） |
+| `trunk_problem` | 主干上的值读不到的原因（不在 git 仓库里、主干上没有提交过这个文件……）；读得到时 null |
+| `items.<键>` | `what`（这一项是什么）、`value`（文件里的值，本机的引擎现在就按它运行）、`trunk`（主干上提交了的值，CI、发布作业和别的机器按它运行）、`same`（两边一样；读不到主干时 null） |
+| `pending` | 文件里改了、还没提交到主干的键 |
+| `approver_problems` | 文件里审批人名单的问题（只报告，`get` 不因此失败） |
+
+**改**：只能由人运行：命令里的 `_refuse_agents()` 和 Bash 守卫（`config set`、`config approver` 不在 `guard.AGENT_AIPM` 里）两处拒绝 agent。
+
+- `aipm config set <键> <值>`：`base_branch`、`agents.command`、`commands.test`。
+- `aipm config approver add --name <名字> --public-key <公钥或 .pub 文件> --can <权限> [--forge <平台账号>]`；`update --name <名字> [--public-key] [--can] [--forge | --no-forge]`；`remove --name <名字>`。`--can` 可重复，也可用逗号隔开。
+
+输出（`--json`）：`set` 是 `key`、`old`、`value`、`changed`；`approver` 是 `op`、`approver`（整理过的那一项：`name`、`key`、`can`、`forge`）、`changed`；都有 `file`、`committed`（总是 false）、`next`（要做的下一步：把改动提交到主干）。值和原来一样时 `changed: false`，文件不动。
+
+怎么改：
+
+- **只改主检出里的 `aipm.yaml`，不提交、不推送**。本机的引擎现在就按文件里的值运行（`Project.config` 读的就是它）；CI、发布作业和别的机器从主干读，要提交（审批人的改动经过评审，15.5）合入主干之后才生效。`aipm config get` 的 `pending` 列出还没提交的。
+- **只替换目标那几行**。注释是给人读的，不整个重新导出 YAML：标量只替换值那一段，同一行后面的注释留着；键不存在时在它那一节的末尾（或文件末尾）加一行；审批人只动那一项的那几行（加在名单末尾，删掉那一项的几行，改那一项里那个字段的那一行；写成块状列表的 `can` 连同下面那几行一起换成一行）。名单删空时写成 `approvers: []`，往 `approvers: []` 里加时换成块状写法。
+- **改完核对**：重新解析，“原来的内容只改了目标的键”必须和解析出来的完全相等，核对不过就不写、命令失败。文件的写法让引擎没法只改那一处时（值写成多行、锚点、引用、标签、流式写法，名单写成一行，制表符缩进）不改，告诉人手工改第几行。写的时候先写临时文件再改名。
+- **值的写法**：只有安全字符、解析回来是原样的字符串不加引号，否则写成双引号的字符串；公钥总是加引号；`can` 写成一行的列表。
+
+校验（不过就不写）：
+
+- `base_branch`：本地有这个分支；不能是状态分支、`chg/`、`wt/` 开头的分支；不在 git 仓库里拒绝。
+- `agents.command`、`commands.test`：一行、不空（要清空直接改文件）。
+- 审批人：名字合 `signing.NAME`（要写进 `ssh-keygen` 的名单）；公钥是一行 OpenSSH 公钥，类型是认识的（`ssh-ed25519`、`ssh-rsa`、`ecdsa-sha2-nistp256/384/521`、`sk-ssh-ed25519@openssh.com`、`sk-ecdsa-sha2-nistp256@openssh.com`），内容是 base64、解开之后开头是同一个类型名；`--public-key` 给的是私钥文件时拒绝；`can` 是 `all`、`signing.ACTIONS` 里的动作、`bridge`，或 `<动作>:<阶段>`；`bridge` 单独一项、不对应平台账号（和 `signing.approvers` 的规则一样）；名字重复拒绝；改完之后名单里一个能批准的人（`can` 里有 `all`、`approve` 或 `approve:<阶段>`）都没有、而改之前有时拒绝（删掉或改掉最后一个能批准的人）。
+
+不签名：这几个命令不改引擎状态，也不写流转记录。改动要生效得经过主干的提交和评审，签名防不了也不需要防这件事；能改主检出文件的进程本来就不需要这个命令（15.5）。`aipm init` 不变。
+
+### 27.5 测试
+
+`tests/test_inbox.py`、`tests/test_metrics.py`、`tests/test_config_cmd.py`，`tests/test_bash_guard.py` 里新命令的放行和拒绝。
+
+- 汇总：每种类型列得出来、字段对（用 `--at` 固定时间）；排序；一件事只列一次；暂缓的变更和它名下的事项不列、恢复后重新列出，调度器的等待列表同样；`aipm inbox` 不产生状态提交、不写流转记录、不建锁文件；agent 能运行。
+- 调度器：从没调度过是 null；空转的调度记下结果、不产生状态提交；有事做的、失败的（连续失败计数）；被锁挡住的调度不改记录，汇总里读得出正在运行的进程号和开始时间。
+- 指标：每个指标用固定的记录算；没有记录时 null 和原因；时间范围；暂缓的时间不算等人；取消和没走完的不算；在真实的流程上运行命令，输出的结构对、什么都不改。
+- 配置：读文件和主干的值、两边不一样时列出；每一项只改那一行（逐行比较）、解析出来除了目标都不变、不提交；审批人增改删只动那一项；各种校验失败、写法不支持时文件一字不动；agent 在命令和 Bash 守卫两处被拒绝；不写状态和流转记录。
+
+### 27.6 还没解决的
+
+- 调度器的状态只看本机。
+- 配置写的是主检出的文件，本机的引擎立即按它运行，而 CI 和别的机器要等合入主干：两边不一致的这段时间，`aipm config get` 的 `pending` 列出来，客户端要显示。审批人的改动在本机先生效、主干的评审在后，和手工改文件一样（15.5）。
+- `aipm metrics` 只用有版本号的流转记录；引入流转记录之前的变更，流转时间算不出来（`cr_bounce` 按状态判断是否进入过 develop，只在不限时间时算）。
 
 ## 10. 实现顺序
 

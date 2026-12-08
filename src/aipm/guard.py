@@ -32,7 +32,7 @@ from . import permissions, units
 from .repo import AipmError, Project, git
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
-# candidate approve/reject、answer、open-question resolve、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）
+# candidate approve/reject、answer、open-question resolve、config set、config approver、dispatch、new、init、develop、eval run、health、monitor、verify、guard……）
 # 只能由人或引擎运行
 AGENT_AIPM = {
     ("status",), ("check",), ("submit",), ("stats",), ("task", "start"), ("task", "done"), ("test", "result"),
@@ -42,6 +42,7 @@ AGENT_AIPM = {
     ("candidate", "brief"), ("candidate", "new"), ("candidate", "list"), ("candidate", "show"), ("candidate", "merge"),
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
     ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",), ("open-question", "list"),
+    ("inbox",), ("metrics",), ("config", "get"),  # 只读的汇总（第 27 节）；config set、config approver 只能由人运行
 }
 # 只有审查的角色能运行的：给结论、结束一轮、确认意见解决没有。角色不能给自己的产出下审查结论（引擎这边 review.py 也核对）
 REVIEWER_ONLY = {("review", "verdict"), ("review", "done"), ("review", "resolve"), ("review", "reopen")}
