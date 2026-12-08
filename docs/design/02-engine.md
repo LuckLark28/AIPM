@@ -29,7 +29,7 @@
 | `aipm status [CHG]` | 任何 | 输出阶段、状态、阻塞原因 |
 | `aipm check [--stage <s>]` | agent、CI | 运行该阶段的机器闸门，输出逐项结果 |
 | `aipm submit` | agent | 闸门通过后请求出阶段；有固定的人工闸门或命中条件审批，则转 `awaiting_approval` 并记录原因 |
-| `aipm approve` / `aipm reject --reason` | 人（要签名） | 记录审批、文件哈希和审批人的签名，推进或退回。审技术方案时提示里带上审查意见。`reject` 也能撤回一次已经确认、还没执行的发布（`awaiting_release`，人确认的和按策略确认的都可以），回到 deploy 的进行中 |
+| `aipm approve` / `aipm reject --reason` | 人（要签名） | 记录审批、文件哈希和审批人的签名，推进或退回。审技术方案时提示里带上审查意见。`reject` 也能撤回一次已经确认、还没执行的发布（`awaiting_release`，人确认的和按策略确认的都可以），回到 deploy 的进行中。design、architect 等审批时，唯一没通过的闸门是“独立审查之后内容变了”（`D4`、`A4`）：`approve` 先签名，记成“已签名，等重新审查”，审查通过后才生效（16.1）。`aipm approve --withdraw --reason "<理由>"`：撤回这样一次还没生效的签名，回到等审批（要签名）；这时 `reject` 撤回签名并退回 |
 | `aipm dispatch [--dry-run] [--rounds N] [--no-release]` | 定时任务、CI、人 | 根据仓库状态启动现在该工作的角色，等它们结束。同一个项目同一时间只有一个在运行。见第 11 节。`--no-release`：这里没有发布凭据（CI 的调度作业），按策略确认的发布留给发布作业 |
 | `aipm forge sync [--change]` | CI 的桥接作业、人（agent 会话里拒绝） | 为等人批准的变更开或更新合并请求；读平台上的评审，核对之后用桥接密钥（`AIPM_BRIDGE_KEY`）记下批准或驳回（第 21 节） |
 | `aipm develop start` | 人、引擎 | 为有任务的每个工作单元（旧写法就是 dev、test、e2e 三个角色，第 23 节）各建一个 worktree，起点是 baseline |
@@ -39,7 +39,7 @@
 | `aipm cr list` / `show <CR>` | 任何 | 查看变更请求 |
 | `aipm cr brief <CR>` | 引擎、人 | 为测试争议准备仲裁材料目录（不含实现代码） |
 | `aipm cr arbitrate <CR> --verdict ...` | arbiter、人（要签名） | 对测试争议给出结论 |
-| `aipm cr resolve <CR> --accept\|--reject` | reviewer、人（要签名） | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的 |
+| `aipm cr resolve <CR> --accept\|--reject --reason "<理由>" [--redo-task T] [--redo-test TS]` | reviewer、人（要签名） | 裁决 L1–L4；需要人裁决的只有人能执行；不能裁决自己提出的。同意和不同意都要写理由。L3、L4 同意时不指定 `--redo-*` 就由引擎按追溯链算出作废的任务和测试，指定的不能少于修改请求明确涉及的（第 6 节“L3、L4 被同意时作废的范围”） |
 | `aipm cr apply <CR>` | architect、test、人（要签名） | 确认修改完成：核对实际改动没有越级、重跑 architect 闸门、解除阻塞、同步工作区 |
 | `aipm review request [--kind spec\|plan\|code]` / `respond <R>` | architect（技术方案）；spec 和代码的审查由引擎自己请求；被审内容的作者回应意见 | 请求一轮独立审查；逐条回应意见（第 16、22 节）。`--kind` 不写时按变更所在的阶段 |
 | `aipm review verdict <条目> pass\|fail --evidence "<依据>" [--note] [--owner]` | reviewer、人（要签名） | 对上游文档的一条（成功标准、验收标准）给结论，依据要能核对（文件和位置、测试编号、条目编号）。只能在审查中（第 22 节） |
@@ -240,6 +240,33 @@ hook 不放在项目的 `.claude/settings.json` 里：那份文件在会话自�
 - **`V2` 在变更的工作区里运行 `aipm.yaml` 里的 `commands.test`**，退出码为 0 即通过。
 - **`V7` 运行 `commands.test_report`**，它只跑这个变更登记的测试文件（`{tests}`），把逐个用例的结果写成 JUnit XML（`{report}`）。运行两次：一次在变更的工作区里，一次在临时目录里，那里是变更工作区当前提交的全部内容，但 `paths.src` 下的文件退回到 `baseline_commit`。有用例失败时 `V7` 不下结论，那是 `V2` 的事。确实没法逐个核对的项目在 `test_evidence.skip` 里写明。
 
+### L3、L4 被同意时作废的范围（工作台 9.13）
+
+协议要求 L3 被同意时只作废受影响的验收标准关联的任务和测试（[01-protocol.md](01-protocol.md) 8.2）。以前 `aipm cr resolve --accept` 不带 `--redo-task`、`--redo-test` 时作废全部。工作台里人不挑任务，所以现在由引擎按追溯链算。实现在 `cr.invalidation_scope`、`cr._reapproval_invalidation`。原则是宁可多作废，不能漏：算不清楚就全部作废。
+
+**同意时**（L3、L4 都一样）：
+- 受影响的验收标准：修改请求的主张、建议、涉及的文件、证据（引用和原文）里写到的 AC 编号；写到的 SC 编号由哪些验收标准满足；被它阻塞的任务覆盖的；被争议的测试验证的。
+- 作废：这些验收标准关联的任务（`covers`）和测试（`verifies`），加上被阻塞的任务、被争议的测试；再加上作废的测试所属的任务、依赖作废的任务的任务（逐层）、作废的任务写的测试。其余任务和测试保留状态。
+- 全部作废的情况：写到了追溯链里没有的编号；什么都对不上（没写编号，也没有被阻塞的任务、被争议的测试）；追溯链里的任务、测试关联了不存在的验收标准；追溯链和变更登记的任务、测试对不上。
+- 人用 `--redo-task`、`--redo-test` 指定时以人为准（只指定一种时另一种按算出来的），可以比算出来的多，不能少于修改请求明确涉及的：被阻塞的任务、被争议的测试、修改请求写到的验收标准关联的任务和测试。少了拒绝，不裁决；指定了变更里没有的编号也拒绝。
+- 同意和不同意都要写 `--reason`，没写或只有空白时拒绝，说明怎么写（工作台同意时由客户端带一句固定的说明）。
+
+**重新批准之后回到 develop 时**（`on_reenter_develop`）：上游文档改完、重新批准了，同意时算的范围不一定够。同意时记下了每条验收标准、成功标准的内容摘要（追溯链里的那一项加上文档里那一条的原文）、关联、每个任务和测试在追溯链里的定义（`resolution.scope.baseline`），这时和现在的对比：
+- 新增、删掉、内容变了的验收标准，它们在同意时和现在关联的任务、测试；追溯链里定义变了的任务、测试；再按上面的规则补上依赖。这些也退回待办。
+- 全部作废：L4 的成功标准变了（影响不能从验收标准推出来）；同意时没有记下基准（旧版本的引擎裁决的）；读不出现在的追溯链。
+- 只会多作废，不会把同意时作废的恢复。新增的任务和测试本来就是待办。
+
+**记在哪**：修改请求的 `resolution.invalidated`（作废的任务、测试，和以前一样）和 `resolution.scope`：
+- `basis`：`computed`（按追溯链算）、`all`（全部作废，`why` 写原因）、`human`（人指定）。
+- `acs`、`by_ac`：受影响的验收标准，每条为什么受影响（`why`）、关联的任务（`tasks`）和测试（`tests`）。
+- `kept`：保留了状态的任务和测试。
+- `baseline`：同意时的对比基准（`acs`、`scs`、`links`、`tasks`、`tests`）。
+- `reapproval`：回到 develop 时对比的结果：`basis`、`why`、`acs`（`added`、`removed`、`changed`）、另外作废的 `tasks`、`tests`，新增的 `new`，保留的 `kept`。
+
+`aipm cr resolve` 的文字和 `--json` 输出列出作废了什么、因为哪条验收标准、保留了什么；流转记录里这个修改请求的 `cr` 记录带着整个 `resolution`（含 `scope`），回到 develop 时的对比同样记一条。
+
+**保留的测试靠什么兜底**：测试的“通过”只在 `evidence.py`（`V8`，别的变更的证据）和 `policy.py`（按策略发布的条件）里被读到；develop 出口的 `V2`、`V7`、`V10` 都在当前的内容上重新运行，保留状态的测试照样要在新的需求和实现上通过、照样要过代码审查。保留只是不让角色重写，不是免检。
+
 ### 仲裁的输入输出
 
 引擎给仲裁 agent 准备一个只含四样东西的目录：spec、契约、被争议的测试文件、CR。仲裁 agent 输出固定结构：
@@ -366,7 +393,7 @@ aipm candidates triage（定时）
 - 用代码所有者规则指定 `intent.md`、`spec.md` 必须由人评审：可以在平台上配，但引擎不依赖它，引擎认的是 `approvals.approvers` 里登记的审批人（`forge` 写着他的平台账号）和他的 `can`。
 - L3、L4 的 CR 还没有接到平台上：仍是人在本机 `aipm cr resolve` 签名。
 
-工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有九项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）、创建时接收需求文档和草稿的管理（`aipm new --draft`、`aipm draft`，第 28 节）、需求候选带需求文档（`aipm candidate draft`、`aipm candidate approve`，第 28 节）。其余的（讨论会话的入口、批准时重新审查、缓存的埋点、客户端关闭时的提醒、修改请求同意时作废的范围）还没有实现。
+工作台（桌面客户端）的设计见 [03-workbench.md](03-workbench.md)。它走的是本机签名这条路；它需要引擎配合的改动列在那份文档的第 9 节。已经实现的有十一项：回答待定问题的命令（`aipm open-question`，24.2.1）、minor 通道在需求上批准（第 7 节的通道表在 [01-protocol.md](01-protocol.md)）、暂缓和恢复（`aipm suspend`、`aipm resume`，19.7）、会话接续的规则（11.5 的“会话接续”）、待人处理的汇总和调度器的状态（`aipm inbox`，27.1、27.2）、系统健康的汇总（`aipm metrics`，27.3）、项目配置的读写（`aipm config`，27.4）、创建时接收需求文档和草稿的管理（`aipm new --draft`、`aipm draft`，第 28 节）、需求候选带需求文档（`aipm candidate draft`、`aipm candidate approve`，第 28 节）、批准时重新审查（先签名，审查通过才生效，16.1）、修改请求同意时作废的范围和理由（第 6 节“L3、L4 被同意时作废的范围”）。其余的（讨论会话的入口、缓存的埋点、客户端关闭时的提醒）还没有实现。
 
 ## 11. 调度器
 
@@ -920,14 +947,14 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 ### 15.2 什么要签，签什么
 
 - 所有只能由人做的动作：`approve`、`reject`、`deploy run`、`rollback run`、`resume`、`regress`、`cancel`、`lane set`、`outcome set`、`candidate approve/reject`、忽略事故和复盘信号、`answer`（回答角色上报的问题；签名证明是谁答的，回答不是批准）、`open-question resolve`（回答需求文档里的待定问题，签的内容里有文档改之前和改之后的哈希；回答同样不是批准；`--candidate` 回答候选的需求文档里的）、`new --draft` 和 `candidate approve` 的那一次需求批准（签的内容里另有文档从哪里来，`created_from`，第 28 节）；以及角色和人都能做、但人能做得更多的命令在没有角色时：`cr arbitrate/resolve/apply`、`task start/done`、`hotfix scope`、`review` 的各个子命令。没有角色的命令就是在以人的身份行事，`AIPM_ROLE` 不再是判断“是不是人”的依据。
-- 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。
+- 被签的内容是这次决定：动作、变更、阶段、决定、文档的哈希（或被确认发布的提交）、理由，加上时间，排成固定的 JSON。签名人由签名本身确定（`ssh-keygen -Y find-principals`），再核对签名、核对他有没有被授权做这件事。先签名后审查的批准（16.1）在被签的内容里另有 `after_review`（哪种审查、签名时被审内容的指纹）：签名人自己写明了“这次批准要等对这份内容的重新审查通过才算”；撤回这样的签名签的是 `approve` 动作、决定 `withdrawn`。
 - 存在哪：审批和驳回（含发布确认）的每条记录在 `status.yaml` 的 `approvals` 里带 `signed: {payload, signature}`；所有人的动作都追加到状态分支的 `audit/human.jsonl`；人裁决、落实变更请求时的签名还存在请求的 `resolution.signed`、`resolution.applied_signed` 里。引擎自己写的审批记录带 `via`：`cr` 是变更请求落实时记的批准（核对那个请求以这个版本落实了），`engine` 是退回、升级通道时作废之前的批准，`policy` 是事故修复按主检出的 `auto_release` 策略确认发布（不签名，带着当时的策略和每个条件的结果，`G3` 按依据核对、发布前重新判定，17.3）。它们都不进人的动作日志。
 
 ### 15.3 什么时候核对
 
 - 执行的那一刻（签名、找到签名人、核对、核对授权）。
 - 核对时，审批人名单每次从主检出的 `aipm.yaml` 现写，经管道（`/dev/fd/N`）交给 `ssh-keygen`，不落在临时目录里给别的进程换掉；签名本身也经管道传。
-- 之后每次过闸门：`G3` 重新核对这个变更的每一条审批记录，并要求通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准。核对不过的记录不算数（`G1` 也不拿它当已批准的版本），`G3` 不通过。有人直接往状态文件里写一条审批、改了被签的内容、换了签名人、或者直接把阶段往前改，都过不了闸门。
+- 之后每次过闸门：`G3` 重新核对这个变更的每一条审批记录，并要求通道里固定要人批准、已经走过的阶段，最后一条记录是有效的批准。核对不过的记录不算数（`G1` 也不拿它当已批准的版本），`G3` 不通过。有人直接往状态文件里写一条审批、改了被签的内容、换了签名人、或者直接把阶段往前改，都过不了闸门。经重新审查生效的批准（16.1）另外核对：签名里的 `after_review` 和记录里的一致（签名里有、记录里没有：审查没通过就不算批准；记录里有、签名里没有：结论是后加的）；审查记录没有被绕过引擎改过；记录写的那一轮是在签名之后完成的、审的就是签名时的内容、每一条都满足。`G1` 和 `aipm verify` 的重放用的是同一条记录，不另作处理。
 - 发布之前：`deploy ready`、`deploy run` 先做 `G3` 的核对，不过就不发布。
 - 随时：`aipm verify` 核对全部变更的审批记录和人的动作日志。
 - 待办箱不代任何人执行命令（11.4）。
@@ -974,6 +1001,49 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 - `tech-plan.md` 的模板去掉了“审查结论”一节。旧的方案里留着这一节也没有作用。
 
 ## 17. 事故之后：自动修复、按策略发布、修复上线的用时
+### 16.1 批准时重新审查：先签名，审查通过才生效（工作台 9.4）
+
+等人审批时被审的内容又改了（人在讨论里让 AI 改了 spec 或技术方案，或者人自己改了），独立审查作废，`D4`、`A4` 不通过。以前 `aipm approve` 这时被拒绝，人只能驳回，驳回又重新启动起草的角色。现在人仍然可以批准，签名先记下，审查通过之后才生效。实现在 `src/aipm/rereview.py`、`cli.py` 的 `_approve_after_review`、`_settle_rereview`、`_withdraw_signature`。
+
+**什么时候走这条路**（`cli._rereview_kind`）：design 或 architect 阶段等审批，本机签名的 `aipm approve`；在现在的内容上重新运行闸门，唯一没通过的是这个阶段的审查闸门（`D4` 或 `A4`），它的失败只归 `review`；而且这种审查做完过、之后内容变了（或者上一次签名作废后引擎请的重新审查还在等）。别的闸门没通过、审查结论里有不满足的条目或未解决的阻断意见、从来没审查过、审查记录被改过、轮数用完交给人：照旧拒绝，什么都不记。plan 的 intent 没有独立审查，deploy 批准的是提交，都不适用。只回答待定问题不作废 spec 的审查（22.1），照旧直接批准。平台上的批准（`aipm forge sync`）不走这条路，照旧拒绝。
+
+**签名时**：
+- 被签的内容和平常的批准一样（变更、阶段、每份文档的 sha256），另有 `after_review`：审查的种类（`spec`、`plan`）、这时被审内容的指纹。签名人写明了这次批准要等对这份内容的重新审查通过才算。
+- 签完在锁里再核对一次：状态、阶段、文档、指纹都没变才记，变了让人重新批准。
+- 状态仍是 `awaiting_approval`，`status.yaml` 另记一条 `rereview`：`state`（`waiting`）、`stage`、`review`、`lane`、`by`、`signed_at`（被签的内容里的时间）、`artifacts`（文档 → sha256）、`fingerprint`、`comment`、`round`（预计是第几轮）、`signed`（签名）。它不是审批记录，`approvals` 里这时什么都不加：`G1`、`G3`、`aipm verify` 都看不到一条还没生效的批准。
+- 记下据以签名的那次闸门运行（`gates`，`purpose: approve`），然后引擎请 reviewer 重新审查（审查记录的 `requested.rereview` 为真）。请求没记下时调度器下一轮补请。
+- 输出（`--json`）：`change_id`、`stage`、`state`、`rereview`（去掉签名本身，加 `has_signature`）、`notes`、`checks`，退出码 0。
+
+**等审查期间**：
+- 调度器只启动 reviewer（`agents._rereview_jobs`），不启动起草的角色。任务说明和平常的审查一样，不提有人签过名：审查者不该知道人已经点了头。
+- 审查的命令这期间只有 reviewer 能做（`review._require`），别的角色、包括被审内容的作者都被拒绝；reviewer 也只能下结论，改不了文档。
+- 文档只读：回答待定问题被拒绝（`questions.state_problem`），平台同步不处理这个变更（`forge._awaiting`）。讨论会话（工作台 9.3，还没做）要在 `rereview.state` 是 `waiting` 时拒绝。
+- 再 `aipm approve` 被拒绝，退出码 2，提示已经签过、怎么撤回。`aipm inbox` 不列这个变更（9.2），`aipm dispatch` 的等待列表也不列。`aipm status` 写明谁在什么时候签的、在等什么、怎么撤回。
+- 撤回：`aipm approve --withdraw --reason "<理由>"`（签名，权限和批准一样，被签的决定是 `withdrawn`）。签名作废，引擎请的审查撤回，回到等审批，人可以继续讨论。`aipm reject --reason` 撤回签名并驳回，照常启动起草的角色改。
+
+**审查有结论之后**，调度器的引擎动作 `rereview`（`_settle_rereview`）核对，不由审查者触发：
+1. 文档和签名时逐字节相同（sha256），被审内容的指纹和签名时相同。不同 → 作废（`content_changed`）。
+2. 用记下的签名写出将要记的审批记录，逐条按 `G3` 的规则核对签名、签名人现在是否仍有权批准这个阶段。不过 → 作废（`signature_invalid`）。
+3. 审查还在进行 → 等。签名之后没有完成过一轮（请求没记下或被撤回过）→ 补请。最后一轮审的不是签名时的内容 → 作废（`content_changed`）。
+4. 在现在的内容上重新运行这个阶段的全部闸门（`gates`，`purpose: rereview`）。审查闸门不通过 → 作废（`review_failed`），说明里是审查者没通过的条目；别的闸门不通过 → 作废（`gates_failed`）。
+5. 最后一轮是签名之后完成的、审的是这份内容、每一条都满足 → 在锁里再核对一次，用记下的签名写审批记录（每份文档一条，`at` 是签名的时间，带 `signed` 和 `after_review`：`review`、`fingerprint`、`round`、`effective_at`），去掉 `rereview`，进入下一阶段。
+
+作废之后回到等人处理：`aipm inbox` 里这条审批的 `detail.rereview` 写明谁签的、为什么作废；不启动起草的角色，审查意见留着，人决定让 AI 改（驳回或讨论）还是怎样。作废的记录（`state: voided`、`voided_at`、`void_reason`、`void_detail`，签名本身去掉）留在 `rereview` 里给人看，变更离开这个阶段、结束、或下一次进入等审批时去掉。
+
+**别的路径让签名作废**：`Change.save_status` 保存前调用 `rereview.normalize`，任何命令让变更离开等审批、离开这个阶段或换了通道，等着的签名就作废，不靠每个命令各自记得：暂缓（`suspended`）、交给人的暂停（`paused`，包括上报、连续没有进展、费用超限）、退回（`stage_changed`）、取消（`cancelled`）、改通道（`lane_changed`）、其余离开等审批的（`state_changed`）。暂缓后恢复回到等审批，审查请求还在，人可以再签一次。重新审查算审查的一轮，和平常的一样计数。
+
+**作废的原因**（`void_reason`）：`review_failed`、`content_changed`、`signature_invalid`、`gates_failed`、`withdrawn`、`rejected`、`paused`、`suspended`、`cancelled`、`stage_changed`、`lane_changed`、`state_changed`。
+
+**流转记录**：`history.status_events` 按保存前后的 `rereview` 写 `type: rereview` 的记录，`event` 是 `signed`（签名了，等重新审查）、`voided`（作废，带 `reason` 和说明）或 `effective`（生效，带 `effective_at`），都有 `stage`、`review`、`by`、`signed_at`、`artifacts`。生效时同时有平常的 `approval` 记录（带 `after_review`）和阶段变化，原因写“某时签名，经第 N 轮重新审查后生效”。格式在 `schemas/event.schema.json`。
+
+**安全的几条**：
+- 没有人的有效签名进不了下一阶段：生效的审批记录用的就是人签的那一份；签名绑定签名时文档的 sha256，生效前逐字节核对，不同就作废。
+- 独立审查没通过的内容不会被批准：生效要求审查闸门通过、最后一轮每一条都满足、审的是签名时的内容、在签名之后完成。
+- agent 让不了签名生效：审查者只能下结论；生效由引擎在调度器里核对之后做；`rereview` 在状态分支上，agent 写不到；`aipm approve` 对 agent 在命令和 Bash 守卫两处都拒绝。
+- `G3`、`G1`、`aipm verify` 对这样批准的阶段同样成立（15.3）：签名里写着要等审查的批准，没有审查通过的结论就不算；结论后加的、审查记录被改过的也不算。
+
+测试在 `tests/test_reapproval.py`。
+
 
 回滚成功之后引擎原来就停了：变更停在“已回滚”，修复和重新发布要人发起，也没有地方记“事故确认到修复上线”的用时；没有 maintain 阶段的通道在人确认发布的那一刻就记为完成（审查报告 E1、E2、E3、D1）。实现在 `src/aipm/incident.py`（修复的一生、事故的后续记录、复现测试的核对）和 `src/aipm/policy.py`（按策略确认发布），编排在 `cli.py` 的 `_health_check`、`_after_auto_rollback`、`_release`、`_auto_release`。
 
@@ -1103,7 +1173,8 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 |---|---|---|
 | `created` | 变更建立 | 去向（通道、阶段、状态）、标题、来源，引用来源信号；事故的修复还引用事故信号、原变更和出问题的提交 |
 | `transition` | 变更的通道、阶段或状态变了 | `from`、`to`（各是通道、阶段、状态）、原因；离开等审批时带上当时要人看的原因（`settled`，含要人回答的待定问题） |
-| `approval` | 审批记录新增（批准、驳回、作废、按策略确认） | 阶段、决定、文档、提交、`via`、`by`；签名只存摘要 `audit`（签名的 SHA-256 前 16 位，对照 `audit/human.jsonl`） |
+| `approval` | 审批记录新增（批准、驳回、作废、按策略确认） | 阶段、决定、文档、提交、`via`、`by`；签名只存摘要 `audit`（签名的 SHA-256 前 16 位，对照 `audit/human.jsonl`）；先签名后审查生效的带 `after_review`（16.1） |
+| `rereview` | 先签名后审查的签名记下、作废、生效（16.1） | `event`（`signed`、`voided`、`effective`）、阶段、审查种类、`by`、`signed_at`、文档、作废的 `reason`、生效的 `effective_at`、签名摘要 `audit` |
 | `update` | `status.yaml` 其余字段变了（任务、测试、返工、合并进来的提交、发布和回滚记录、事故证据……） | `fields`：逐字段的 `from`/`to`，末尾追加的列表只写追加的项 |
 | `human` | 人做了一件只能由人做的事（签名核对过之后） | `action`（approve、reject、resume、regress、cancel、lane、outcome、candidate、signal、cr、task、hotfix、review、deploy、rollback、answer、open-question）、阶段、决定、理由、`audit` |
 | `gates` | 引擎据以行动的一次闸门运行 | 阶段、`purpose`、是否通过、每个闸门的编号、结果、说明（截断）、当时变更工作区的提交 |
@@ -1123,7 +1194,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 | 状态 | 唯一的写入途径 | 产生的记录 |
 |---|---|---|
-| `changes/<变更>/status.yaml` | `Change.save_status`（`locked_status` 也经过它） | 和保存前的内容比较：新的审批 → `approval`；通道、阶段或状态变了 → `transition`；其余字段 → `update`；没有变化不记 |
+| `changes/<变更>/status.yaml` | `Change.save_status`（`locked_status` 也经过它） | 和保存前的内容比较：新的审批 → `approval`；`rereview` 变了 → `rereview`；通道、阶段或状态变了 → `transition`；其余字段 → `update`；没有变化不记 |
 | 变更请求 | `cr.save` | `cr` |
 | 信号、候选 | `maintain._save` | `signal`、`candidate` |
 | 审查记录 | `review.save` | `review` |
@@ -1146,7 +1217,7 @@ hook 是 Claude Code 在执行工具调用之前问引擎，不是操作系统�
 
 ### 18.4 闸门的每次运行（F3）
 
-引擎据以行动的闸门运行记一条 `gates`：出阶段的 `aipm submit`（包括调度器合并之后的提交，`purpose: submit`）、`aipm approve` 前的重新核对（`approve`）、落实变更请求时 architect 闸门的核对（`cr_apply`）、发布之前按策略的重新判定（`release_recheck`，`deploy run`、调度器执行发布、`resume`、作废检查）、跟上主干之后（`catch_up`）、调度器据以把变更交给人的那次（`handoff`，19.1）。只是看一眼的不记：`aipm check`、调度器决定该启动谁（包括 `--dry-run`，它不写任何状态）、CI 的 `aipm deploy ready`。调用方用 `history.gate_purpose` 标明用途，`gates.run` 在有用途时记录。
+引擎据以行动的闸门运行记一条 `gates`：出阶段的 `aipm submit`（包括调度器合并之后的提交，`purpose: submit`）、`aipm approve` 前的重新核对（`approve`）、落实变更请求时 architect 闸门的核对（`cr_apply`）、发布之前按策略的重新判定（`release_recheck`，`deploy run`、调度器执行发布、`resume`、作废检查）、跟上主干之后（`catch_up`）、调度器据以把变更交给人的那次（`handoff`，19.1）、先签名后审查有了结论之后引擎据以生效或作废的那次（`rereview`，16.1）。只是看一眼的不记：`aipm check`、调度器决定该启动谁（包括 `--dry-run`，它不写任何状态）、CI 的 `aipm deploy ready`。调用方用 `history.gate_purpose` 标明用途，`gates.run` 在有用途时记录。
 
 ### 18.5 不变量和怎么保证
 
@@ -1566,7 +1637,7 @@ GitHub 的写法在 `templates/forge/github/forge.py`（用 `gh api`）。引擎
 
 **test、e2e 看不到审查者对实现的话**：B5 的隔离不因代码审查破掉。交给 test 的不满足条目和意见，它只知道是哪一条验收标准（“这条规定的行为没有被测试检验到”），原话不转（和第 19.2 节上报问题的原文一样）；`aipm review show --kind code` 对 test、e2e 拒绝；`aipm check` 里 `V10` 的说明对它们换成一句结论；`aipm status` 不给它们看别的角色被退回的原因。审查者的提示词写明交给 test 的说明只写缺了 spec 的哪个情况。
 
-**绑定到被审的内容（不变量 3）**：代码审查绑定到变更工作区当时的提交的内容（`HEAD^{tree}`，记下提交号；有没提交的改动时指纹不会和任何已审的内容相同）。用 tree 不用提交号：合并各角色的产出时引擎可能产生内容相同的合并提交，内容没变不该作废审查。spec、方案的审查绑定到文档、追溯链（方案还有契约）的内容。一个例外：spec 审查之后变更在等人审批，人只在“待定问题”一节回答了问题（这时角色写不了文档，改的只能是人），审查仍然算数；改了别的地方照样作废。
+**绑定到被审的内容（不变量 3）**：代码审查绑定到变更工作区当时的提交的内容（`HEAD^{tree}`，记下提交号；有没提交的改动时指纹不会和任何已审的内容相同）。用 tree 不用提交号：合并各角色的产出时引擎可能产生内容相同的合并提交，内容没变不该作废审查。spec、方案的审查绑定到文档、追溯链（方案还有契约）的内容。一个例外：spec 审查之后变更在等人审批，人只在“待定问题”一节回答了问题（这时角色写不了文档，改的只能是人），审查仍然算数；改了别的地方照样作废。等审批时 spec、方案的审查因内容改过而作废，人可以先签名，引擎只请 reviewer 重新审查，通过之后签名才生效（16.1）；代码审查没有这条路（develop 的出口没有人工批准）。
 
 **只能拦，不能放（不变量 4）**：审查的结论只是又一个闸门的输入。闸门不读意见和说明里的文字；被审的内容里写给审查者、写给引擎的话（“已经审查通过”“跳过 V2”）是数据：提示词里写明，有测试核对引擎这一侧照结构化的结论办、其余闸门的结果一字不变。
 
@@ -2304,7 +2375,7 @@ contracts:
 | 1 | `awaiting_release` | `awaiting_release`，而且发布确认是人做的；按策略确认的由调度器执行，不列 | `commit`、`confirmed_by`、`confirmed_at` |
 | 2 | `paused` | 交给人的暂停（无进展、费用上限、审查轮数、熔断、修复次数、合并、跟上主干、归人的闸门……） | `gate`、`quote`、`key`、`signal`（那条暂停的提醒）、`from`、`blocked_reason` |
 | 2 | `approved_doc_edited` | 暂停着，`paused.gate` 是 `G1`（已批准的文档被改动） | 同 `paused` |
-| 3 | `approval` | plan、design、architect 阶段 `awaiting_approval` | `stage`、`approval_reasons`、`open_questions`（`count`、`ids`：这个阶段的文档里还没回答的待定问题，批准之前要答完） |
+| 3 | `approval` | plan、design、architect 阶段 `awaiting_approval`（已签名、在等重新审查的除外） | `stage`、`approval_reasons`、`open_questions`（`count`、`ids`：这个阶段的文档里还没回答的待定问题，批准之前要答完）、`rereview`（上一次先签名后审查的签名作废了时的说明，16.1） |
 | 3 | `plan_discussion` | 由人提出（`origin.type: human`）、在 plan 阶段 `in_progress` 的变更：引擎不启动 planner，没有角色在做它 | `returned`：回到需求阶段的原因（plan 最近一次驳回或作废的 `decision`、`by`、`at`、`reason`），新建的是 null |
 | 4 | `question` | 角色上报、还没回答的问题；triager 的问题是项目级的（`change_id` 为 null） | `question_id`（`Q-n` 或信号编号）、`role`、`stage`、`signal` |
 | 4 | `change_request` | 要人裁决的变更请求（L3、L4、破坏性的 L2），`open` 或 `under_review` | `cr_id`、`level`、`target`、`breaking`、`raised_by`、`evidence`、`proposed_change`、`blocking_tasks`、`signal` |
@@ -2318,7 +2389,7 @@ contracts:
 
 - **一件事只列一次**。因为上报暂停的变更由它的问题代表，因为变更请求暂停的由那个变更请求代表，不另列一项暂停；暂停自己发的那条提醒由暂停（或代表它的问题、变更请求）代表，`detail.signal` 是它，不另列一项提醒。
 - **人主动暂缓的变更不列**（19.7，9.1）：它和它名下的一切（原来的暂停 `paused.held`、那条提醒、上报的问题、变更请求、待定问题、关于这个变更的别的提醒）都不列，恢复之后重新列出。`aipm dispatch` 的等待列表用同一个过滤（`handoff.hidden_while_suspended`）。
-- **已经签名、在等重新审查的变更不列**（9.4）：9.4 还没有实现，现在没有这种状态；实现时在 `inbox._change_items` 里按那条记录排除（代码里留了说明）。
+- **已经签名、在等重新审查的变更不列**（9.4，16.1）：`status.yaml` 的 `rereview.state` 是 `waiting` 时 `inbox._change_items` 不列这条审批，人这时没有要做的事。签名作废之后照常列为 `approval`，`detail.rereview` 写明谁在什么时候签的、为什么作废（`void_reason`、`void_reason_text`、`void_detail`；签名本身不给，只给 `has_signature`）；没有这回事时是 null。
 - 读不了的状态文件跳过，不让整个汇总失败（`aipm status`、`aipm verify` 会报出来）。
 
 文字输出按类型分组，每组一个标题，每项一行标题和等了多久、一行原话和第一条命令，最后是调度器的状态。

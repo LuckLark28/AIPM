@@ -79,6 +79,10 @@ def state_problem(status: dict) -> str | None:
     if status["state"] != "awaiting_approval" or status["stage"] not in STAGES:
         return (f"现在是 {status['stage']} / {status['state']}。待定问题只在 plan、design 阶段等待审批时回答"
                 "（出阶段时还有问题，引擎转给人；批准之前要答完）")
+    r = status.get("rereview") or {}
+    if r.get("state") == "waiting":  # 已签名、等重新审查（03-workbench.md 9.4）：文档只读
+        return (f"{r.get('by')} 已经在 {r.get('signed_at')} 签名批准，在等重新审查，这期间文档只读。"
+                "要改先撤回签名（aipm approve --withdraw --reason）")
     return None
 
 

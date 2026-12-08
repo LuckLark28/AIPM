@@ -71,6 +71,10 @@ stateDiagram-v2
     in_progress --> next: submit，闸门通过且无需人审批
     awaiting_approval --> next: approve
     awaiting_approval --> in_progress: reject
+    awaiting_approval --> signed_waiting: approve，唯一没通过的是“审查之后内容变了”（design、architect）
+    signed_waiting --> next: 重新审查通过，引擎核对后按这次签名批准
+    signed_waiting --> awaiting_approval: 审查不通过 / 内容又变 / 签名用不了 / 撤回签名（签名作废）
+    signed_waiting --> in_progress: reject（撤回签名并退回）
     in_progress --> blocked: L3 或 L4 变更请求 / 熔断 / 修复次数两次用完
     blocked --> in_progress: 驳回变更请求 / resume
     in_progress --> blocked: suspend（人暂缓，awaiting_approval、awaiting_release、blocked 也能暂缓）
@@ -80,7 +84,10 @@ stateDiagram-v2
     blocked --> cancelled: cancel
     next: 下一阶段 in_progress，最后一个阶段之后为 done
     earlier: 更早的阶段 in_progress
+    signed_waiting: awaiting_approval，已签名，等重新审查（只启动审查者，文档只读）
 ```
+
+`signed_waiting` 不是一个新的状态：`status.yaml` 的 `state` 仍是 `awaiting_approval`，另记一条 `rereview`。这期间暂缓、暂停、退回、取消、改通道，签名都作废，按那个动作的规则流转。规则见 [02-engine.md](02-engine.md) 16.1。
 
 ## 4. architect 出口：技术方案要不要人审
 
@@ -153,11 +160,13 @@ flowchart TD
     L3 --> PAUSE["变更暂停，所有 agent 停止写入"]
     L4 --> PAUSE
     PAUSE --> R34{"人裁决"}
-    R34 -->|"驳回"| RESTORE
-    R34 -->|"采纳 L3"| BACKD(["退回 design"])
-    R34 -->|"采纳 L4"| BACKP(["退回 plan"])
-    BACKD --> AGAIN["按正常流程修改并重新审批<br/>回到 develop 时变更请求自动标记为已落实"]
+    R34 -->|"驳回（写理由）"| RESTORE
+    R34 -->|"采纳（写理由）"| SCOPE["引擎按追溯链算作废的范围<br/>改到的验收标准关联的任务、测试和依赖它们的任务<br/>算不清楚就全部作废"]
+    SCOPE -->|"L3"| BACKD(["退回 design"])
+    SCOPE -->|"L4"| BACKP(["退回 plan"])
+    BACKD --> AGAIN["按正常流程修改并重新审批"]
     BACKP --> AGAIN
+    AGAIN --> REDEV["回到 develop：变更请求自动标记为已落实<br/>对比批准前后的验收标准，变了的关联的任务、测试也作废<br/>其余保留原状态"]
 ```
 
 ## 7. 测试失败的处理和仲裁
@@ -282,6 +291,7 @@ flowchart TD
     CRON["定时任务或 CI<br/>aipm dispatch"] --> READ["读仓库状态<br/>按固定的对应关系判定该做什么"]
     READ --> KIND{"这件事由谁做？"}
     KIND -->|"等人审批、评估、裁决<br/>或已暂停"| WAIT["不启动，列在“等待”里"]
+    KIND -->|"已签名、等重新审查"| REV["只启动审查者；有结论后<br/>引擎核对，生效或作废签名"]
     KIND -->|"建工作区、合并并提交"| ENGINE["引擎自己做<br/>确定性动作，不需要 agent"]
     KIND -->|"写文档、写代码、审查、仲裁、整理信号"| LOCK{"同一件事<br/>已有会话在跑？"}
     LOCK -->|"是"| SKIP["跳过"]

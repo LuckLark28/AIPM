@@ -118,8 +118,10 @@ def test_an_edit_elsewhere_after_answering_still_voids_the_review(ws):
     assert ws.check()["D4"]["status"] == "pass"
     ws.write_body("spec.md", md.split_front_matter(spec_text(ws))[1].replace("共三步", "共五步"))
     assert ws.check()["D4"]["status"] == "fail"
+    # 9.4 之前这里批准被拒绝（退出码 1）。现在审查作废照样成立，只是批准不再被拒：签名先记下，等重新审查通过才生效，
+    # 阶段不前进（详见 tests/test_reapproval.py）
     code, out = ws.run("approve", "--by", "alice")
-    assert code == 1 and "D4" in out and ws.status()["stage"] == "design"
+    assert code == 0 and ws.status()["stage"] == "design" and ws.status()["rereview"]["state"] == "waiting", out
 
 
 def test_answering_at_plan_lets_the_requirement_be_approved(ws):

@@ -241,12 +241,27 @@ def reset_rounds(change: Change) -> None:
 
 # ---------- 写 ----------
 
+def _rereview_window(change: Change, kind: str) -> bool:
+    """人已经签名、在等对这种审查的重新审查（03-workbench.md 9.4）：变更在等审批，审查照常进行。"""
+    r = change.status.get("rereview") or {}
+    return change.status["state"] == "awaiting_approval" and r.get("state") == "waiting" and r.get("review") == kind
+
+
 def _require(change: Change, role: str | None, allowed: tuple[str, ...], what: str, kind: str = "plan") -> None:
     spec, status = _kind(kind), change.status
     # 人（签名）在变更因审查谈不拢而暂停时也能裁决：先裁决，再 aipm resume
     states = ("in_progress",) if role else ("in_progress", "blocked")
+    window = _rereview_window(change, kind)
+    if window:
+        # 签名之后等重新审查：只有审查者（和人、引擎）能动审查记录。被审内容的作者这时不能回应、不能提意见：
+        # 文档只读，作者不在场，回应要等签名作废、回到它手里之后
+        if role and role != "reviewer":
+            raise AipmError(f"{change.id} 已经由人签名，在等重新审查{spec['what']}。这期间只有审查者能做审查的操作，"
+                            f"当前会话的角色是 {role}。")
+        states += ("awaiting_approval",)
     if status["stage"] != spec["stage"] or status["state"] not in states:
-        raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}。{spec['what']}的审查只在 {spec['stage']} 阶段进行。")
+        raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}。{spec['what']}的审查只在 {spec['stage']} 阶段进行"
+                        + ("（等人审批时只在人签名之后、等重新审查期间进行）" if status["state"] == "awaiting_approval" else "") + "。")
     if role and role not in allowed:
         raise AipmError(f"{what}由 {' 或 '.join(allowed) or '引擎'} 做（或由人签名后做），当前会话的角色是 {role}。")
 
@@ -258,9 +273,11 @@ def _comment(data: dict, cid: str) -> dict:
     return found
 
 
-def request(change: Change, role: str | None, by: str, kind: str = "plan", context: list[str] | None = None) -> list[str]:
+def request(change: Change, role: str | None, by: str, kind: str = "plan", context: list[str] | None = None,
+            rereview: bool = False) -> list[str]:
     """请求一轮审查。role 是 None、by 是 engine 时是引擎自己请求（spec、代码的审查在其余闸门都通过之后）。
-    context：引擎给审查者的材料（例如这次闸门运行里测试和证据的结果），带进 reviewer 的任务说明。"""
+    context：引擎给审查者的材料（例如这次闸门运行里测试和证据的结果），带进 reviewer 的任务说明。
+    rereview：人签名之后引擎请的重新审查（03-workbench.md 9.4）。请求里记下这一点；签名作废时据此撤回这次请求（withdraw_request）。"""
     _require(change, role, _kind(kind)["requesters"], "提交审查", kind)
     data = load(change, kind)
     if data["status"] == "待审查":
@@ -271,12 +288,26 @@ def request(change: Change, role: str | None, by: str, kind: str = "plan", conte
         asked["commit"] = git(change.workspace, "rev-parse", "HEAD")
     if context:
         asked["context"] = [str(x)[:400] for x in context[:20]]
+    if rereview:
+        asked["rereview"] = True
     data.update(status="待审查", requested=asked, pending={})
     save(change, data, kind)
     notes = [f"已提交{_kind(kind)['what']}的审查，reviewer 会接手（第 {len(data['rounds']) + 1} 轮）"]
     if pending:
         notes.append(f"还没有回应的意见：{'、'.join(pending)}。reviewer 会看到它们没有回应")
     return notes
+
+
+def withdraw_request(change: Change, kind: str) -> list[str]:
+    """撤回人签名之后引擎请的重新审查（签名被撤回、驳回、内容又变了……，03-workbench.md 9.4）。只撤回带 rereview 标记、
+    还没有结束的那一次请求：这一轮已经给出的结论（pending）一并去掉，审查状态回到请求之前（有完成的轮次时是已完成，否则未开始）。
+    已经完成的轮次、意见和回应都留着。不是重新审查的请求、已经结束的请求不动。"""
+    data = load(change, kind)
+    if data["status"] != "待审查" or not (data.get("requested") or {}).get("rereview"):
+        return []
+    data.update(status="已完成" if data["rounds"] else "未开始", requested=None, pending={})
+    save(change, data, kind)
+    return [f"撤回了引擎请的重新审查（{_kind(kind)['what']}）"]
 
 
 def comment(change: Change, role: str | None, by: str, level: str, text: str, kind: str = "plan", to: str | None = None) -> dict:

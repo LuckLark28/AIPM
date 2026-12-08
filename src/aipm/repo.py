@@ -492,17 +492,20 @@ class Change:
     def save_status(self, status: dict) -> None:
         """保存 status.yaml，这是它唯一的写入途径。流转记录在这里产生（history.status_events）：
         和保存前的内容比较，阶段或状态变了记一条流转，新的审批、其余字段的变化各记一条，和状态在同一把锁里、同一次写入里。"""
-        from . import history  # 避免循环导入
+        from . import history, rereview  # 避免循环导入
 
         status["updated_at"] = now()
         if status.get("state") != "blocked":
             status.pop("paused", None)  # 暂停记录只在暂停时有意义（handoff.pause 写下它），解除暂停的各条路径不用各自去掉
-        errs = schema_errors(status, "status")
-        if errs:
-            raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
         path = self.state_dir / "status.yaml"
         with self._lock():
             before = load_yaml(path) if path.is_file() else None
+            # 已签名、等重新审查的批准（03-workbench.md 9.4）：变更离开等审批、离开这个阶段、换了通道，等着的签名就作废。
+            # 和 paused 一样在唯一的写入途径里做，暂缓、暂停、退回、取消、改通道的各条路径不用各自记得
+            rereview.normalize(before if isinstance(before, dict) else None, status)
+            errs = schema_errors(status, "status")
+            if errs:
+                raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
             history.save(self.project, path, yaml_text(status), history.status_events(self.id, before, status))
 
     def _lock(self):

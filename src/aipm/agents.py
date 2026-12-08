@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import develop, gates, guard, handoff, history, isolation, maintain, owners, proc, review, units, workspace
+from . import develop, gates, guard, handoff, history, isolation, maintain, owners, proc, rereview, review, units, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, load_yaml, now, read_jsonl, resource_root, schema_errors, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -236,6 +236,8 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
         # 跟上主干是确定性的，冲突也不是哪个角色能修的：引擎自己合，冲突就交给人
         return [Job(f"{cid}:engine:catch_up", "engine", None, cid, root,
                     f"主干 {project.base} 前进了：把它合进变更的工作区，重新过 {stage} 阶段的闸门", action="catch_up")], []
+    if state == "awaiting_approval" and rereview.waiting(status):
+        return _rereview_jobs(project, change, rereview.waiting(status)), []
     if state == "awaiting_approval":
         why = "；".join(status.get("approval_reasons") or [])
         return [], [Waiting(cid, f"等人审批 {stage} 阶段（aipm approve / aipm reject）" + (f"：{why}" if why else ""))]
@@ -342,6 +344,23 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if all_done and not requests:
         jobs.append(Job(f"{cid}:engine:merge", "engine", None, cid, root, "全部任务完成：合并各角色的产出并提交出阶段", action="merge_submit"))
     return jobs, waiting
+
+
+def _rereview_jobs(project: Project, change: Change, record: dict) -> list[Job]:
+    """人已经签名、在等重新审查（03-workbench.md 9.4）：只启动审查者，不启动起草的角色（designer、architect）。
+    审查有了结论、或者签名已经用不了（文档又变了）时，由引擎核对、处理（rereview 动作：生效或作废），不由审查者触发。
+    给审查者的任务说明和平常的审查一样，不说人已经签了名：审查者照常独立地审，不受“人已经同意了”影响。"""
+    from . import incident  # 避免循环导入
+    status, cid, root = change.status, change.id, change.workspace
+    kind = record["review"]
+    current = review.fingerprint(change, kind)
+    if review.state(change, kind)[0] == "待审查" and current == record["fingerprint"]:
+        details = incident.evidence_lines(status) + answer_lines(status, "reviewer") + review.task_lines(change, kind)
+        reason = "审查技术方案" if kind == "plan" else f"独立审查：{review.KINDS[kind]['what']}"
+        return [Job(f"{cid}:reviewer:{'review' if kind == 'plan' else f'review-{kind}'}", "agent", "reviewer", cid, root, reason, details)]
+    why = ("签名之后被审的内容又变了，签名要作废" if current != record["fingerprint"] else
+           "重新审查有了结论：引擎核对之后，用记下的签名批准或作废它")
+    return [Job(f"{cid}:engine:rereview", "engine", None, cid, root, why, action="rereview")]
 
 
 def _test_lines(project: Project, unit) -> list[str]:
@@ -1569,9 +1588,11 @@ def stall(project: Project, job: Job, count: int) -> str:
     why = f"连续 {count} 次没有进展：{job.role or '引擎'}（{job.reason}）"
     if job.change_id:
         last = (load_state(project).get(job.key) or {}).get("last") or {}
+        # 人签名之后的重新审查（9.4）：审查者在等审批的变更上运行，它没有进展同样交给人；暂停让那次签名作废（rereview.normalize）
+        states = ("in_progress", "awaiting_approval") if job.role == "reviewer" else ("in_progress",)
         return pause(project, job.change_id, why, gate=handoff.STALL, quote=[job.reason, *job.details[:5]],
                      commands=[f"看日志 {last.get('log') or '.aipm/agents/logs/'}",
-                               *handoff.default_commands(job.change_id)], states=("in_progress",))
+                               *handoff.default_commands(job.change_id)], states=states)
     log_event(project, "pause", job, why=why)  # 项目级的事（整理信号、起草候选的需求文档）：没有变更可以暂停，提醒人
     if job.candidate:  # 候选的需求文档记为起草失败：评审页、aipm candidate show 据此显示，不能批准
         from . import reqdoc  # 避免循环导入

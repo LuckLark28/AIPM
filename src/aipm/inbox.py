@@ -19,7 +19,7 @@ import threading
 from datetime import datetime, timezone
 
 from . import cr as crs
-from . import handoff, history, maintain, questions, release, reqdoc
+from . import handoff, history, maintain, questions, release, reqdoc, rereview
 from .repo import Change, Project, now
 
 # 事项的类型。字段名定了就写进了 02-engine.md 27.1，客户端照着解析：只增不改
@@ -156,9 +156,10 @@ def _change_items(change: Change, s: dict, entered: tuple[dict, str] | None, at:
                                      "proposed_change": c.get("proposed_change"), "blocking_tasks": c.get("blocking_tasks") or [],
                                      "signal": None}))
 
-    if state == "awaiting_approval":
-        # 9.4（批准时重新审查）实现之后：已经签名、在等重新审查的变更状态仍是 awaiting_approval，另有一条“已签名，等重新审查”
-        # 的记录。那种变更不是在等人，在这里按那条记录排除（03-workbench.md 9.4）。现在还没有这种状态
+    if state == "awaiting_approval" and rereview.waiting(s):
+        # 已经签名、在等重新审查（03-workbench.md 9.4）：状态仍是 awaiting_approval，但不是在等人，不列
+        pass
+    elif state == "awaiting_approval":
         reasons = list(s.get("approval_reasons") or [])
         if stage == "deploy":
             out.append(_item("release_approval", f"release_approval:{cid}", status=s, title=f"确认发布：{s['title']}",
@@ -177,7 +178,9 @@ def _change_items(change: Change, s: dict, entered: tuple[dict, str] | None, at:
             out.append(_item("approval", f"approval:{cid}:{stage}", status=s, title=f"审批 {stage} 阶段：{s['title']}",
                              text="；".join(reasons) or None, since=since_state, commands=cmds,
                              detail={"stage": stage, "approval_reasons": reasons,
-                                     "open_questions": {"count": len(open_qs), "ids": [q["id"] for q in open_qs]}}))
+                                     "open_questions": {"count": len(open_qs), "ids": [q["id"] for q in open_qs]},
+                                     # 上一次签名作废了（重新审查没通过、人撤回……）：作废的记录，带原因和审查意见（9.4）；没有时 null
+                                     "rereview": rereview.public(s.get("rereview"))}))
     elif state == "awaiting_release":
         conf = release.confirmation(s)
         if conf and conf.get("via") != "policy":  # 按策略确认的由调度器自己执行，不等人

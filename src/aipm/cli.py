@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, review, signing, units
+from . import broker, configedit, develop, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, rereview, review, signing, units
 from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -530,6 +530,7 @@ def cmd_status(args) -> int:
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
         for r in s.get("approval_reasons") or []:
             line += f"\n          需要审批的原因：{r}"
+        line += "".join(f"\n          {x}" for x in rereview.status_lines(s))  # 已签名、等重新审查，或上一次签名作废了（9.4）
         if s["blocked_reason"]:
             line += f"\n          阻塞原因：{s['blocked_reason']}"
         paused = handoff.paused_by(s)
@@ -704,16 +705,21 @@ def _policy_decision(change: Change, status: dict, results: list[gates.Result]) 
             f"（不是人的批准，依据记在审批记录里）", *loose, *_advance(change, status), "调度器下一轮执行发布"], []
 
 
+def _approval_artifacts(change: Change, stage: str) -> dict[str, str]:
+    """审批这个阶段时签名绑定的文档和它们现在的 sha256。"""
+    names = list(gates.STAGE_ARTIFACTS.get(stage, []))
+    lane = change.lane
+    if stage == "architect" and "plan" in lane["stages"] and "plan" not in lane.get("human_gates", []):
+        names.insert(0, "intent.md")  # plan 没有单独审批的通道，intent 在这里一并审
+    return {name: sha256(change.path(name)) for name in names if change.path(name).is_file()}
+
+
 def _record(change: Change, status: dict, stage: str, decision: str, comment: str, args, signer=None) -> str:
     """记一次审批。审批人对“哪个变更、哪个阶段、哪些文档的哪个版本（或哪个提交）、什么决定”签名，签名随每条记录保存。返回审批人。
 
     signer：代码托管平台上的决定经桥接回流时（aipm forge sync）由它签名，返回（审批人，记录里另加的字段：签名、via、依据）；
     不给时是人在本机用自己的密钥签名。两条路记下的内容和核对的事一样（第 21 节）。"""
-    names = list(gates.STAGE_ARTIFACTS.get(stage, []))
-    lane = change.lane
-    if stage == "architect" and "plan" in lane["stages"] and "plan" not in lane.get("human_gates", []):
-        names.insert(0, "intent.md")  # plan 没有单独审批的通道，intent 在这里一并审
-    artifacts = {name: sha256(change.path(name)) for name in names if change.path(name).is_file()}
+    artifacts = _approval_artifacts(change, stage)
     head = None
     if stage == "deploy":
         # 发布确认针对的是一个提交：变更工作区现在的提交。CI 只发布被批准的那个提交
@@ -760,22 +766,201 @@ def _awaiting(args, withdraw: bool = False) -> tuple[Change, dict]:
 
 
 def cmd_approve(args) -> int:
+    if getattr(args, "withdraw", False):
+        return _withdraw_signature(args)
+    if getattr(args, "reason", None) is not None:
+        raise AipmError("aipm approve 的 --reason 只和 --withdraw 一起用（撤回签名的理由）。批准时的说明用 --comment")
     change, status = _awaiting(args)
     code, data, text = _approve(change, status, args)
     emit(args, data, text)
     return code
 
 
+def _waiting_hint(change: Change, r: dict) -> str:
+    return (f"{change.id} 的 {r['stage']} 已经由 {r['by']} 在 {r['signed_at']} 签名批准，正在等重新审查：审查通过后按那次签名生效，"
+            "不用再批准。要撤回签名用 aipm approve --withdraw --reason \"<理由>\"（回到等审批）；"
+            "撤回并退回修改用 aipm reject --reason \"<理由>\"")
+
+
+def _rereview_kind(change: Change, stage: str, results: list[gates.Result]) -> str | None:
+    """能不能先签名、重新审查通过后再生效（03-workbench.md 9.4）：这个阶段有独立审查（design、architect），
+    唯一没通过的闸门是这个阶段的审查（D4、A4），它的失败只归 review（不是不满足的条目、未解决的阻断意见、轮数用完、记录被改过），
+    而且原因是“审查之后内容变了”：审查完成过、现在的内容和那时不同；或者之前的签名作废时引擎请的重新审查还没结束。
+    能就返回审查的种类，否则 None（照旧拒绝批准）。"""
+    kind = rereview.kind_for(stage)
+    if kind is None:
+        return None
+    failed = [r for r in results if r.status == "fail"]
+    if len(failed) != 1 or failed[0].id != rereview.GATES[stage] or set(failed[0].owned or {}) != {"review"}:
+        return None
+    data = review.load(change, kind)
+    if not data["rounds"]:
+        return None  # 从来没有审查过：不是“审查之后又改了”，照旧等引擎请审查、审查通过之后再批准
+    if data["status"] == "已完成" and review.stale(change, data, kind):
+        return kind
+    if data["status"] == "待审查" and (data.get("requested") or {}).get("rereview"):
+        return kind
+    return None
+
+
+def _approve_after_review(change: Change, args, results: list[gates.Result], kind: str) -> tuple[int, dict, str]:
+    """先签名、重新审查通过后再生效（03-workbench.md 9.4，02-engine.md 16.1）。签名绑定这时文档的内容（哈希）和被审内容的指纹；
+    状态仍是 awaiting_approval，记一条 rereview（waiting）；引擎请 reviewer 重新审查，有结论之后由调度器核对、处理。"""
+    stage = change.status["stage"]
+    artifacts = _approval_artifacts(change, stage)
+    fp = review.fingerprint(change, kind)
+    comment = args.comment or ""
+    payload = {"change": change.id, "stage": stage, "decision": "approved", "artifacts": artifacts, "commit": None,
+               "comment": comment, "after_review": {"review": kind, "fingerprint": fp}}
+    by, signed = signing.human(change.project, args, "approve", payload, stage)
+    next_round = len(review.load(change, kind)["rounds"]) + 1
+    with history.because("已签名，等重新审查"), change.locked_status() as status:
+        # 签名期间（输入密钥口令时）变更或文档又变了：不记这次签名，让人重新批准
+        if status["state"] != "awaiting_approval" or status["stage"] != stage:
+            raise AipmError(f"{change.id} 在签名期间变成了 {status['stage']} / {status['state']}，没有记下这次签名。")
+        if rereview.waiting(status):
+            raise AipmError(_waiting_hint(change, rereview.waiting(status)))
+        if _approval_artifacts(change, stage) != artifacts or review.fingerprint(change, kind) != fp:
+            raise AipmError(f"{change.id} 的文档在签名期间又改了，签名绑定的不是现在的内容，没有记下。重新运行 aipm approve")
+        record = rereview.new_record(status, kind, by, signed, artifacts, fp, comment, next_round)
+        status["rereview"] = record
+    with history.gate_purpose("approve"):  # 签名之后再记：据以先签名后审查的这次闸门运行记在审批人名下
+        gates.record_run(change, stage, results)
+    try:
+        with history.engine("人已签名，引擎请审查者重新审查"):
+            asked = review.request(change, None, "engine", kind, rereview=True)
+    except AipmError as e:  # 请求没记下：调度器处理这条记录时会补请（_settle_rereview）
+        asked = [f"请求重新审查没有记下（{e}），调度器下一轮会补请"]
+    what = review.KINDS[kind]["what"]
+    notes = [f"{by} 已签名批准 {stage}：{what}在审查之后改过，审查者会再看一遍", *asked,
+             "审查通过后按这次签名进入下一阶段；不通过这次签名作废，带着审查意见回到等你处理。签名之后到审查有结论之前，文档只读",
+             f"撤回签名：aipm approve --withdraw --change {change.id} --reason \"<理由>\"；"
+             f"撤回并退回修改：aipm reject --change {change.id} --reason \"<理由>\""]
+    status = change.status
+    return (0, {"change_id": change.id, "stage": stage, "state": status["state"], "rereview": rereview.public(status.get("rereview")),
+                "notes": notes, "checks": [r.as_dict() for r in results]},
+            f"{change.id}：" + "；".join(notes))
+
+
+def _withdraw_signature(args) -> int:
+    """aipm approve --withdraw：撤回已签名、在等重新审查的批准，回到等审批（继续讨论）。要签名，和批准是同一项权限。"""
+    reason = " ".join((args.reason or "").split())
+    if not reason:
+        raise AipmError("撤回签名要写理由（--reason）：为什么撤回，接下来打算怎么办。")
+    change, status = _awaiting(args)
+    r = rereview.waiting(status)
+    if r is None:
+        last = status.get("rereview")
+        raise AipmError(f"{change.id} 没有已签名、在等重新审查的批准，没有可撤回的"
+                        + (f"（上一次签名已经作废：{rereview.VOID_REASONS.get(last.get('void_reason'), '')}）" if last else "")
+                        + "。驳回用 aipm reject --reason")
+    stage = status["stage"]
+    by = signing.human(change.project, args, "approve", {"change": change.id, "stage": stage, "decision": "withdrawn",
+                                                         "signed_at": r["signed_at"], "reason": reason}, stage)[0]
+    with change.locked_status() as current:
+        r = rereview.waiting(current)
+        if r is None:
+            raise AipmError(f"{change.id} 在签名期间已经不在等重新审查了，没有撤回。用 aipm status --change {change.id} 看现在的状态")
+        rereview.void(r, "withdrawn", f"{by} 撤回：{reason}")
+        kind = r["review"]
+    with history.engine("签名撤回了，撤回引擎请的重新审查"):
+        notes = review.withdraw_request(change, kind)
+    record = rereview.public(change.status.get("rereview"))
+    emit(args, {"change_id": change.id, "stage": stage, "state": change.status["state"], "withdrawn": True, "rereview": record,
+                "notes": notes},
+         f"{change.id}：{by} 撤回了 {r['by']} 在 {r['signed_at']} 的签名，回到等审批。理由：{reason}"
+         + (f"。{'；'.join(notes)}" if notes else ""))
+    return 0
+
+
+def _settle_rereview(change: Change) -> dict:
+    """调度器的 rereview 动作：人签名之后的重新审查有了结论（或签名已经用不了），由引擎核对、处理（03-workbench.md 9.4）。
+    审查者只给结论，批准不由它触发；这里逐条核对之后才用记下的签名批准：
+    - 文档和签名时逐字节相同（sha256），被审内容的指纹和签名时相同；签名仍然有效、签名人仍然有权批准这个阶段；
+    - 审查记录里最后一轮是签名之后对这份内容做的；没有请过审查（请求没记下）就补请；
+    - 在现在的内容上重新运行这个阶段的全部闸门：都通过 → 批准、进入下一阶段；审查没通过 → 签名作废，回到等人处理，
+      不启动起草的角色，审查意见留着；别的闸门没通过 → 签名作废，回到等人处理。"""
+    status = change.status
+    r = rereview.waiting(status)
+    if r is None or status["state"] != "awaiting_approval":
+        return {"ok": True, "note": "没有在等重新审查的签名"}
+    kind, stage = r["review"], r["stage"]
+
+    def voided(reason: str, detail: str) -> dict:
+        with change.locked_status() as s:
+            w = rereview.waiting(s)
+            if w is not None and w.get("signed_at") == r.get("signed_at"):
+                rereview.void(w, reason, detail)
+        with history.engine("签名作废了，撤回引擎请的重新审查"):
+            review.withdraw_request(change, kind)
+        return {"ok": True, "voided": reason,
+                "note": f"{r['by']} 的签名作废（{rereview.VOID_REASONS[reason]}）：{detail[:300]}。回到等人处理，不启动起草的角色"}
+
+    now_artifacts = _approval_artifacts(change, stage)
+    if now_artifacts != r["artifacts"]:
+        changed = sorted(n for n in set(now_artifacts) | set(r["artifacts"]) if now_artifacts.get(n) != r["artifacts"].get(n))
+        return voided("content_changed", f"签名之后 {'、'.join(changed)} 又变了，签名绑定的不是现在的内容")
+    if review.fingerprint(change, kind) != r["fingerprint"]:
+        return voided("content_changed", f"签名之后被审的内容（{review.KINDS[kind]['what']}）又变了")
+    records = rereview.approval_records(r, 1, now())
+    for a in records:
+        why = signing.approval_problem(change.project, change.id, a)
+        if why:
+            return voided("signature_invalid", f"{a['artifact']}：{why}")
+    data = review.load(change, kind)
+    if data["status"] == "待审查":
+        return {"ok": True, "note": "还在等审查者重新审查"}
+    finished = [x for x in data["rounds"] if str(x.get("at") or "") >= str(r["signed_at"])]
+    if not finished:  # 签名之后还没有请过（请求没记下，或被撤回过）：补请
+        with history.engine("人已签名，引擎请审查者重新审查"):
+            notes = review.request(change, None, "engine", kind, rereview=True)
+        return {"ok": True, "note": "；".join(notes)}
+    if data["rounds"][-1].get("fingerprint") != r["fingerprint"]:
+        return voided("content_changed", "重新审查看到的内容和签名时的不同")
+    with history.gate_purpose("rereview"):  # 据以生效或作废的那次闸门运行记进流转记录
+        results = gates.run(change, stage)
+    failed = [x for x in results if x.status == "fail"]
+    gate_id = rereview.GATES[stage]
+    if any(x.id == gate_id for x in failed):
+        lines = [m for x in failed if x.id == gate_id for m in x.messages]
+        return voided("review_failed", "；".join(lines) or "重新审查没有通过")
+    if failed:
+        return voided("gates_failed", "；".join(f"{x.id} {'；'.join(x.messages)}" for x in failed))
+    round_no, why = rereview.passing_round(review.load(change, kind), r["fingerprint"], r["signed_at"])
+    if why:  # 闸门通过了而这一轮核对不过（不该发生）：不批准
+        return voided("review_failed", why)
+    effective = now()
+    with history.because("签名之后经重新审查生效"), change.locked_status() as s:
+        w = rereview.waiting(s)
+        if w is None or w.get("signed_at") != r.get("signed_at") or s["state"] != "awaiting_approval" or s["stage"] != stage:
+            raise AipmError(f"{change.id} 在核对期间变了，这次没有批准")
+        s["approvals"] += rereview.approval_records(w, round_no, effective)
+        s.pop("rereview")
+        notes = _advance(change, s)
+        s["approval_reasons"] = []
+    notes += workspace.close(change)
+    return {"ok": True, "effective": True,
+            "note": f"{r['by']} 在 {r['signed_at']} 的签名经重新审查（第 {round_no} 轮）生效，已批准 {stage}；" + "；".join(notes)}
+
+
 def _approve(change: Change, status: dict, args, signer=None) -> tuple[int, dict, str]:
     """批准当前阶段：人在本机签名（aipm approve），或平台上的批准经桥接回流（aipm forge sync，signer）。同一段代码：
-    待定问题要答完；在现在的内容上重新运行闸门，不通过就不批准；通过了才记下签名的批准、推进阶段。"""
+    待定问题要答完；在现在的内容上重新运行闸门，不通过就不批准；通过了才记下签名的批准、推进阶段。
+    例外（03-workbench.md 9.4）：唯一没通过的是“独立审查之后内容变了”时，人在本机的批准先记下签名，重新审查通过后才生效
+    （_approve_after_review、_settle_rereview）。平台上的批准（signer）不走这条路，照旧拒绝。"""
     stage = status["stage"]
+    pending = rereview.waiting(status)
+    if pending:  # 已经签名、在等重新审查：再批准一次没有意义，也不能拿新的签名盖掉等着的那一次
+        raise AipmError(_waiting_hint(change, pending))
     questions = gates.open_questions(change) if stage in ("plan", "design") else []
     if questions:  # 批准之后文档不能再改，所以要先答完
         raise AipmError(f"{change.id} 还有 {len(questions)} 个待定问题没有回答，不能批准：\n  " + "\n  ".join(questions)
                         + f"\n用 aipm open-question resolve <编号> --text <答案> 逐个回答（编号见 aipm open-question list --change {change.id}），"
                         "再运行 aipm approve。答不了、需要重写时用 aipm reject。")
     results = gates.run(change, stage)  # 提交之后文档可能又被改过
+    kind = None if gates.passed(results) or signer is not None else _rereview_kind(change, stage, results)
+    if kind:
+        return _approve_after_review(change, args, results, kind)
     if not gates.passed(results):
         with history.gate_purpose("approve"):  # 据此拒绝批准：记进流转记录（没有签名，记为没有签名的命令）
             gates.record_run(change, stage, results)
@@ -809,16 +994,25 @@ def _reject(change: Change, status: dict, reason: str, args, signer=None) -> tup
     """驳回当前阶段，或撤回一次已经确认、还没执行的发布。signer 同 _approve。"""
     stage = status["stage"]
     withdrawn = status["state"] == "awaiting_release"
-    _record(change, status, stage, "rejected", reason, args, signer)
+    pending = rereview.waiting(status)
+    by = _record(change, status, stage, "rejected", reason, args, signer)
+    if pending:  # 已签名、在等重新审查：驳回就是撤回那次签名并退回修改（03-workbench.md 9.4），起草的角色带着理由重新开工
+        rereview.void(pending, "rejected", f"{by} 驳回：{reason}")
     status["state"] = "in_progress"
     status["approval_reasons"] = []
     change.save_status(status)
+    if pending:
+        with history.engine("签名撤回了，撤回引擎请的重新审查"):
+            review.withdraw_request(change, pending["review"])
     if stage == "deploy" and status.get("incident"):  # 事故的修复：人介入了，之后的发布只能由人确认（policy 的 first_attempt）
         agents.log_event(change.project, "release_decision", change=change.id, incident=status["incident"]["signal"],
                          via="human", ok=False, why=("撤回确认：" if withdrawn else "驳回：") + reason[:200])
     text = (f"{change.id}：已撤回发布确认，没有发布，回到 deploy 的进行中。理由：{reason}" if withdrawn else
             f"{change.id}：已驳回 {stage}，退回修改。理由：{reason}")
-    return {"change_id": change.id, "stage": stage, "state": "in_progress", "withdrawn": withdrawn}, text
+    if pending:
+        text += f"。{pending['by']} 在 {pending['signed_at']} 的签名（在等重新审查）已撤回"
+    return {"change_id": change.id, "stage": stage, "state": "in_progress", "withdrawn": withdrawn,
+            "withdrew_signature": bool(pending)}, text
 
 
 # ---------- 代码托管平台：合并请求和批准回流（第 21 节） ----------
@@ -1288,6 +1482,12 @@ def cmd_cr_arbitrate(args) -> int:
 
 
 def cmd_cr_resolve(args) -> int:
+    reason = " ".join((args.reason or "").split())
+    if not reason:  # 同意和不同意都要写理由（03-workbench.md 9.13：界面上同意时客户端带一句固定的说明）
+        raise AipmError(f"裁决变更请求要写理由（--reason \"<理由>\"），{'同意' if args.accept else '不同意'}都一样："
+                        "理由随签名记下，提出的角色和以后看记录的人据此知道为什么。"
+                        f"例如 aipm cr resolve {args.cr} {'--accept' if args.accept else '--reject'} --reason \"<理由>\"")
+    args.reason = reason
     change = Project(find_project_root()).resolve_change(args.change)
     by, signed = _role_or_human(args, change.project, "cr", {"change": change.id, "cr": args.cr, "op": "resolve",
                                                              "accept": args.accept, "reason": args.reason})
@@ -2439,6 +2639,8 @@ def _engine_action_in(project: Project, job: agents.Job, change: Change) -> dict
                 history.gates(change, change.status["stage"], job.results)
             notes = review.request(change, None, "engine", job.task)
             return {"key": job.key, "ok": True, "note": "；".join(notes)}
+        if job.action == "rereview":  # 人签名之后的重新审查有了结论（或签名已经用不了）：引擎核对后生效或作废（9.4）
+            return {"key": job.key, **_settle_rereview(change)}
         if job.action == "submit":  # 这个阶段的闸门都通过了（或只剩归人回答的待定问题）：引擎自己提交出阶段
             if change.status["state"] != "in_progress":
                 return {"key": job.key, "ok": True, "note": f"已经是 {change.status['state']}，不用提交"}
@@ -2830,7 +3032,8 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             why = f"agent 费用 {total:.2f} 美元，超过上限 {limit} 美元{guess}"
             agents.pause(project, cid, why, gate=handoff.COST, quote=f"agents.max_cost_usd_per_change = {limit}，已花 {total:.2f} 美元{guess}",
                          commands=[f"aipm stats --change {cid}", f"aipm resume --change {cid} --reason \"<为什么值得继续>\"（费用清零后继续）",
-                                   f"aipm cancel --change {cid} --reason \"<理由>\""], states=("in_progress",))
+                                   f"aipm cancel --change {cid} --reason \"<理由>\""],
+                         states=("in_progress", "awaiting_approval"))  # 等审批时只有签名之后的重新审查会启动会话（9.4）
             lines.append(f"  {cid} 的 agent 费用已到 {total:.2f} 美元{guess}，超过上限 {limit} 美元：已暂停，等人决定（aipm resume 会把费用清零后继续）")
         # 审查谈不拢（轮数用完）由审查的闸门（D4、A4、V10）归给人，和别的闸门失败一样交给人（owners.hand_over）
         stuck: dict = {}
@@ -3508,6 +3711,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("approve", parents=[common, target, signer], help="批准当前阶段（仅限人）")
     s.add_argument("--by", help="审批人；默认取 git 用户名")
     s.add_argument("--comment")
+    s.add_argument("--withdraw", action="store_true",
+                   help="撤回已签名、在等重新审查的批准，回到等审批（要签名，要 --reason）")
+    s.add_argument("--reason", help="和 --withdraw 一起用：撤回的理由")
     s.set_defaults(func=cmd_approve)
 
     s = sub.add_parser("reject", parents=[common, target, signer], help="驳回当前阶段（仅限人）")
@@ -3602,9 +3808,11 @@ def build_parser() -> argparse.ArgumentParser:
     g2 = s.add_mutually_exclusive_group(required=True)
     g2.add_argument("--accept", dest="accept", action="store_true")
     g2.add_argument("--reject", dest="accept", action="store_false")
-    s.add_argument("--reason", required=True)
-    s.add_argument("--redo-task", action="append", metavar="T-NN", help="采纳后还需要重做的任务，可重复")
-    s.add_argument("--redo-test", action="append", metavar="TS-NN", help="采纳后需要重写的测试，可重复")
+    s.add_argument("--reason", help="裁决的理由（必填，同意和不同意都要写）")
+    s.add_argument("--redo-task", action="append", metavar="T-NN",
+                   help="采纳后还需要重做的任务，可重复。L3、L4 不指定时由引擎按追溯链算；指定时不能少于修改请求明确涉及的")
+    s.add_argument("--redo-test", action="append", metavar="TS-NN",
+                   help="采纳后需要重写的测试，可重复。规则同 --redo-task")
     s.add_argument("--by", help="操作人；默认取 git 用户名")
     s.set_defaults(func=cmd_cr_resolve)
 

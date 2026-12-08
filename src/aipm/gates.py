@@ -107,7 +107,7 @@ def approval_problems(change: Change, status: dict | None = None) -> tuple[list[
     引擎因变更请求落实而记的批准（via: cr）要和那个变更请求落实时记下的文件版本对得上；
     通道里固定要人批准的、已经走过的阶段，最后一条记录必须是有效的批准。
     有人直接往状态文件里写了一条审批，它不算数，闸门也不通过。"""
-    from . import cr as crs, signing  # 避免循环导入
+    from . import cr as crs, rereview, signing  # 避免循环导入
 
     status = status or change.status
     project, records = change.project, status.get("approvals") or []
@@ -129,7 +129,8 @@ def approval_problems(change: Change, status: dict | None = None) -> tuple[list[
         elif a["decision"] == "superseded":
             why = "作废的记录只能由引擎写（via: engine）"
         else:
-            why = signing.approval_problem(project, change.id, a)
+            # 人的审批：签名核对；先签名、重新审查通过后才生效的批准（03-workbench.md 9.4）另核对审查的结论
+            why = signing.approval_problem(project, change.id, a) or rereview.record_problem(change, a)
         if why:
             bad.add(i)
             problems.append(f"{a['at']} {a['by']} 对 {a['stage']} 阶段 {a['artifact']} 的 {a['decision']} 不算数：{why}")

@@ -150,8 +150,8 @@ def test_a_confirmation_that_no_longer_holds_is_voided_on_resume(deploying):
 
 
 def test_a_review_made_stale_while_suspended_is_caught_when_approving(ws):
-    """等审批时暂缓，期间文档被改过：恢复回到等审批；批准时照常在现在的内容上重新运行闸门，审查作废就批准不了。
-    暂缓期间待定问题也不能回答。"""
+    """等审批时暂缓，期间文档被改过：恢复回到等审批；批准时照常在现在的内容上重新运行闸门，审查作废就不直接批准：
+    签名先记下，等重新审查通过才生效（03-workbench.md 9.4）。暂缓期间待定问题也不能回答。"""
     ws.to_design_filled()
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [ ] 引导要不要支持跳过？"))
     ws.review_pass("spec")
@@ -164,8 +164,12 @@ def test_a_review_made_stale_while_suspended_is_caught_when_approving(ws):
     assert code == 2 and "已暂缓" in out and "aipm resume" in out
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [x] 引导要不要支持跳过？要").replace("共三步", "共五步"))
     assert resume(ws)[0] == 0 and ws.status()["state"] == "awaiting_approval"
+    # 9.4 之前这里批准被拒绝（退出码 1、D4）。现在审查作废照样被发现，但批准不再被拒：签名先记下（rereview 是 waiting），
+    # 状态和阶段都不变，引擎请审查者重新审查
     code, out = ws.run("approve", "--by", "alice")
-    assert code == 1 and "D4" in out and ws.status()["state"] == "awaiting_approval"
+    s = ws.status()
+    assert code == 0 and (s["stage"], s["state"], s["rereview"]["state"]) == ("design", "awaiting_approval", "waiting"), out
+    assert review.load(Project(ws.root).change(CHG), "spec")["status"] == "待审查"
 
 
 def test_a_change_already_waiting_for_a_human_keeps_its_pause(started, monkeypatch):

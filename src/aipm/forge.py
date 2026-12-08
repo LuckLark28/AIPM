@@ -205,6 +205,10 @@ def sync_change(project: Project, change: Change, approve, reject, withdraw) -> 
 def _awaiting(project: Project, change: Change, rec: dict, out: dict, approve, reject) -> None:
     status = change.status
     stage, branch = status["stage"], status["branch"]
+    r = status.get("rereview") or {}
+    if r.get("state") == "waiting":  # 已经在本机签名、等重新审查（03-workbench.md 9.4）：有了结论之前不处理平台上的评审
+        out["notes"].append(f"{r.get('by')} 已经在 {r.get('signed_at')} 签名批准，在等重新审查：平台上的评审这次不处理")
+        return
     head = workspace.head(change)
     dirty = git_dirty(change) or []
     if head is None or dirty:
