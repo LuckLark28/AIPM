@@ -314,6 +314,9 @@ export interface SchedulePlan {
   command_text: string;
   note: string | null;
   plist: string;
+  /** 放在定时任务 PATH 最前面的启动脚本 aipm：AI 会话和 hook 靠它找到引擎 */
+  shim_path: string;
+  shim: string;
 }
 
 /** 定时任务装没装、启用没有（schedule.rs 的 Status） */

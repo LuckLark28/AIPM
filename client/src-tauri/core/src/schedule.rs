@@ -19,6 +19,30 @@ pub const INTERVAL_SECS: u32 = 60;
 pub const LABEL_PREFIX: &str = "dev.aipm.workbench.dispatch.";
 /// launchd 给的 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin。git 在里面；Homebrew 的位置加上，Agent 启动命令最好写完整路径
 pub const DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// AI 会话在 Bash 里直接运行 `aipm submit` 等命令，hook 也按 PATH 上的 aipm 找引擎（agents.guard_command）。引擎还没打包、
+/// 不在 PATH 上时，定时任务的 PATH 里放一个启动脚本 `aipm`，运行和客户端同一条引擎命令（和 scripts/run_drill.py 的做法一样）。
+/// 引擎的隔离会放开 hook 用的那个 aipm（isolation.engine_files），所以放在家目录下哪里都行。
+pub const SHIM_DIR: &str = "Library/Application Support/AIPM Workbench/bin";
+
+/// 单引号包起来给 sh 用。
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 启动脚本的内容：`名字=值 exec <引擎命令> "$@"`。不带 AIPM_ 开头的环境变量（调度器和会话都拿不到人的签名密钥）。
+pub fn shim_script(cmd: &EngineCommand) -> String {
+    let cmd = cmd.clone().without_aipm_env();
+    let mut line = String::new();
+    for (k, v) in &cmd.env {
+        line.push_str(&format!("{k}={} ", sh_quote(v)));
+    }
+    line.push_str("exec ");
+    for a in std::iter::once(&cmd.program).chain(cmd.args.iter()) {
+        line.push_str(&sh_quote(a));
+        line.push(' ');
+    }
+    format!("#!/bin/sh\n# AIPM 工作台写的：定时任务和 AI 会话用它运行引擎。重新安装定时任务时会重写\n{line}\"$@\"\n")
+}
 
 pub fn supported() -> bool {
     cfg!(target_os = "macos")
@@ -54,6 +78,9 @@ pub struct Plan {
     /// 定时任务读不到项目目录的可能（macOS 的隐私保护），装之前提醒
     pub note: Option<String>,
     pub plist: String,
+    /// 放在 PATH 最前面的启动脚本 aipm（见 SHIM_DIR）和它的内容
+    pub shim_path: String,
+    pub shim: String,
 }
 
 fn xml(s: &str) -> String {
@@ -63,9 +90,11 @@ fn xml(s: &str) -> String {
 pub fn plan(cmd: &EngineCommand, project: &Path, home: &Path) -> Plan {
     let cmd = cmd.clone().without_aipm_env();
     let label = label(project);
+    let shim_dir = home.join(SHIM_DIR);
     let mut env = cmd.env.clone();
-    if !env.iter().any(|(k, _)| k == "PATH") {
-        env.push(("PATH".into(), DEFAULT_PATH.into()));
+    match env.iter_mut().find(|(k, _)| k == "PATH") {
+        Some((_, v)) => *v = format!("{}:{v}", shim_dir.display()),
+        None => env.push(("PATH".into(), format!("{}:{DEFAULT_PATH}", shim_dir.display()))),
     }
     if !env.iter().any(|(k, _)| k == "LANG") {
         env.push(("LANG".into(), "en_US.UTF-8".into()));
@@ -93,6 +122,8 @@ pub fn plan(cmd: &EngineCommand, project: &Path, home: &Path) -> Plan {
         command_text,
         note: privacy_note(project, home),
         plist: String::new(),
+        shim_path: shim_dir.join("aipm").to_string_lossy().into_owned(),
+        shim: shim_script(&cmd),
     };
     p.plist = plist(&p);
     p
@@ -177,13 +208,13 @@ pub fn parse_print(output: &str) -> (Option<String>, Option<String>) {
     (field("state"), field("last exit code"))
 }
 
-pub fn decide(plan: &Plan, on_disk: Option<&str>, loaded: bool, disabled: bool, print_output: &str) -> Status {
+pub fn decide(plan: &Plan, on_disk: Option<&str>, shim_on_disk: Option<&str>, loaded: bool, disabled: bool, print_output: &str) -> Status {
     let (job_state, last_exit) = if loaded { parse_print(print_output) } else { (None, None) };
     let (state, text) = match on_disk {
         None => ("not_installed", "还没装".to_string()),
         Some(_) if disabled => ("disabled", "装着，但被停用了：AI 不会自己往前走。重新安装会启用它".to_string()),
         Some(_) if !loaded => ("not_loaded", "文件在，但没有加载：AI 不会自己往前走。重新安装一次".to_string()),
-        Some(text) if text != plan.plist => ("outdated", "装着，但和现在的引擎命令不一样：重新安装一次".to_string()),
+        Some(text) if text != plan.plist || shim_on_disk != Some(plan.shim.as_str()) => ("outdated", "装着，但和现在的引擎命令不一样：重新安装一次".to_string()),
         Some(_) => ("installed", format!("已安装，每 {} 秒运行一次", plan.interval_secs).replace("每 60 秒", "每分钟")),
     };
     Status {
@@ -211,6 +242,19 @@ pub fn unsupported(plan: &Plan) -> Status {
         job_state: None,
         last_exit: None,
     }
+}
+
+/// 写启动脚本（先写临时文件再改名），可执行。
+pub fn write_shim(plan: &Plan) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = Path::new(&plan.shim_path);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &plan.shim).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("改不了 {} 的权限：{e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("写不了 {}：{e}", path.display()))
 }
 
 // ---------- 运行 launchctl ----------
@@ -255,9 +299,10 @@ impl Launchctl {
 
     pub fn query(&self, plan: &Plan) -> Result<Status, String> {
         let on_disk = std::fs::read_to_string(&plan.plist_path).ok();
+        let shim = std::fs::read_to_string(&plan.shim_path).ok();
         let (code, print, _) = self.run(&["print".into(), self.target(&plan.label)])?;
         let (_, disabled, _) = self.run(&["print-disabled".into(), self.domain()])?;
-        Ok(decide(plan, on_disk.as_deref(), code == 0, parse_disabled(&disabled, &plan.label), &print))
+        Ok(decide(plan, on_disk.as_deref(), shim.as_deref(), code == 0, parse_disabled(&disabled, &plan.label), &print))
     }
 
     pub fn install(&self, plan: &Plan) -> Result<Status, String> {
@@ -266,6 +311,7 @@ impl Launchctl {
         for dir in [plist.parent(), log.parent()].into_iter().flatten() {
             std::fs::create_dir_all(dir).map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
         }
+        write_shim(plan)?;
         let tmp = plist.with_extension("plist.tmp");
         std::fs::write(&tmp, &plan.plist).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
         std::fs::rename(&tmp, plist).map_err(|e| format!("写不了 {}：{e}", plist.display()))?;
@@ -279,7 +325,7 @@ impl Launchctl {
         self.query(plan)
     }
 
-    /// 移除：卸掉加载、删掉 plist。日志留着（人可能还要看）。
+    /// 移除：卸掉加载（启动脚本留着：别的项目的定时任务也用它）、删掉 plist。日志留着（人可能还要看）。
     pub fn remove(&self, plan: &Plan) -> Result<Status, String> {
         let _ = self.run(&["bootout".into(), self.target(&plan.label)])?;
         match std::fs::remove_file(&plan.plist_path) {
@@ -318,7 +364,11 @@ mod tests {
         assert_eq!(p.plist_path, format!("/Users/me/Library/LaunchAgents/{}.plist", p.label));
         assert_eq!(p.log_path, format!("/Users/me/Library/Logs/AIPM/{}.log", p.label));
         assert!(p.env.contains(&("PYTHONPATH".into(), "/r/src".into())));
-        assert!(p.env.iter().any(|(k, v)| k == "PATH" && v == DEFAULT_PATH));
+        let shim_dir = "/Users/me/Library/Application Support/AIPM Workbench/bin";
+        assert!(p.env.iter().any(|(k, v)| k == "PATH" && *v == format!("{shim_dir}:{DEFAULT_PATH}")));
+        assert_eq!(p.shim_path, format!("{shim_dir}/aipm"));
+        assert!(p.shim.starts_with("#!/bin/sh\n") && p.shim.contains("PYTHONPATH='/r/src' exec '/r/.venv/bin/python' '-m' 'aipm' \"$@\""));
+        assert!(!p.shim.contains("/k/me") && !p.shim.contains("AIPM_"));
         assert!(!p.env.iter().any(|(k, _)| k.starts_with("AIPM_")));
         assert!(!p.plist.contains("AIPM_SIGNING_KEY") && !p.plist.contains("/k/me"));
         assert!(!p.command_text.contains("/k/me"));
@@ -336,7 +386,38 @@ mod tests {
         let mine = EngineCommand::parse("PATH=/x/bin aipm", "env").unwrap();
         let q = plan(&mine, Path::new("/p"), Path::new("/h"));
         assert_eq!(q.env.iter().filter(|(k, _)| k == "PATH").count(), 1);
+        assert!(q.env.contains(&("PATH".into(), "/h/Library/Application Support/AIPM Workbench/bin:/x/bin".into())));
         assert_eq!(q.program_arguments, ["aipm", "dispatch"]);
+    }
+
+    #[test]
+    fn shim_runs_the_engine_command_without_the_signing_key() {
+        let home = std::env::temp_dir().join(format!("aipm-shim-{}", std::process::id()));
+        let cmd = EngineCommand::parse("GREETING=hi AIPM_SIGNING_KEY=/k/me /usr/bin/env", "env").unwrap();
+        let p = plan(&cmd, Path::new("/p"), &home);
+        write_shim(&p).unwrap();
+        let out = Command::new(&p.shim_path).env_remove("AIPM_SIGNING_KEY").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(out.status.success(), "{text}");
+        // 引擎命令里的环境变量带上了，人的签名密钥没有
+        assert!(text.lines().any(|l| l == "GREETING=hi"), "{text}");
+        assert!(!text.contains("/k/me"), "{text}");
+        // 装着而 shim 不一样（或者没有）：要重新安装
+        assert_eq!(decide(&p, Some(&p.plist), None, true, false, "").state, "outdated");
+        assert_eq!(decide(&p, Some(&p.plist), Some("#!/bin/sh\nold\n"), true, false, "").state, "outdated");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn shim_quotes_values() {
+        let cmd = EngineCommand::parse("A=x'y /bin/echo", "env").unwrap();
+        let home = std::env::temp_dir().join(format!("aipm-shim-q-{}", std::process::id()));
+        let p = plan(&cmd, Path::new("/p"), &home);
+        write_shim(&p).unwrap();
+        let out = Command::new("/bin/sh").arg("-c").arg(format!("{} 'one two' three", sh_quote(&p.shim_path))).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "one two three\n");
+        assert!(p.shim.contains("A='x'\\''y' exec '/bin/echo' \"$@\""), "{}", p.shim);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -383,16 +464,16 @@ mod tests {
     #[test]
     fn decides_installed_and_enabled() {
         let p = plan(&engine(), Path::new("/p"), Path::new("/h"));
-        let s = decide(&p, None, false, false, "");
+        let s = decide(&p, None, None, false, false, "");
         assert_eq!((s.state, s.active, s.text.as_str()), ("not_installed", false, "还没装"));
-        let s = decide(&p, Some(&p.plist), true, false, "\tstate = running\n");
+        let s = decide(&p, Some(&p.plist), Some(&p.shim), true, false, "\tstate = running\n");
         assert_eq!((s.state, s.active), ("installed", true));
         assert_eq!(s.text, "已安装，每分钟运行一次");
         assert_eq!(s.job_state.as_deref(), Some("running"));
-        assert_eq!(decide(&p, Some(&p.plist), true, true, "").state, "disabled");
-        assert!(!decide(&p, Some(&p.plist), true, true, "").active);
-        assert_eq!(decide(&p, Some(&p.plist), false, false, "").state, "not_loaded");
-        let s = decide(&p, Some("<old/>"), true, false, "");
+        assert_eq!(decide(&p, Some(&p.plist), Some(&p.shim), true, true, "").state, "disabled");
+        assert!(!decide(&p, Some(&p.plist), Some(&p.shim), true, true, "").active);
+        assert_eq!(decide(&p, Some(&p.plist), Some(&p.shim), false, false, "").state, "not_loaded");
+        let s = decide(&p, Some("<old/>"), Some(&p.shim), true, false, "");
         assert_eq!((s.state, s.active), ("outdated", true));
         assert_eq!(unsupported(&p).state, "unsupported");
     }

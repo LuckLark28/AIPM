@@ -116,6 +116,7 @@ pnpm tauri dev
 - **标签**：`dev.aipm.workbench.dispatch.<项目目录名>-<8 位十六进制>`（目录名转成小写，只留字母、数字和 `-`，最多 32 个字，没有剩下的就写 `project`；后面是规范路径的 FNV-1a 散列，不同目录下同名的项目不冲突）。
 - **文件**：`~/Library/LaunchAgents/<标签>.plist`。
 - **运行什么**：`<引擎命令> dispatch`，工作目录是项目目录。引擎命令和工作台用的同一条（`AIPM_WORKBENCH_ENGINE` 或仓库自己的），开头的 `名字=值` 放进 plist 的 `EnvironmentVariables`；另外设 `PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`（launchd 给的 PATH 很短，找不到 git）和 `LANG=en_US.UTF-8`。`AIPM_` 开头的变量不写进去，所以**调度器不带人的签名密钥**。
+- **启动脚本 `aipm`**：`~/Library/Application Support/AIPM Workbench/bin/aipm`，运行和客户端同一条引擎命令（不带 `AIPM_` 开头的环境变量），安装时写好，目录放在定时任务 PATH 的最前面。AI 会话在 Bash 里直接运行 `aipm submit` 等命令，hook 也按 PATH 找 `aipm`；引擎没装在 PATH 上时没有它会话就失败（“No such file or directory: 'aipm'”）。脚本和现在要写的不一样（或者没有）时状态是“和现在的引擎命令不一样：重新安装一次”。移除定时任务时脚本留着（别的项目也用）。
 - **多久一次**：`StartInterval` 60 秒，`RunAtLoad`。上一次还没跑完时 launchd 不会再起一个，引擎自己也有锁。
 - **日志**：标准输出和标准错误都写到 `~/Library/Logs/AIPM/<标签>.log`。
 - **安装**：先显示要装的东西（命令、间隔、文件、日志、plist 全文），人点了“安装”才装：写 plist，`launchctl bootout gui/<uid>/<标签>`（没装过时失败不管）、`launchctl enable gui/<uid>/<标签>`、`launchctl bootstrap gui/<uid> <plist>`。

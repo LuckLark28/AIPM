@@ -100,6 +100,8 @@ export function mockSchedulePlan(project: string): SchedulePlan {
     command_text: `cd ${project} && PYTHONPATH=/demo/aipm/src ${args.join(" ")}`,
     note: null,
     plist: `<!-- ${SIMULATED}：桌面应用里这里是真正要写进 ~/Library/LaunchAgents 的文件 -->\n<key>Label</key> <string>${label}</string>\n<key>ProgramArguments</key> ${args.join(" ")}\n<key>WorkingDirectory</key> ${project}\n<key>StartInterval</key> 60`,
+    shim_path: "~/Library/Application Support/AIPM Workbench/bin/aipm",
+    shim: `#!/bin/sh\n# ${SIMULATED}\nPYTHONPATH='/demo/aipm/src' exec 'python3' '-m' 'aipm' "$@"\n`,
   };
 }
 
