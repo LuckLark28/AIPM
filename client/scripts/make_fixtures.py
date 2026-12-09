@@ -151,19 +151,23 @@ def capture(root: Path) -> None:
     files["draft-list.json"] = run("draft", "list")
     for cid in [c["change_id"] for c in status_all["changes"]]:
         files[f"history-{cid}.json"] = run("history", "--change", cid)
-    # 文档：mock 模式没有文件系统，把客户端会去读的文件存下来（路径和 src/model/docs.ts 找文档的顺序一致）
+    # 等审批的变更：待定问题和批准前的自动检查（卡片上用）。check 只看不记，不改变示例项目的状态
+    for c in status_all["changes"]:
+        if c["state"] == "awaiting_approval":
+            files[f"open-questions-{c['change_id']}.json"] = run("open-question", "list", "--change", c["change_id"])
+            files[f"check-{c['change_id']}.json"] = run("check", "--change", c["change_id"])
+    # 文档：mock 模式没有文件系统，把客户端会去读的文件存下来（目录是 status --json 给的 docs.dir）
     docs: dict[str, str] = {}
-    for cid in [c["change_id"] for c in status_all["changes"]]:
-        for base in (root / ".aipm" / "worktrees" / cid / "change" / "changes" / cid, root / "changes" / cid):
-            if base.is_dir():
-                for f in sorted([*base.glob("*.md"), *base.glob("deploy-plan.yaml")]):
-                    docs[str(f.relative_to(root))] = f.read_text(encoding="utf-8")
+    for c in status_all["changes"]:
+        rel = (c.get("docs") or {}).get("dir")
+        base = root / rel if rel else None
+        if base is not None and base.is_dir():
+            for f in sorted([*base.glob("*.md"), *base.glob("deploy-plan.yaml")]):
+                docs[str(f.relative_to(root))] = f.read_text(encoding="utf-8")
     for d in files["draft-list.json"]["drafts"]:  # type: ignore[index]
         intent = Path(d["dir"]) / "intent.md"
         if intent.is_file():
             docs[str(intent.relative_to(root))] = intent.read_text(encoding="utf-8")
-    lanes = root / "lanes.yaml"
-    docs["lanes.yaml"] = lanes.read_text(encoding="utf-8") if lanes.is_file() else ""
     files["files.json"] = docs
     for name, obj in files.items():
         (OUT / name).write_text(clean(obj), encoding="utf-8")

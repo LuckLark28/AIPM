@@ -23,7 +23,7 @@ function keepInPage(e: MouseEvent<HTMLDivElement>) {
   if (href.startsWith("#")) document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ behavior: "smooth" });
 }
 
-export default function DocView({ title, file, note, text }: { title: string; file: string; note: string; text: string | null }) {
+export default function DocView({ title, file, note, text, missing }: { title: string; file: string; note: string; text: string | null; missing?: string }) {
   const doc = useMemo(() => {
     if (text == null) return null;
     if (!file.endsWith(".md")) return { meta: null, html: null };
@@ -41,7 +41,7 @@ export default function DocView({ title, file, note, text }: { title: string; fi
           </span>
         </div>
       </div>
-      {text == null && <p className="muted">还没有这份文档。</p>}
+      {text == null && <p className="muted">{missing ?? "还没有这份文档。"}</p>}
       {doc?.html != null && <div className="markdown" onClick={keepInPage} dangerouslySetInnerHTML={{ __html: doc.html }} />}
       {text != null && doc?.html == null && (
         <div className="markdown">

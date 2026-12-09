@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { docCandidates, draftDocPath, relativeToProject } from "./docs";
-import { drafts, files } from "./fixtures";
+import { docName, docPath, draftDocPath, relativeToProject } from "./docs";
+import { change, drafts, files } from "./fixtures";
 
-describe("文档的位置", () => {
-  it("先找变更的工作区，再找主检出", () => {
-    expect(docCandidates("CHG-0002", "design")).toEqual([".aipm/worktrees/CHG-0002/change/changes/CHG-0002/spec.md", "changes/CHG-0002/spec.md"]);
-    expect(docCandidates("CHG-0002", "develop")).toEqual([]);
+describe("文档的位置（status --json 的 docs）", () => {
+  it("文件名和目录都来自引擎", () => {
+    expect(docName(change("CHG-0002"), "design")).toBe("spec.md");
+    expect(docPath(change("CHG-0002"), "design")).toBe(".aipm/worktrees/CHG-0002/change/changes/CHG-0002/spec.md");
+    expect(docName(change("CHG-0002"), "develop")).toBeNull();
+    // 已经结束的变更：工作区收掉了，在主检出里
+    expect(docPath(change("CHG-0001"), "deploy")).toBe("changes/CHG-0001/deploy-plan.yaml");
+    // 取消了的变更：文档只在变更分支上，读不到文件
+    expect(docName(change("CHG-0007"), "plan")).toBe("intent.md");
+    expect(docPath(change("CHG-0007"), "plan")).toBeNull();
   });
 
   it("示例项目里每个变更当前阶段的文档都找得到", () => {
     for (const [id, stage] of [["CHG-0001", "deploy"], ["CHG-0002", "design"], ["CHG-0005", "plan"]]) {
-      expect(docCandidates(id, stage).some((p) => p in files), `${id} ${stage}`).toBe(true);
+      expect(docPath(change(id), stage)! in files, `${id} ${stage}`).toBe(true);
     }
+  });
+
+  it("旧版引擎没有 docs 时什么都不读", () => {
+    const { docs: _, ...old } = change("CHG-0002");
+    expect(docPath(old, "design")).toBeNull();
   });
 
   it("草稿的绝对路径换成项目里的相对路径", () => {

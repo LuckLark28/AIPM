@@ -12,7 +12,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:05Z",
+          "at": "2026-12-09T13:19:14Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -20,7 +20,7 @@
       "stage": "maintain",
       "state": "done",
       "blocked_reason": null,
-      "baseline_commit": "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833",
+      "baseline_commit": "3dd9ce1cae86b0fc46539b2c6da24432d19bff1a",
       "approvals": [
         {
           "stage": "plan",
@@ -28,11 +28,11 @@
           "sha256": "2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:06Z",
+          "at": "2026-12-09T13:19:15Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14\"},\"at\":\"2026-12-09T10:55:06Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEA1sGxVIOf+K+XrV551blU0Qm63+7Gn63UZlXjPZYYDUvxDfh6/0wTtSqsq/yGt2u\ne6nWuJ3C2wc1iWXBQCfa8F\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14\"},\"at\":\"2026-12-09T13:19:15Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEC+wBzJpSQYGIKOrLnnu6xCKN90zwmyeBihFOGa2lFgGC6CEloYN6djgYQ2TGN/ol\ncgYIlNmv3FXbRduANN65sA\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
@@ -41,11 +41,11 @@
           "sha256": "1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:10Z",
+          "at": "2026-12-09T13:19:21Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"spec.md\":\"1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9\"},\"at\":\"2026-12-09T10:55:10Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"design\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAVGrjXc2+11ARbLdzEh8H7ZQwq3CKt6ddIcC5UwcQ7lY7KVmkjr7RxA4GAyiaH7Q\n0BopFerhlEV2CN0voiDYYC\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"spec.md\":\"1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9\"},\"at\":\"2026-12-09T13:19:21Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"design\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAECs+RgHujv00urP7d1gS6nVbPIvYz3N15JoTBp4Sp50UTrF0qAFf1KcvCwXsW6+Gx\nZhW4eLaVAsac+b+IstXdUG\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
@@ -54,25 +54,25 @@
           "sha256": "a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:35Z",
+          "at": "2026-12-09T13:19:47Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T10:55:35Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"13ae897fbf3208ad22297c0717f255747951059f\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDUQR67XTJcq4HrEcetdJUOUt4FYxcmXAilICb5DrlZm3T+ar8cWP4UKXhLJHYzqc\nQqHBCvTlNLqQ272VW6Y0kM\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T13:19:47Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"94dbc63e96693ffb7975edbfbc51793221b5e7dc\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAECjyMTVyihGQf6KpaP9yJmOaBhHlgeeJVKcNb9vZ5zH9G0YtTBsvcO+Stng3iDruh\nZBzmEICi3j92sq1zwtkpEB\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
           "stage": "deploy",
           "artifact": "release",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
-          "sha256": "bf8116de56cc614d3f48059ba73bba6fa45a3a9fac85a5f0ac1ec2ee6bd9ace5",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
+          "sha256": "3c5bb9ec349b1306dc304e444a527a61bdcd3db9d20e1577070254a41cd9bd83",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:35Z",
+          "at": "2026-12-09T13:19:47Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T10:55:35Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"13ae897fbf3208ad22297c0717f255747951059f\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDUQR67XTJcq4HrEcetdJUOUt4FYxcmXAilICb5DrlZm3T+ar8cWP4UKXhLJHYzqc\nQqHBCvTlNLqQ272VW6Y0kM\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T13:19:47Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"94dbc63e96693ffb7975edbfbc51793221b5e7dc\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAECjyMTVyihGQf6KpaP9yJmOaBhHlgeeJVKcNb9vZ5zH9G0YtTBsvcO+Stng3iDruh\nZBzmEICi3j92sq1zwtkpEB\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -103,81 +103,81 @@
         "l2_plus_count": 0
       },
       "outcome": {
-        "evaluated_at": "2028-01-13T10:55:39Z",
+        "evaluated_at": "2028-01-13T13:19:51Z",
         "criteria": {
           "SC-1": "met"
         },
         "evaluations": {
           "SC-1": {
             "by": "scenario-approver",
-            "at": "2026-12-09T10:55:39Z",
+            "at": "2026-12-09T13:19:52Z",
             "note": "场景脚本代替人评估"
           }
         },
         "reminder_signal": null,
-        "evaluate_by": "2028-01-27T10:55:39Z"
+        "evaluate_by": "2028-01-27T13:19:51Z"
       },
-      "created_at": "2026-12-09T10:55:05Z",
-      "updated_at": "2026-12-09T10:55:39Z",
+      "created_at": "2026-12-09T13:19:14Z",
+      "updated_at": "2026-12-09T13:19:52Z",
       "approval_reasons": [],
-      "origin_commit": "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833",
+      "origin_commit": "3dd9ce1cae86b0fc46539b2c6da24432d19bff1a",
       "merged": {
-        "dev": "414fdbf2acb8fb6f4c71f7f0f4b0ce73342eecab",
-        "test": "bbd437410b4c7ecb028be09e5dd63272de8294ba"
+        "dev": "eff7b54b5a03c1c9e101a9e648599622bfb86aff",
+        "test": "1cc29002b8159cb3e625039696ce8ca1cd21b842"
       },
       "merges": [
         {
           "unit": "dev",
-          "commit": "8acda534fdf92d053227577e9542539d5cb49244"
+          "commit": "63520c614e0528c556bce1df428aa6b25872ddb7"
         },
         {
           "unit": "test",
-          "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb"
+          "commit": "db00ce551b2c61579f47eb0b60122b3d6f9f5a4c"
         }
       ],
       "releases": [
         {
           "action": "deploy",
           "ok": true,
-          "at": "2026-12-09T10:55:36Z",
+          "at": "2026-12-09T13:19:48Z",
           "by": "scenario-approver",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
           "reason": "",
           "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
         },
         {
           "action": "verify",
           "ok": false,
-          "at": "2026-12-09T10:55:36Z",
+          "at": "2026-12-09T13:19:48Z",
           "by": "scenario-approver",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
           "reason": "",
           "detail": "sh scripts/release/verify.sh（退出码 1）\n发布后检查失败（场景脚本注入）"
         },
         {
           "action": "rollback",
           "ok": true,
-          "at": "2026-12-09T10:55:36Z",
+          "at": "2026-12-09T13:19:48Z",
           "by": "scenario-approver",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
           "reason": "发布失败",
           "detail": "sh scripts/release/rollback.sh CHG-0001（退出码 0）"
         },
         {
           "action": "deploy",
           "ok": true,
-          "at": "2026-12-09T10:55:38Z",
+          "at": "2026-12-09T13:19:50Z",
           "by": "scenario-approver",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
           "reason": "",
           "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
         },
         {
           "action": "verify",
           "ok": true,
-          "at": "2026-12-09T10:55:38Z",
+          "at": "2026-12-09T13:19:51Z",
           "by": "scenario-approver",
-          "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+          "commit": "94dbc63e96693ffb7975edbfbc51793221b5e7dc",
           "reason": "",
           "detail": "sh scripts/release/verify.sh（退出码 0）"
         }
@@ -185,7 +185,32 @@
       "suspended": false,
       "running_sessions": [],
       "discussion": null,
-      "discuss": null
+      "discuss": null,
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": "changes/CHG-0001",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
+      }
     },
     {
       "change_id": "CHG-0002",
@@ -199,7 +224,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:40Z",
+          "at": "2026-12-09T13:19:52Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -215,11 +240,11 @@
           "sha256": "735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:41Z",
+          "at": "2026-12-09T13:19:53Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e\"},\"at\":\"2026-12-09T10:55:41Z\",\"change\":\"CHG-0002\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAqgk1E9jXXFMRdqwaRzjxUX2XPGeaBGac1B6i8PHPe4WJNcWb1y8cNNNQsNXXH89\n/1yhtd7eDDsu5LZwWeBKwJ\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e\"},\"at\":\"2026-12-09T13:19:53Z\",\"change\":\"CHG-0002\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAECItORy/+g13TqOdJCNbSYATN7wF3+T5Vf/GSnXC3PebmcznClupkqFZY6sFWhQjm\nuR+6Y1P7dr9uCZRoY+Up4L\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -230,8 +255,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:40Z",
-      "updated_at": "2026-12-09T10:55:44Z",
+      "created_at": "2026-12-09T13:19:52Z",
+      "updated_at": "2026-12-09T13:19:57Z",
       "approval_reasons": [],
       "rework": {
         "designer": {
@@ -256,6 +281,31 @@
         "stage": "design",
         "read_only": false,
         "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      },
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": ".aipm/worktrees/CHG-0002/change/changes/CHG-0002",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
       }
     },
     {
@@ -270,7 +320,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:45Z",
+          "at": "2026-12-09T13:19:58Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -286,11 +336,11 @@
           "sha256": "46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:46Z",
+          "at": "2026-12-09T13:19:59Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00\"},\"at\":\"2026-12-09T10:55:46Z\",\"change\":\"CHG-0003\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBeKer+dKHkFHai/H+HHRRTQF/edcTn/UWr0kILDejk5hW8AniOKs/yDvL8lwUST7\n8aHGBi1IxS5vYWoctQAKcP\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00\"},\"at\":\"2026-12-09T13:19:59Z\",\"change\":\"CHG-0003\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAqpmYNGZyhOpULXMGoadHIsZZ/i+eJDRpcX+CEJGDc83CdMARSagHEiANSDuOONe\nkVpnOYlpy1Y/FNfCZLjxgL\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -301,8 +351,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:45Z",
-      "updated_at": "2026-12-09T10:55:47Z",
+      "created_at": "2026-12-09T13:19:58Z",
+      "updated_at": "2026-12-09T13:20:00Z",
       "approval_reasons": [],
       "rework": {
         "designer": {
@@ -323,7 +373,7 @@
           "id": "Q-1",
           "stage": "design",
           "role": "designer",
-          "at": "2026-12-09T10:55:47Z",
+          "at": "2026-12-09T13:20:00Z",
           "text": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
           "answer": null
         }
@@ -337,7 +387,7 @@
           "aipm cancel --change CHG-0003 --reason \"<理由>\""
         ],
         "signal": "SIG-0002",
-        "at": "2026-12-09T10:55:47Z",
+        "at": "2026-12-09T13:20:00Z",
         "key": "Q-1",
         "from": "in_progress"
       },
@@ -350,6 +400,31 @@
         "stage": "design",
         "read_only": false,
         "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      },
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": ".aipm/worktrees/CHG-0003/change/changes/CHG-0003",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
       }
     },
     {
@@ -364,7 +439,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:48Z",
+          "at": "2026-12-09T13:20:01Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -380,11 +455,11 @@
           "sha256": "0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:49Z",
+          "at": "2026-12-09T13:20:02Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d\"},\"at\":\"2026-12-09T10:55:49Z\",\"change\":\"CHG-0004\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAFSPlfiLrmBcAEclmMW8k2e35RgbDEE6ZNd2PkD1zBycxYOS7JNjnYllPi9N5dO2\nqkVaut+Q1VPbZWqPgfDVUL\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d\"},\"at\":\"2026-12-09T13:20:02Z\",\"change\":\"CHG-0004\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBiVrMVKIHR04X6hCvp8yG0hJoytNi48fvCjGwtDEDO0x565Po1NpKzFkntvDlgg7\nGzmQBiJZjs2Y+ciZ6r1Z4D\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -395,8 +470,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:48Z",
-      "updated_at": "2026-12-09T10:55:49Z",
+      "created_at": "2026-12-09T13:20:01Z",
+      "updated_at": "2026-12-09T13:20:02Z",
       "approval_reasons": [],
       "suspended": false,
       "running_sessions": [],
@@ -407,6 +482,31 @@
         "stage": "design",
         "read_only": false,
         "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      },
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": ".aipm/worktrees/CHG-0004/change/changes/CHG-0004",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
       }
     },
     {
@@ -421,7 +521,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:49Z",
+          "at": "2026-12-09T13:20:02Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -438,8 +538,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:49Z",
-      "updated_at": "2026-12-09T10:55:49Z",
+      "created_at": "2026-12-09T13:20:02Z",
+      "updated_at": "2026-12-09T13:20:03Z",
       "approval_reasons": [],
       "suspended": false,
       "running_sessions": [],
@@ -450,6 +550,31 @@
         "stage": "plan",
         "read_only": false,
         "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      },
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": ".aipm/worktrees/CHG-0005/change/changes/CHG-0005",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
       }
     },
     {
@@ -464,7 +589,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:50Z",
+          "at": "2026-12-09T13:20:03Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -480,11 +605,11 @@
           "sha256": "83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T10:55:51Z",
+          "at": "2026-12-09T13:20:04Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0\"},\"at\":\"2026-12-09T10:55:51Z\",\"change\":\"CHG-0006\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnxo0wvq1ys7u6cq4gZHidTi5Mp\nmehJsJVrwRVF4cJmAAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEB8HtxGVhhzWOZSuDZEE+Zlo8KN0e43nHtq4MIqH1Jm8wxeBRcrreJ4f192BC8cHG\nRVzzG09vDzA4bZ6nfnMYEJ\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0\"},\"at\":\"2026-12-09T13:20:04Z\",\"change\":\"CHG-0006\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgj6twzHOYRqyleWOBUz3tJxRYH7\nuAMIq/KZsrkW8EC3kAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAkDG92gcl1r9hoBDZSBABgp26OGhk7KZ4iUUXzlapVmP5DVV94vzHwcHe1jlxKBx\n1+wyR7iWKkfR4O3slfgDED\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -495,8 +620,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:50Z",
-      "updated_at": "2026-12-09T10:55:51Z",
+      "created_at": "2026-12-09T13:20:03Z",
+      "updated_at": "2026-12-09T13:20:04Z",
       "approval_reasons": [],
       "paused": {
         "gate": "暂缓",
@@ -507,7 +632,7 @@
           "aipm cancel --change CHG-0006 --reason \"<理由>\""
         ],
         "signal": null,
-        "at": "2026-12-09T10:55:51Z",
+        "at": "2026-12-09T13:20:04Z",
         "from": "in_progress",
         "by": "scenario-approver"
       },
@@ -520,6 +645,31 @@
         "stage": "design",
         "read_only": false,
         "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      },
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": ".aipm/worktrees/CHG-0006/change/changes/CHG-0006",
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
       }
     },
     {
@@ -534,7 +684,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T10:55:52Z",
+          "at": "2026-12-09T13:20:05Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -551,12 +701,37 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T10:55:52Z",
-      "updated_at": "2026-12-09T10:55:52Z",
+      "created_at": "2026-12-09T13:20:05Z",
+      "updated_at": "2026-12-09T13:20:05Z",
       "suspended": false,
       "running_sessions": [],
       "discussion": null,
-      "discuss": null
+      "discuss": null,
+      "lane_stages": [
+        "plan",
+        "design",
+        "architect",
+        "develop",
+        "deploy",
+        "maintain"
+      ],
+      "docs": {
+        "dir": null,
+        "files": {
+          "plan": [
+            "intent.md"
+          ],
+          "design": [
+            "spec.md"
+          ],
+          "architect": [
+            "tech-plan.md"
+          ],
+          "deploy": [
+            "deploy-plan.yaml"
+          ]
+        }
+      }
     }
   ]
 }

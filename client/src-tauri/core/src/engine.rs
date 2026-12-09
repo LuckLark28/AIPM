@@ -1,7 +1,10 @@
 //! 调用引擎：在项目目录里运行 `aipm <参数> --json`，返回解析好的 JSON，或者一个结构化的错误（退出码、标准错误）。
 //!
-//! 工作台不存业务数据，读写都通过 `aipm` 命令（docs/design/03-workbench.md 1.2）。这一批只读：命令层只放行白名单里的
-//! 只读子命令和它们的选项，别的一律拒绝，写命令从界面上漏不过来。参数直接交给进程，不经过 shell。
+//! 工作台不存业务数据，读写都通过 `aipm` 命令（docs/design/03-workbench.md 1.2）。命令层有两张白名单，别的一律拒绝：
+//! - 只读（`READ_ONLY`，`run`）：子命令和它们的选项，选项顺序不限；
+//! - 写（`WRITE`，`act`）：每条命令的参数写法是固定的几种（`Form`），顺序也固定；编号按种类核对格式，自由文字（理由、回答）
+//!   只能出现在指定的选项后面，作为一个参数（`--reason=<文字>`）交给引擎，不会被当成选项。
+//! 参数直接交给进程，不经过 shell。
 
 use serde::Serialize;
 use serde_json::Value;
@@ -15,8 +18,16 @@ use std::time::{Duration, Instant};
 /// 开头的 `名字=值` 是环境变量，其余按空白分开（不支持引号，路径里不能有空格）。
 pub const ENGINE_ENV: &str = "AIPM_WORKBENCH_ENGINE";
 
-/// 一次调用的时限。只读命令通常一秒内结束。
+/// 只读命令的时限。只读命令通常一秒内结束。
 pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 写命令的时限。写命令本身不等 AI：批准后的重新审查由调度器另外启动审查者，命令只记下签名、请求审查就返回。
+/// 但批准、恢复、自动检查会在当前的内容上重新运行闸门（项目配置的检查命令可能要跑一阵），签名可能要等 ssh-agent 确认，
+/// 所以比只读的长：5 分钟。超过了就停掉进程，引擎在下一次命令时补提交已经写下的状态（02-engine.md 25.6）。
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 引擎读签名密钥的环境变量。它是人的（不是角色会话的），从父进程继承的 AIPM_ 变量里只保留它。
+pub const SIGNING_KEY_ENV: &str = "AIPM_SIGNING_KEY";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineCommand {
@@ -29,7 +40,7 @@ pub struct EngineCommand {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct EngineError {
-    /// not_allowed（不在白名单里）、bad_project、config、spawn、timeout、exit（退出码非 0）、bad_output（不是 JSON）
+    /// not_allowed（不在白名单里）、bad_project、config、spawn、timeout、exit（退出码表示出错）、bad_output（不是 JSON）
     pub kind: String,
     pub message: String,
     pub exit_code: Option<i32>,
@@ -115,6 +126,16 @@ enum Opt {
     Flag(&'static str),
     /// 带一个编号的选项，例如 --change CHG-0001
     Id(&'static str),
+    /// 带一个取值的选项，取值只能是列出的几个，例如 --kind spec
+    Choice(&'static str, &'static [&'static str]),
+}
+
+impl Opt {
+    fn name(&self) -> &'static str {
+        match *self {
+            Opt::Flag(n) | Opt::Id(n) | Opt::Choice(n, _) => n,
+        }
+    }
 }
 
 struct Rule {
@@ -122,8 +143,8 @@ struct Rule {
     opts: &'static [Opt],
 }
 
-/// 这一批界面用到的只读命令。都是设计里写明只读、不产生状态提交的（03-workbench.md 第 8、9 节）。
-/// 加命令之前先确认它在引擎里是只读的；写命令要等到界面的写操作那一批，并单独核对。
+/// 界面用到的只读命令。都是设计里写明只读、不产生状态提交的（03-workbench.md 第 8、9 节）。
+/// 加命令之前先确认它在引擎里是只读的；写命令放在下面的 WRITE 里。
 const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["inbox"],
@@ -140,6 +161,16 @@ const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["draft", "list"],
         opts: &[],
+    },
+    // 等审批的需求文档、功能方案里的待定问题（9.9）
+    Rule {
+        path: &["open-question", "list"],
+        opts: &[Opt::Id("--change")],
+    },
+    // 独立审查的结论和意见（第 8 节）：重新审查没通过时看审查意见（9.4）
+    Rule {
+        path: &["review", "show"],
+        opts: &[Opt::Id("--change"), Opt::Choice("--kind", &["spec", "plan"])],
     },
 ];
 
@@ -172,32 +203,244 @@ pub fn check_args(args: &[String]) -> Result<Vec<String>, EngineError> {
     let mut seen: Vec<&str> = Vec::new();
     let mut rest = args[rule.path.len()..].iter();
     while let Some(arg) = rest.next() {
-        let Some(opt) = rule
-            .opts
-            .iter()
-            .find(|o| matches!(o, Opt::Flag(n) | Opt::Id(n) if *n == arg.as_str()))
-        else {
+        let Some(opt) = rule.opts.iter().find(|o| o.name() == arg.as_str()) else {
             return refuse(format!(
                 "aipm {} 不接受参数 {arg}（工作台只放行白名单里的选项）",
                 rule.path.join(" ")
             ));
         };
-        let (Opt::Flag(name) | Opt::Id(name)) = *opt;
+        let name = opt.name();
         if seen.contains(&name) {
             return refuse(format!("参数 {name} 重复了"));
         }
         seen.push(name);
         out.push(name.to_string());
-        if let Opt::Id(_) = opt {
-            match rest.next() {
+        match *opt {
+            Opt::Flag(_) => {}
+            Opt::Id(_) => match rest.next() {
                 Some(v) if is_id(v) => out.push(v.clone()),
                 Some(v) => return refuse(format!("{name} 后面要跟一个编号（例如 CHG-0001），不是 {v}")),
                 None => return refuse(format!("{name} 后面缺编号")),
-            }
+            },
+            Opt::Choice(_, values) => match rest.next() {
+                Some(v) if values.contains(&v.as_str()) => out.push(v.clone()),
+                Some(v) => return refuse(format!("{name} 只能是 {}，不是 {v}", values.join("、"))),
+                None => return refuse(format!("{name} 后面缺取值")),
+            },
         }
     }
     out.push("--json".into());
     Ok(out)
+}
+
+// ---------- 写命令的白名单 ----------
+
+/// 写命令的一个参数位置。
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    /// 固定的词：子命令、选项名、不带值的开关
+    Word(&'static str),
+    /// 一个编号，前缀固定（CHG-0001 的 CHG）
+    Id(&'static str),
+    /// 需求文档里待定问题的编号：`intent.md:3f2a9c1b`（文档名、冒号、8 位十六进制，见引擎的 questions.question_id）
+    QuestionRef,
+    /// 取值只能是列出的几个
+    Choice(&'static [&'static str]),
+    /// 一个整数，在这个范围里（含两端）
+    Number(u32, u32),
+    /// 选项名后面跟一段自由文字（理由、回答）。界面传两个参数（`--reason`、文字），交给引擎时合成一个 `--reason=<文字>`：
+    /// 文字以 - 开头也不会被当成选项，也不会被拆开
+    Text(&'static str),
+}
+
+/// 一条写命令的一种写法：参数按顺序一个一个对上 slots，不多不少。
+struct Form {
+    slots: &'static [Slot],
+}
+
+const CHANGE: Slot = Slot::Id("CHG");
+const REASON: Slot = Slot::Text("--reason");
+
+/// 界面的写操作（第二批）用到的命令，每种写法单列。都是人的操作，引擎会要签名（`AIPM_SIGNING_KEY`），
+/// 能不能做（状态、讨论开着、暂缓中……）由引擎判断，客户端显示引擎的原话。
+const WRITE: &[Form] = &[
+    // 批准前的自动检查（第 8 节、3.2）。会在当前内容上运行闸门（develop 阶段会跑测试），所以不放在只读里
+    Form { slots: &[Slot::Word("check"), Slot::Word("--change"), CHANGE] },
+    // 批准、退回修改（3.2）
+    Form { slots: &[Slot::Word("approve"), Slot::Word("--change"), CHANGE] },
+    // 撤回已签名、在等重新审查的批准（9.4）
+    Form { slots: &[Slot::Word("approve"), Slot::Word("--withdraw"), Slot::Word("--change"), CHANGE, REASON] },
+    Form { slots: &[Slot::Word("reject"), Slot::Word("--change"), CHANGE, REASON] },
+    // 回答待定问题（9.9）：写答案，或选第几个候选答案
+    Form {
+        slots: &[
+            Slot::Word("open-question"),
+            Slot::Word("resolve"),
+            Slot::QuestionRef,
+            Slot::Word("--change"),
+            CHANGE,
+            Slot::Text("--text"),
+        ],
+    },
+    Form {
+        slots: &[
+            Slot::Word("open-question"),
+            Slot::Word("resolve"),
+            Slot::QuestionRef,
+            Slot::Word("--change"),
+            CHANGE,
+            Slot::Word("--option"),
+            Slot::Number(1, 99),
+        ],
+    },
+    // 回答角色上报的问题（第 4 节）：变更里的 Q-n，项目级的问题是那条信号
+    Form { slots: &[Slot::Word("answer"), Slot::Id("Q"), Slot::Word("--change"), CHANGE, Slot::Text("--text")] },
+    Form { slots: &[Slot::Word("answer"), Slot::Id("SIG"), Slot::Text("--text")] },
+    // 裁决修改请求（9.13）：不指定作废范围，用引擎按追溯链算的
+    Form {
+        slots: &[
+            Slot::Word("cr"),
+            Slot::Word("resolve"),
+            Slot::Id("CR"),
+            Slot::Word("--change"),
+            CHANGE,
+            Slot::Choice(&["--accept", "--reject"]),
+            REASON,
+        ],
+    },
+    // 更多操作：暂缓、恢复、退回、废弃（3.8）
+    Form { slots: &[Slot::Word("suspend"), Slot::Word("--change"), CHANGE, REASON] },
+    Form { slots: &[Slot::Word("resume"), Slot::Word("--change"), CHANGE, REASON] },
+    Form {
+        slots: &[
+            Slot::Word("regress"),
+            Slot::Word("--change"),
+            CHANGE,
+            Slot::Word("--to"),
+            Slot::Choice(&["plan", "design", "architect"]),
+            REASON,
+        ],
+    },
+    Form { slots: &[Slot::Word("cancel"), Slot::Word("--change"), CHANGE, REASON] },
+];
+
+/// 自由文字最长多少个字符。引擎自己也截断（回答 4000 字）。
+pub const MAX_TEXT: usize = 4000;
+
+fn is_prefixed_id(s: &str, prefix: &str) -> bool {
+    is_id(s) && s.split_once('-').map(|(p, _)| p) == Some(prefix)
+}
+
+fn is_question_ref(s: &str) -> bool {
+    let Some((doc, hash)) = s.rsplit_once(':') else {
+        return false;
+    };
+    let Some(stem) = doc.strip_suffix(".md") else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem.len() <= 40
+        && stem.starts_with(|c: char| c.is_ascii_lowercase())
+        && stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && hash.len() == 8
+        && hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+/// 自由文字：去掉两头的空白后不能是空的，不能太长，不能有换行、制表符以外的控制字符。
+fn check_text(name: &str, text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(format!("{name} 不能是空的"));
+    }
+    if t.chars().count() > MAX_TEXT {
+        return Err(format!("{name} 太长了（最多 {MAX_TEXT} 个字）"));
+    }
+    if t.chars().any(|c| c.is_control() && c != '\n' && c != '\t' && c != '\r') {
+        return Err(format!("{name} 里有控制字符"));
+    }
+    Ok(t.to_string())
+}
+
+fn shape(form: &Form) -> String {
+    form.slots
+        .iter()
+        .map(|s| match *s {
+            Slot::Word(w) => w.to_string(),
+            Slot::Id(p) => format!("<{p}-编号>"),
+            Slot::QuestionRef => "<文档:编号>".into(),
+            Slot::Choice(v) => v.join("|"),
+            Slot::Number(a, b) => format!("<{a}–{b}>"),
+            Slot::Text(n) => format!("{n} <文字>"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 按一种写法核对；对上了返回交给引擎的参数（不含 --json）。
+fn match_form(form: &Form, args: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    for slot in form.slots {
+        let Some(arg) = args.get(i) else {
+            return Err("参数不够".into());
+        };
+        match *slot {
+            Slot::Word(w) if arg == w => out.push(arg.clone()),
+            Slot::Word(w) => return Err(format!("这里应该是 {w}，不是 {arg}")),
+            Slot::Id(p) if is_prefixed_id(arg, p) => out.push(arg.clone()),
+            Slot::Id(p) => return Err(format!("{arg} 不是 {p}- 开头的编号")),
+            Slot::QuestionRef if is_question_ref(arg) => out.push(arg.clone()),
+            Slot::QuestionRef => return Err(format!("{arg} 不是待定问题的编号（例如 spec.md:3f2a9c1b）")),
+            Slot::Choice(v) if v.contains(&arg.as_str()) => out.push(arg.clone()),
+            Slot::Choice(v) => return Err(format!("这里只能是 {}，不是 {arg}", v.join("、"))),
+            Slot::Number(a, b) => match arg.parse::<u32>() {
+                Ok(n) if (a..=b).contains(&n) && n.to_string() == *arg => out.push(arg.clone()),
+                _ => return Err(format!("这里要一个 {a} 到 {b} 的整数，不是 {arg}")),
+            },
+            Slot::Text(name) => {
+                if arg != name {
+                    return Err(format!("这里应该是 {name}，不是 {arg}"));
+                }
+                i += 1;
+                let Some(text) = args.get(i) else {
+                    return Err(format!("{name} 后面缺文字"));
+                };
+                out.push(format!("{name}={}", check_text(name, text)?));
+            }
+        }
+        i += 1;
+    }
+    if i != args.len() {
+        return Err(format!("多了参数 {}", args[i..].join(" ")));
+    }
+    Ok(out)
+}
+
+/// 核对写命令的参数：必须是 WRITE 里某一种写法，逐个对上。返回要交给引擎的完整参数（末尾加上 --json）。
+pub fn check_write_args(args: &[String]) -> Result<Vec<String>, EngineError> {
+    let refuse = |why: String| Err(EngineError::new("not_allowed", why));
+    let mut why: Vec<String> = Vec::new();
+    for form in WRITE {
+        match match_form(form, args) {
+            Ok(mut out) => {
+                out.push("--json".into());
+                return Ok(out);
+            }
+            Err(e) => {
+                // 只把子命令对得上的写法列进说明里
+                let words = form.slots.iter().take_while(|s| matches!(s, Slot::Word(_))).count().min(2);
+                let lead = form.slots[..words].iter().zip(args).all(|(s, a)| matches!(s, Slot::Word(w) if w == a));
+                if words > 0 && args.len() >= words && lead {
+                    why.push(format!("aipm {}（{e}）", shape(form)));
+                }
+            }
+        }
+    }
+    let shown: Vec<&str> = args.iter().take(2).map(|s| s.as_str()).collect();
+    if why.is_empty() {
+        return refuse(format!("工作台不能运行 aipm {}：不在写命令的白名单里", shown.join(" ")));
+    }
+    refuse(format!("aipm {} 的参数不对，工作台只放行这几种写法：\n{}", shown.join(" "), why.join("\n")))
 }
 
 // ---------- 运行 ----------
@@ -226,19 +469,25 @@ fn tail(s: &str, max: usize) -> String {
     format!("…{}", &s[start..])
 }
 
-/// 运行一条（已核对的）只读命令。
-pub fn run(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Duration) -> Result<Value, EngineError> {
-    let full = check_args(args)?;
+struct Finished {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+/// 启动引擎、等它结束（超时就停掉），收集输出。full 是已经核对过的参数。
+fn spawn_and_wait(cmd: &EngineCommand, project: &Path, full: &[String], timeout: Duration) -> Result<Finished, EngineError> {
     let mut c = Command::new(&cmd.program);
     c.args(&cmd.args)
-        .args(&full)
+        .args(full)
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // 引擎靠 AIPM_ 开头的环境变量区分角色会话、状态目录等；客户端是人，不能把这些带进去
+    // 引擎靠 AIPM_ 开头的环境变量区分角色会话、状态目录等；客户端是人，不能把这些带进去。签名密钥是人的，留着
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("AIPM_") {
+        let name = k.to_string_lossy();
+        if name.starts_with("AIPM_") && name != SIGNING_KEY_ENV {
             c.env_remove(&k);
         }
     }
@@ -279,26 +528,74 @@ pub fn run(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Durati
             Err(e) => return Err(EngineError::new("spawn", format!("等待引擎结束时出错：{e}"))),
         }
     };
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
-    if !status.success() {
-        return Err(EngineError {
-            kind: "exit".into(),
-            message: format!(
-                "aipm {} 失败（退出码 {}）",
-                full.join(" "),
-                status.code().map_or("?".into(), |c| c.to_string())
-            ),
-            exit_code: status.code(),
-            stderr: tail(&stderr, 4000),
-        });
+    Ok(Finished {
+        status,
+        stdout: String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned(),
+        stderr: String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned(),
+    })
+}
+
+fn exit_error(full: &[String], f: &Finished) -> EngineError {
+    EngineError {
+        kind: "exit".into(),
+        message: format!(
+            "aipm {} 失败（退出码 {}）",
+            full.join(" "),
+            f.status.code().map_or("?".into(), |c| c.to_string())
+        ),
+        exit_code: f.status.code(),
+        stderr: tail(&f.stderr, 4000),
     }
-    serde_json::from_str(&stdout).map_err(|e| EngineError {
+}
+
+fn parse_output(full: &[String], f: &Finished) -> Result<Value, EngineError> {
+    serde_json::from_str(&f.stdout).map_err(|e| EngineError {
         kind: "bad_output".into(),
         message: format!("aipm {} 的输出不是 JSON：{e}", full.join(" ")),
-        exit_code: status.code(),
-        stderr: tail(&format!("{}\n{}", tail(&stdout, 1000), stderr), 4000),
+        exit_code: f.status.code(),
+        stderr: tail(&format!("{}\n{}", tail(&f.stdout, 1000), f.stderr), 4000),
     })
+}
+
+/// 运行一条（已核对的）只读命令。
+pub fn run(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Duration) -> Result<Value, EngineError> {
+    let full = check_args(args)?;
+    let f = spawn_and_wait(cmd, project, &full, timeout)?;
+    if !f.status.success() {
+        return Err(exit_error(&full, &f));
+    }
+    parse_output(&full, &f)
+}
+
+/// 写命令的结果。引擎的退出码（cli.py 的 EXIT_*）：0 做完了；1 做完了、结果是否定的（例如闸门不通过、没有批准）；
+/// 2 出错、没做完（原话在标准错误里，作为 EngineError 返回）；4、5 是 0、1 加上“在本地提交了、没推到远端”。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ActOutcome {
+    pub exit_code: i32,
+    /// 做完了（0、4）。false 是结果否定（1、5），output 里有原因
+    pub ok: bool,
+    /// 状态在本地提交了、没推到远端（4、5），之后的命令会补推
+    pub unpushed: bool,
+    pub output: Value,
+    /// 引擎在标准错误里的提醒（例如没推上去的原因、签名没启用的警告）
+    pub stderr: String,
+}
+
+/// 运行一条写命令：先按 WRITE 核对参数，不在白名单里的不启动引擎。
+pub fn act(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Duration) -> Result<ActOutcome, EngineError> {
+    let full = check_write_args(args)?;
+    let f = spawn_and_wait(cmd, project, &full, timeout)?;
+    let code = f.status.code();
+    match code {
+        Some(c @ (0 | 1 | 4 | 5)) => Ok(ActOutcome {
+            exit_code: c,
+            ok: c & 1 == 0,
+            unpushed: c & 4 != 0,
+            output: parse_output(&full, &f)?,
+            stderr: tail(&f.stderr, 4000),
+        }),
+        _ => Err(exit_error(&full, &f)),
+    }
 }
 
 #[cfg(test)]
@@ -373,6 +670,160 @@ mod tests {
     }
 
     #[test]
+    fn allows_the_new_read_only_commands() {
+        assert_eq!(
+            check_args(&s(&["open-question", "list", "--change", "CHG-0002"])).unwrap(),
+            s(&["open-question", "list", "--change", "CHG-0002", "--json"])
+        );
+        assert_eq!(
+            check_args(&s(&["review", "show", "--kind", "spec", "--change", "CHG-0002"])).unwrap(),
+            s(&["review", "show", "--kind", "spec", "--change", "CHG-0002", "--json"])
+        );
+        for args in [
+            vec!["review", "show", "--kind", "code", "--change", "CHG-0002"],
+            vec!["review", "show", "--kind"],
+            vec!["review", "done", "--change", "CHG-0002"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--text", "x"],
+            vec!["open-question", "list", "--candidate", "CAND-0001"],
+        ] {
+            assert_eq!(check_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
+        }
+    }
+
+    fn w(args: &[&str]) -> Vec<String> {
+        check_write_args(&s(args)).unwrap_or_else(|e| panic!("{args:?}: {}", e.message))
+    }
+
+    #[test]
+    fn allows_each_write_form_and_joins_free_text_into_one_argument() {
+        assert_eq!(w(&["check", "--change", "CHG-0002"]), s(&["check", "--change", "CHG-0002", "--json"]));
+        assert_eq!(w(&["approve", "--change", "CHG-0002"]), s(&["approve", "--change", "CHG-0002", "--json"]));
+        assert_eq!(
+            w(&["approve", "--withdraw", "--change", "CHG-0002", "--reason", "还要再聊"]),
+            s(&["approve", "--withdraw", "--change", "CHG-0002", "--reason=还要再聊", "--json"])
+        );
+        assert_eq!(
+            w(&["reject", "--change", "CHG-0002", "--reason", "  AC-1 写清楚  "]),
+            s(&["reject", "--change", "CHG-0002", "--reason=AC-1 写清楚", "--json"])
+        );
+        assert_eq!(
+            w(&["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--text", "1 万条"]),
+            s(&["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--text=1 万条", "--json"])
+        );
+        assert_eq!(
+            w(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2"]),
+            s(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2", "--json"])
+        );
+        assert_eq!(
+            w(&["answer", "Q-1", "--change", "CHG-0003", "--text", "用第一个办法"]),
+            s(&["answer", "Q-1", "--change", "CHG-0003", "--text=用第一个办法", "--json"])
+        );
+        assert_eq!(w(&["answer", "SIG-0002", "--text", "好"]), s(&["answer", "SIG-0002", "--text=好", "--json"]));
+        assert_eq!(
+            w(&["cr", "resolve", "CR-001", "--change", "CHG-0003", "--accept", "--reason", "同意"]),
+            s(&["cr", "resolve", "CR-001", "--change", "CHG-0003", "--accept", "--reason=同意", "--json"])
+        );
+        assert_eq!(
+            w(&["cr", "resolve", "CR-001", "--change", "CHG-0003", "--reject", "--reason", "不同意"])[5],
+            "--reject"
+        );
+        for cmd in ["suspend", "resume", "cancel"] {
+            assert_eq!(
+                w(&[cmd, "--change", "CHG-0006", "--reason", "x"]),
+                s(&[cmd, "--change", "CHG-0006", "--reason=x", "--json"])
+            );
+        }
+        assert_eq!(
+            w(&["regress", "--change", "CHG-0003", "--to", "design", "--reason", "x"]),
+            s(&["regress", "--change", "CHG-0003", "--to", "design", "--reason=x", "--json"])
+        );
+    }
+
+    #[test]
+    fn free_text_cannot_become_an_option() {
+        // 以 - 开头、像选项的文字：合成 --reason=... 一个参数，引擎（argparse）不会把它当成选项
+        assert_eq!(
+            w(&["reject", "--change", "CHG-0002", "--reason", "--key /tmp/k"]),
+            s(&["reject", "--change", "CHG-0002", "--reason=--key /tmp/k", "--json"])
+        );
+        assert_eq!(w(&["cancel", "--change", "CHG-0002", "--reason", "a\nb"])[3], "--reason=a\nb");
+        for text in ["", "   ", "a\u{0}b", "a\u{1b}[31mb"] {
+            let e = check_write_args(&s(&["cancel", "--change", "CHG-0002", "--reason", text])).unwrap_err();
+            assert_eq!(e.kind, "not_allowed", "{text:?}");
+        }
+        let long = "字".repeat(MAX_TEXT + 1);
+        assert!(check_write_args(&s(&["cancel", "--change", "CHG-0002", "--reason", &long])).is_err());
+        assert!(check_write_args(&s(&["cancel", "--change", "CHG-0002", "--reason", &"字".repeat(MAX_TEXT)])).is_ok());
+    }
+
+    #[test]
+    fn refuses_other_write_shapes() {
+        for args in [
+            // 不在白名单里的写命令
+            vec!["new", "--title", "x"],
+            vec!["discuss", "CHG-0001"],
+            vec!["deploy", "run", "--change", "CHG-0001"],
+            vec!["candidate", "approve", "CAND-0001"],
+            vec!["draft", "discard", "D-0001"],
+            vec!["lane", "set", "minor", "--change", "CHG-0001", "--reason", "x"],
+            vec!["config", "set", "base_branch", "main"],
+            vec!["dispatch"],
+            vec!["inbox"],
+            vec![],
+            // 多了、少了、换了顺序、自由选项
+            vec!["approve", "--change", "CHG-0001", "--key", "/tmp/k"],
+            vec!["approve", "--change", "CHG-0001", "--by", "alice"],
+            vec!["approve", "--change", "CHG-0001", "--comment", "x"],
+            vec!["approve", "--change", "CHG-0001", "--json"],
+            vec!["approve"],
+            vec!["approve", "--change"],
+            vec!["approve", "--withdraw", "--change", "CHG-0001"],
+            vec!["reject", "--reason", "x", "--change", "CHG-0001"],
+            vec!["reject", "--change", "CHG-0001", "--reason"],
+            vec!["reject", "--change", "CHG-0001", "--reason=x"],
+            vec!["suspend", "--change", "CHG-0001", "--reason", "x", "--reason", "y"],
+            vec!["cancel", "--change", "CHG-0001"],
+            // 编号的种类和格式
+            vec!["approve", "--change", "CAND-0001"],
+            vec!["approve", "--change", "chg-0001"],
+            vec!["approve", "--change", "CHG-0001;rm"],
+            vec!["answer", "CHG-0001", "--change", "CHG-0003", "--text", "x"],
+            vec!["answer", "SIG-0002", "--change", "CHG-0003", "--text", "x"],
+            vec!["answer", "Q-1", "--text", "x"],
+            vec!["cr", "resolve", "CR-001", "--change", "CHG-0003", "--reason", "x"],
+            vec!["cr", "resolve", "CR-001", "--change", "CHG-0003", "--accept", "--reason", "x", "--redo-task", "T-01"],
+            vec!["cr", "resolve", "Q-1", "--change", "CHG-0003", "--accept", "--reason", "x"],
+            vec!["cr", "arbitrate", "CR-001", "--change", "CHG-0003", "--verdict", "test_wrong", "--reasoning", "x"],
+            vec!["regress", "--change", "CHG-0003", "--to", "develop", "--reason", "x"],
+            vec!["regress", "--change", "CHG-0003", "--reason", "x"],
+            vec!["open-question", "resolve", "spec.md:3F2A9C1B", "--change", "CHG-0002", "--text", "x"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1", "--change", "CHG-0002", "--text", "x"],
+            vec!["open-question", "resolve", "../x.md:3f2a9c1b", "--change", "CHG-0002", "--text", "x"],
+            vec!["open-question", "resolve", "spec.txt:3f2a9c1b", "--change", "CHG-0002", "--text", "x"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--option", "0"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--option", "02"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--option", "100"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--candidate", "CAND-0001", "--text", "x"],
+            vec!["open-question", "resolve", "spec.md:3f2a9c1b", "--change", "CHG-0002", "--text", "x", "--option", "1"],
+        ] {
+            let e = check_write_args(&s(&args)).unwrap_err();
+            assert_eq!(e.kind, "not_allowed", "{args:?}");
+        }
+        // 子命令对得上时，说明里列出允许的写法
+        let e = check_write_args(&s(&["regress", "--change", "CHG-0003", "--to", "develop", "--reason", "x"])).unwrap_err();
+        assert!(e.message.contains("aipm regress --change <CHG-编号> --to plan|design|architect --reason <文字>"), "{}", e.message);
+    }
+
+    #[test]
+    fn read_and_write_lists_do_not_overlap() {
+        // 写命令走不了只读的入口，只读命令走不了写的入口
+        assert_eq!(check_args(&s(&["approve", "--change", "CHG-0001"])).unwrap_err().kind, "not_allowed");
+        assert_eq!(check_args(&s(&["check", "--change", "CHG-0001"])).unwrap_err().kind, "not_allowed");
+        assert_eq!(check_write_args(&s(&["status", "--all"])).unwrap_err().kind, "not_allowed");
+        assert_eq!(check_write_args(&s(&["open-question", "list", "--change", "CHG-0001"])).unwrap_err().kind, "not_allowed");
+    }
+
+    #[test]
     fn ids() {
         for ok in ["CHG-0001", "D-1", "CAND-0001", "SIG-12345678"] {
             assert!(is_id(ok), "{ok}");
@@ -439,6 +890,51 @@ mod tests {
         assert_eq!(v["env"], "yes");
         assert_eq!(v["role"], "none");
         assert_eq!(v["cwd"], dir.path().canonicalize().unwrap().to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn act_passes_text_as_one_argument_and_keeps_only_the_signing_key() {
+        let dir = crate::testdir::TempDir::new();
+        // 每个参数一行，看清楚是怎么分的
+        let cmd = fake(r#"printf '{"argv":"'; for a in "$@"; do printf '[%s]' "$a"; done; printf '","key":"%s","role":"%s"}' "${AIPM_SIGNING_KEY:-none}" "${AIPM_ROLE:-none}""#);
+        std::env::set_var("AIPM_ROLE", "dev");
+        std::env::set_var(SIGNING_KEY_ENV, "/keys/me");
+        let out = act(&cmd, dir.path(), &s(&["reject", "--change", "CHG-0002", "--reason", "a b; $(rm -rf x) -- c"]), TIMEOUT);
+        std::env::remove_var("AIPM_ROLE");
+        std::env::remove_var(SIGNING_KEY_ENV);
+        let out = out.unwrap();
+        assert_eq!(out.output["argv"], "[reject][--change][CHG-0002][--reason=a b; $(rm -rf x) -- c][--json]");
+        assert_eq!(out.output["key"], "/keys/me");
+        assert_eq!(out.output["role"], "none");
+        assert_eq!((out.exit_code, out.ok, out.unpushed), (0, true, false));
+    }
+
+    #[test]
+    fn act_reports_negative_results_with_their_output() {
+        let dir = crate::testdir::TempDir::new();
+        let args = s(&["approve", "--change", "CHG-0002"]);
+        let out = act(&fake(r#"echo '{"passed":false,"checks":[{"id":"D2","status":"fail"}]}'; exit 1"#), dir.path(), &args, TIMEOUT).unwrap();
+        assert_eq!((out.exit_code, out.ok, out.unpushed), (1, false, false));
+        assert_eq!(out.output["checks"][0]["id"], "D2");
+        let out = act(&fake(r#"echo '{"change_id":"CHG-0002"}'; echo '错误：没推上去' >&2; exit 4"#), dir.path(), &args, TIMEOUT).unwrap();
+        assert_eq!((out.exit_code, out.ok, out.unpushed), (4, true, true));
+        assert_eq!(out.stderr, "错误：没推上去");
+        let e = act(&fake("echo '错误：CHG-0002 当前状态是 in_progress，没有等待审批的内容。' >&2; exit 2"), dir.path(), &args, TIMEOUT).unwrap_err();
+        assert_eq!((e.kind.as_str(), e.exit_code), ("exit", Some(2)));
+        assert!(e.stderr.contains("没有等待审批的内容"));
+        assert_eq!(act(&fake("echo nope; exit 0"), dir.path(), &args, TIMEOUT).unwrap_err().kind, "bad_output");
+        assert_eq!(act(&fake("sleep 5"), dir.path(), &args, Duration::from_millis(200)).unwrap_err().kind, "timeout");
+    }
+
+    #[test]
+    fn refused_write_args_never_start_the_engine() {
+        let dir = crate::testdir::TempDir::new();
+        let marker = dir.path().join("ran");
+        let cmd = fake(&format!("touch {}", marker.display()));
+        let e = act(&cmd, dir.path(), &s(&["approve", "--change", "CHG-0001", "--key", "/tmp/k"]), TIMEOUT).unwrap_err();
+        assert_eq!(e.kind, "not_allowed");
+        assert!(act(&cmd, dir.path(), &s(&["inbox"]), TIMEOUT).is_err());
+        assert!(!marker.exists());
     }
 
     #[test]
@@ -530,6 +1026,33 @@ mod tests {
         assert!(run(&cmd, &dir, &s(&["draft", "list"]), TIMEOUT).unwrap()["drafts"].is_array());
         let e = run(&cmd, &dir, &s(&["history", "--change", "CHG-9999"]), TIMEOUT).unwrap_err();
         assert_eq!((e.kind.as_str(), e.exit_code), ("exit", Some(2)), "{e:?}");
+    }
+
+    // 在一个真实的项目上照工作台的写法运行写命令：每行一条参数（JSON 数组，和前端 model/actions.ts 拼出来的一样）。
+    // WORKBENCH_TEST_PROJECT=<项目> WORKBENCH_ACT_SCRIPT=<文件> AIPM_SIGNING_KEY=<密钥> cargo test -- --ignored --nocapture act_script
+    #[test]
+    #[ignore]
+    fn act_script_on_a_project() {
+        let project = std::env::var("WORKBENCH_TEST_PROJECT").expect("设置 WORKBENCH_TEST_PROJECT");
+        let script = std::env::var("WORKBENCH_ACT_SCRIPT").expect("设置 WORKBENCH_ACT_SCRIPT");
+        let dir = check_project(&project).unwrap();
+        let cmd = EngineCommand::dev_default();
+        for line in std::fs::read_to_string(script).unwrap().lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let args: Vec<String> = serde_json::from_str(line).unwrap();
+            let started = std::time::Instant::now();
+            match act(&cmd, &dir, &args, WRITE_TIMEOUT) {
+                Ok(o) => println!(
+                    "== {args:?}\n   exit {} ok {} unpushed {} ({:.1}s)\n   output {}\n   stderr {}",
+                    o.exit_code,
+                    o.ok,
+                    o.unpushed,
+                    started.elapsed().as_secs_f32(),
+                    o.output,
+                    o.stderr
+                ),
+                Err(e) => println!("== {args:?}\n   refused/failed ({:.1}s): {} {:?}\n   {}\n   stderr {}", started.elapsed().as_secs_f32(), e.kind, e.exit_code, e.message, e.stderr),
+            }
+        }
     }
 
     #[test]

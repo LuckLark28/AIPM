@@ -1,6 +1,6 @@
 // 客户端读写引擎的唯一入口。桌面应用里走 Rust 命令层（src-tauri/src/lib.rs）；浏览器里直接打开（pnpm dev）时用 mock，
 // 数据是从真实引擎的输出存下来的（src/mock/fixtures，生成方法见 client/README.md）。
-import type { EngineError } from "./types";
+import type { ActOutcome, EngineError } from "./types";
 
 export interface RecentProject {
   path: string;
@@ -20,6 +20,11 @@ export interface EngineApi {
   mode: "tauri" | "mock";
   /** 运行 aipm <args> --json（只读命令，命令层有白名单），返回解析好的 JSON。失败时抛 EngineFailure。 */
   run<T>(project: string, args: string[]): Promise<T>;
+  /**
+   * 运行一条写命令 aipm <args> --json（命令层有写命令的白名单，参数写法固定）。退出码 0、1、4、5 都返回结果（ok 区分做完和结果否定）；
+   * 引擎出错（退出码 2，原话在 stderr）、不在白名单里、超时时抛 EngineFailure。浏览器预览（mock）里除了自动检查都不执行。
+   */
+  act(project: string, args: string[]): Promise<ActOutcome>;
   /** 读项目里的一个文件（相对路径）。不存在时返回 null。 */
   readFile(project: string, rel: string): Promise<string | null>;
   /** 打开一个项目：规范化路径，用只读命令核对它是 AIPM 项目，记进最近打开的项目。返回规范化之后的路径。 */
@@ -42,6 +47,17 @@ let api: Promise<EngineApi> | null = null;
 export function getEngine(): Promise<EngineApi> {
   if (!api) api = inTauri() ? import("./tauri").then((m) => m.tauriEngine) : import("./mock").then((m) => m.mockEngine);
   return api;
+}
+
+/** 引擎的原话：标准错误里从第一个“错误：”开始的那一段（引擎拒绝时的说明，可能有好几行）；没有时用整段错误。 */
+export function engineSays(e: unknown): string {
+  if (e instanceof EngineFailure && e.error.kind === "exit") {
+    const stderr = (e.error.stderr ?? "").trim();
+    const at = stderr.indexOf("错误：");
+    if (at >= 0) return stderr.slice(at + 3).replace(/\n错误：/g, "\n");
+    if (stderr) return stderr;
+  }
+  return errorText(e);
 }
 
 export function errorText(e: unknown): string {

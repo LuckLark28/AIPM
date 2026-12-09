@@ -531,6 +531,28 @@ def _create_change(args) -> dict:
     return {"change_id": change_id, "dir": str(change.dir), "workspace": str(change.workspace), "notes": notes, "text": text}
 
 
+def _stage_docs(change: Change, status: dict) -> dict:
+    """status --json 里给客户端的两项（只在输出里，不写进状态）：
+    - lane_stages：这个变更的通道走哪些阶段（lanes.yaml 的 lanes.<通道>.stages）；通道定义读不到时 null；
+    - docs：每个阶段的文档文件名（gates.STAGE_ARTIFACTS，只列这条通道走的阶段）和文档目录（相对项目根目录）：
+      变更的工作区里的 changes/<变更>/；工作区已经收掉的（结束了的）看主检出里的 changes/<变更>/；都没有时 null
+      （文档只在变更分支上，例如取消了的变更）。"""
+    try:
+        stages = list(change.project.lanes.get(status["lane"], {}).get("stages") or []) or None
+    except AipmError:
+        stages = None
+    files = {st: list(names) for st, names in gates.STAGE_ARTIFACTS.items() if stages is None or st in stages}
+    root = change.project.root
+    found = next((d for d in (change.dir, root / "changes" / change.id) if d.is_dir()), None)
+    rel = None
+    if found is not None:
+        try:
+            rel = found.relative_to(root).as_posix()
+        except ValueError:  # 工作区不在项目目录下（另配了 worktrees 的位置）：给绝对路径
+            rel = str(found)
+    return {"lane_stages": stages, "docs": {"dir": rel, "files": files}}
+
+
 def cmd_status(args) -> int:
     project = Project(find_project_root())
     if args.change is None and not args.all:
@@ -549,7 +571,7 @@ def cmd_status(args) -> int:
     # 现在能不能开讨论、和哪个角色、是不是只读（30.2，暂停着时也能讨论）：和 aipm discuss --check 同一套判断
     offers = {c.id: discuss.offer(project, c.id) if s["state"] not in ("done", "cancelled") else None for c, s in zip(changes, rows)}
     out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id], "discussion": talking[c.id],
-                 "discuss": offers[c.id]} for c, s in zip(changes, rows)]
+                 "discuss": offers[c.id], **_stage_docs(c, s)} for c, s in zip(changes, rows)]
     lines = []
     for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
@@ -642,7 +664,13 @@ def cmd_check(args) -> int:
         for r in results:
             if r.id == "V10" and r.status == "fail":
                 r.messages, r.owned = ["代码审查没有通过（说明对 test、e2e 不显示：里面可能有实现的内容）。要你做的事在任务说明里"], None
-    emit(args, {"change_id": change.id, "stage": stage, "passed": ok, "checks": [r.as_dict() for r in results]},
+    # 现在批准会不会走“先签名、重新审查通过后生效”（9.4）：客户端据此在批准按钮旁写明，不自己重复 _rereview_kind 的规则
+    status = change.status
+    after_review = (_rereview_kind(change, stage, results)
+                    if not ok and stage == status["stage"] and status["state"] == "awaiting_approval" and not rereview.waiting(status)
+                    else None)
+    emit(args, {"change_id": change.id, "stage": stage, "passed": ok, "checks": [r.as_dict() for r in results],
+                "approve_after_review": after_review},
          f"{change.id} · {stage} 阶段闸门\n{render_results(results)}\n结论：{'通过' if ok else '未通过'}")
     return 0 if ok else 1
 

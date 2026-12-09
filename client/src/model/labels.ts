@@ -39,20 +39,6 @@ export function stateName(state: string | null | undefined): string {
   return STATE_NAMES[state] ?? state;
 }
 
-/**
- * 每个阶段的文档文件名。
- *
- * 引擎的输出里没有“这个阶段的文档是哪个文件”（缺口，见 client/README.md）：status 的 approvals 只给出已批准阶段的 artifact，
- * 没批准过的阶段（AI 正在写、还没走到人工闸门的）没有。这里沿用引擎里 gates.STAGE_ARTIFACTS 的对应关系，
- * 等引擎在 status --json 里给出文档路径之后换掉。
- */
-export const STAGE_DOCS: Record<string, string> = {
-  plan: "intent.md",
-  design: "spec.md",
-  architect: "tech-plan.md",
-  deploy: "deploy-plan.yaml",
-};
-
 /** 文档的名字（中栏文档的标题、回看时的说明）。 */
 export const DOC_TITLES: Record<string, string> = {
   plan: "需求文档",
@@ -99,38 +85,5 @@ export function itemSubtitle(type: string, stage: string | null): string {
   }
 }
 
-/** 卡片上这一步的按钮（这一批都不可点）。最后一个是主按钮。 */
-export function itemActions(type: string): string[] {
-  switch (type) {
-    case "approval":
-      return ["退回修改", "批准"];
-    case "release_approval":
-      return ["退回修改", "批准发布"];
-    case "awaiting_release":
-      return ["撤回确认", "执行发布"];
-    case "paused":
-    case "rolled_back":
-      return ["退回", "恢复"];
-    case "approved_doc_edited":
-      return ["退回", "恢复"];
-    case "plan_discussion":
-      return ["提交并批准"];
-    case "question":
-      return ["这需要改方案", "发送回答"];
-    case "change_request":
-      return ["不同意", "同意"];
-    case "test_dispute":
-      return ["给出裁决"];
-    case "evaluation":
-      return ["记录评估"];
-    case "candidate":
-    case "postmortem_overdue":
-      return ["否决", "合并", "批准"];
-    case "reminder":
-      return ["忽略"];
-    default:
-      return [];
-  }
-}
-
+/** 还没做的按钮上的提示。 */
 export const NEXT_BATCH = "下一批实现";

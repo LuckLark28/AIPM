@@ -1,0 +1,21 @@
+{
+  "change_id": "CHG-0005",
+  "stage": "plan",
+  "state": "awaiting_approval",
+  "can_resolve": true,
+  "why_not": null,
+  "questions": [
+    {
+      "id": "intent.md:ad467752",
+      "doc": "intent.md",
+      "text": "要不要保留 count 作为别名？不保留",
+      "answered": true,
+      "answer": null,
+      "options": [],
+      "suggestion": null,
+      "in_section": true,
+      "resolvable": false,
+      "why_not": "已经回答过了"
+    }
+  ]
+}

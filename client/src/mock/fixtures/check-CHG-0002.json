@@ -1,0 +1,56 @@
+{
+  "change_id": "CHG-0002",
+  "stage": "design",
+  "passed": true,
+  "checks": [
+    {
+      "id": "G0",
+      "title": "status.yaml 和 trace.yaml 结构合法",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G1",
+      "title": "已批准的文档未被改动",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G3",
+      "title": "审批记录有审批人的有效签名，要人批准的阶段都批准过",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G2",
+      "title": "变更符合当前通道的规则",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "D1",
+      "title": "每条成功标准至少被一条验收标准覆盖",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "D2",
+      "title": "每条验收标准有前置条件、操作、预期结果",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "D3",
+      "title": "待定问题已清空",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "D4",
+      "title": "spec 经独立审查：intent 的每条成功标准都有结论且满足",
+      "status": "pass",
+      "messages": []
+    }
+  ],
+  "approve_after_review": null
+}

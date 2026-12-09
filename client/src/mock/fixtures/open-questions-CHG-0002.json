@@ -1,0 +1,21 @@
+{
+  "change_id": "CHG-0002",
+  "stage": "design",
+  "state": "awaiting_approval",
+  "can_resolve": true,
+  "why_not": null,
+  "questions": [
+    {
+      "id": "intent.md:5fb94ee7",
+      "doc": "intent.md",
+      "text": "`max_length` 传 0 或负数怎么办？抛出 ValueError",
+      "answered": true,
+      "answer": null,
+      "options": [],
+      "suggestion": null,
+      "in_section": true,
+      "resolvable": false,
+      "why_not": "已经回答过了"
+    }
+  ]
+}

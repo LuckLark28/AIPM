@@ -5,7 +5,9 @@ import draftsJson from "../mock/fixtures/draft-list.json";
 import filesJson from "../mock/fixtures/files.json";
 import history2 from "../mock/fixtures/history-CHG-0002.json";
 import history1 from "../mock/fixtures/history-CHG-0001.json";
-import type { ChangeStatus, Draft, History, Inbox } from "../engine/types";
+import check2 from "../mock/fixtures/check-CHG-0002.json";
+import questions2 from "../mock/fixtures/open-questions-CHG-0002.json";
+import type { ChangeStatus, CheckOutput, Draft, History, Inbox, OpenQuestionList } from "../engine/types";
 
 export const inbox = inboxJson as unknown as Inbox;
 export const changes = (statusJson as unknown as { changes: ChangeStatus[] }).changes;
@@ -16,3 +18,5 @@ export const historyOf: Record<string, History> = {
   "CHG-0002": history2 as unknown as History,
 };
 export const change = (id: string) => changes.find((c) => c.change_id === id)!;
+export const checkOf: Record<string, CheckOutput> = { "CHG-0002": check2 as unknown as CheckOutput };
+export const openQuestionsOf: Record<string, OpenQuestionList> = { "CHG-0002": questions2 as unknown as OpenQuestionList };

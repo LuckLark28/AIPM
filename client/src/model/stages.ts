@@ -1,8 +1,8 @@
-// 阶段进度条：只列这个变更的通道实际走的阶段（项目的 lanes.yaml 里 lanes.<通道>.stages，原样读出来）。
+// 阶段进度条：只列这个变更的通道实际走的阶段（aipm status --json 的 lane_stages，引擎读 lanes.yaml 给出）。
 // 2026-12-09 定：点做完的阶段切到那一阶段的文档回看（只读），点当前阶段回来，没开始的阶段不能点。
-import { parse } from "yaml";
 import type { ChangeStatus } from "../engine/types";
-import { stageName, stateName, STAGE_DOCS } from "./labels";
+import { hasDoc } from "./docs";
+import { stageName, stateName } from "./labels";
 
 export type StageStatus = "done" | "current" | "future";
 
@@ -15,32 +15,15 @@ export interface StageItem {
   clickable: boolean;
 }
 
-/** 从 lanes.yaml 的文本里取出每条通道的阶段列表。读不出来时返回 null（界面上只显示当前阶段）。 */
-export function laneStages(lanesYaml: string | null): Record<string, string[]> | null {
-  if (!lanesYaml) return null;
-  try {
-    const doc = parse(lanesYaml) as { lanes?: Record<string, { stages?: unknown }> } | null;
-    const out: Record<string, string[]> = {};
-    for (const [lane, def] of Object.entries(doc?.lanes ?? {})) {
-      if (Array.isArray(def?.stages) && def.stages.every((s) => typeof s === "string")) out[lane] = def.stages as string[];
-    }
-    return Object.keys(out).length ? out : null;
-  } catch {
-    return null;
-  }
-}
-
 export function currentNote(c: ChangeStatus): string {
   if (c.suspended) return "暂缓";
   if (c.rereview?.state === "waiting") return "审查中";
   return stateName(c.state);
 }
 
-export function hasDoc(stage: string): boolean {
-  return stage in STAGE_DOCS;
-}
-
-export function stageBar(stages: string[] | null | undefined, c: ChangeStatus, docExists: (stage: string) => boolean = hasDoc): StageItem[] {
+/** 通道的阶段读不到（旧版引擎、lanes.yaml 里没有这条通道）时只显示当前阶段。 */
+export function stageBar(c: ChangeStatus): StageItem[] {
+  const stages = c.lane_stages;
   const list = stages && stages.includes(c.stage) ? stages : [c.stage];
   const at = list.indexOf(c.stage);
   return list.map((stage, i) => {
@@ -51,7 +34,7 @@ export function stageBar(stages: string[] | null | undefined, c: ChangeStatus, d
       status,
       note: status === "current" ? currentNote(c) : null,
       // 当前阶段可以点（回看时点它回来）；做完的阶段有文档才能点；没开始的不能点
-      clickable: status === "current" || (status === "done" && docExists(stage)),
+      clickable: status === "current" || (status === "done" && hasDoc(c, stage)),
     };
   });
 }

@@ -843,3 +843,339 @@ ul {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* ---------- 第二批：操作 ---------- */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.link:disabled {
+  color: var(--disabled-text);
+}
+
+.btn.primary.danger {
+  background: var(--danger);
+}
+
+.btn.primary.danger:disabled {
+  background: var(--disabled-bg);
+}
+
+.btn.suggested {
+  border-color: var(--accent);
+  color: var(--accent-dark);
+  background: var(--accent-bg);
+}
+
+/* 内容多的卡片（回答问题、修改请求、没通过的检查）不跟着滚动停在顶上，免得盖住文档 */
+.card.tall {
+  position: static;
+}
+
+.card .details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.card .details dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.card .details dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.failures {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--danger);
+  list-style: disc;
+  padding-left: 18px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field textarea,
+.oq-text input {
+  font: inherit;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fff;
+  resize: vertical;
+}
+
+.field textarea:focus,
+.oq-text input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+.result {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: 10px;
+  padding: 10px 14px;
+  white-space: pre-wrap;
+}
+
+.result > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.result.ok {
+  background: #eef8f2;
+  border: 1px solid var(--ok-line);
+  color: var(--ok);
+}
+
+.result.warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+
+.result.danger {
+  background: var(--danger-bg);
+  border: 1px solid #f1c4c4;
+  color: var(--danger);
+}
+
+/* 待定问题、审查意见 */
+.open-questions,
+.review-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  scroll-margin-top: 12px;
+}
+
+.review-notes {
+  padding: 12px 14px;
+  background: var(--left-bg);
+}
+
+.review-notes ul {
+  list-style: disc;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.oq-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.oq-title h3 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.open-questions ul {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.oq {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.oq:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.oq-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.oq-head .t {
+  font-weight: 600;
+}
+
+.tag {
+  flex: none;
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.tag.ok {
+  color: var(--ok);
+  background: #eef8f2;
+}
+
+.tag.wait {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.oq-options,
+.oq-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oq-text input {
+  flex: 1;
+  min-width: 200px;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+/* 更多操作 */
+.more {
+  position: relative;
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 5;
+  min-width: 260px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(27, 31, 36, 0.14);
+}
+
+.menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+
+.menu button:hover:not(:disabled) {
+  background: var(--left-bg);
+}
+
+.menu button .t {
+  font-weight: 600;
+}
+
+.menu button .s {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.menu button.danger .t {
+  color: var(--danger);
+}
+
+.menu button:disabled .t {
+  color: var(--disabled-text);
+}
+
+/* 确认框 */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(27, 31, 36, 0.35);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(480px, calc(100vw - 48px));
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 16px 48px rgba(27, 31, 36, 0.24);
+}
+
+.dialog h2 {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.dialog .choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.dialog .choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+}
+
+.dialog .choice.on {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}

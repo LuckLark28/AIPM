@@ -7,7 +7,7 @@
   "unrecorded_before": {},
   "events": [
     {
-      "at": "2026-12-09T10:55:52Z",
+      "at": "2026-12-09T13:20:05Z",
       "type": "created",
       "change": "CHG-0007",
       "actor": {
@@ -22,11 +22,11 @@
       "title": "slugify 支持把中文转成拼音",
       "origin": "human",
       "cmd": "aipm new",
-      "op": "eff4b8ab",
+      "op": "6c3f2d5f",
       "v": 2
     },
     {
-      "at": "2026-12-09T10:55:52Z",
+      "at": "2026-12-09T13:20:05Z",
       "type": "human",
       "change": "CHG-0007",
       "actor": {
@@ -35,13 +35,13 @@
       },
       "why": "要引入第三方拼音库，和不引入第三方包的约定冲突，不做了",
       "action": "cancel",
-      "audit": "167a6418296c8074",
+      "audit": "8055be07829f3f52",
       "cmd": "aipm cancel",
-      "op": "1ca00533",
+      "op": "a078c591",
       "v": 2
     },
     {
-      "at": "2026-12-09T10:55:52Z",
+      "at": "2026-12-09T13:20:05Z",
       "type": "transition",
       "change": "CHG-0007",
       "actor": {
@@ -60,7 +60,7 @@
         "state": "cancelled"
       },
       "cmd": "aipm cancel",
-      "op": "1ca00533",
+      "op": "a078c591",
       "v": 2
     }
   ]

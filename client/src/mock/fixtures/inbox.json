@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-09T10:55:56Z",
+  "at": "2026-12-09T13:20:09Z",
   "items": [
     {
       "type": "approval",
@@ -10,7 +10,7 @@
       "lane": "feature",
       "stage": "design",
       "state": "awaiting_approval",
-      "since": "2026-12-09T10:55:44Z",
+      "since": "2026-12-09T13:19:57Z",
       "waiting_seconds": 12,
       "commands": [
         "aipm check --change CHG-0002",
@@ -46,8 +46,8 @@
       "lane": "feature",
       "stage": "plan",
       "state": "awaiting_approval",
-      "since": "2026-12-09T10:55:49Z",
-      "waiting_seconds": 7,
+      "since": "2026-12-09T13:20:03Z",
+      "waiting_seconds": 6,
       "commands": [
         "aipm check --change CHG-0005",
         "aipm approve --change CHG-0005（要签名）",
@@ -82,7 +82,7 @@
       "lane": "feature",
       "stage": "design",
       "state": "blocked",
-      "since": "2026-12-09T10:55:47Z",
+      "since": "2026-12-09T13:20:00Z",
       "waiting_seconds": 9,
       "commands": [
         "aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答不是批准。要改方案的，回答“这需要改方案”，让角色改提变更请求）"
@@ -113,7 +113,7 @@
       "lane": null,
       "stage": null,
       "state": null,
-      "since": "2026-12-09T10:55:54Z",
+      "since": "2026-12-09T13:20:07Z",
       "waiting_seconds": 2,
       "commands": [
         "aipm candidate show CAND-0001",
@@ -165,9 +165,9 @@
     "running": false,
     "current": null,
     "last": {
-      "pid": 85014,
-      "started_at": "2026-12-09T10:55:54Z",
-      "ended_at": "2026-12-09T10:55:55Z",
+      "pid": 27945,
+      "started_at": "2026-12-09T13:20:07Z",
+      "ended_at": "2026-12-09T13:20:08Z",
       "exit_code": 0,
       "ok": true,
       "rounds": 1,

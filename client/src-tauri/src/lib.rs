@@ -1,5 +1,6 @@
 //! AIPM 工作台的命令层。界面只能通过这里的命令碰到本机：
-//! - `engine_run`：运行白名单里的只读 aipm 命令（core/src/engine.rs）
+//! - `engine_run`：运行白名单里的只读 aipm 命令（core/src/engine.rs 的 READ_ONLY）
+//! - `engine_act`：运行白名单里的写命令（批准、退回、回答、裁决、暂缓、恢复、退回、废弃……，engine.rs 的 WRITE）
 //! - `read_project_file`：读项目里的文档（core/src/files.rs）
 //! - `open_project`、`recent_projects`、`forget_project`、`pick_project_folder`：项目选择（core/src/recent.rs）
 //! - `watch_project`、`unwatch_project`：监听引擎状态的变化，发 `project-changed` 事件（watch.rs，规则在 core/src/watch.rs）
@@ -44,6 +45,16 @@ async fn run_blocking(project: String, args: Vec<String>) -> Result<Value, Engin
 #[tauri::command]
 async fn engine_run(project: String, args: Vec<String>) -> Result<Value, EngineError> {
     run_blocking(project, args).await
+}
+
+/// 写命令：参数按 WRITE 里的写法核对，时限 5 分钟（engine::WRITE_TIMEOUT）。在后台线程里等，界面不卡。
+#[tauri::command]
+async fn engine_act(project: String, args: Vec<String>) -> Result<engine::ActOutcome, EngineError> {
+    let cmd = engine_command()?;
+    let dir = engine::check_project(&project)?;
+    tauri::async_runtime::spawn_blocking(move || engine::act(&cmd, &dir, &args, engine::WRITE_TIMEOUT))
+        .await
+        .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
 
 #[tauri::command]
@@ -134,6 +145,7 @@ pub fn run() {
         .manage(Watching::default())
         .invoke_handler(tauri::generate_handler![
             engine_run,
+            engine_act,
             engine_command_text,
             read_project_file,
             open_project,

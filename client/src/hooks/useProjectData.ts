@@ -1,9 +1,9 @@
-// 一个项目的列表数据：待人处理、全部变更的状态、草稿、通道定义。
+// 一个项目的列表数据：待人处理、全部变更的状态（含通道走哪些阶段、文档在哪里）、草稿。
 // 引擎状态变了（Rust 端监听文件变化发事件）就重新取；另外每 30 秒取一次兜底（调度器是否在运行和时间有关，没有文件变化也会变）。
+// 写命令做完之后界面自己也叫一次 refresh，不等文件监听（监听有去抖，也可能监听不了）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineApi } from "../engine/api";
 import type { ChangeStatus, Draft, DraftList, Inbox, StatusAll } from "../engine/types";
-import { laneStages } from "../model/stages";
 
 export const POLL_MS = 30_000;
 
@@ -11,15 +11,14 @@ export interface ProjectData {
   inbox: Inbox | null;
   changes: ChangeStatus[];
   drafts: Draft[];
-  lanes: Record<string, string[]> | null;
   /** 每次取完加一：标签页里的流转记录、文档跟着重新读。 */
   version: number;
   errors: unknown[];
   loaded: boolean;
 }
 
-export function useProjectData(engine: EngineApi, project: string): ProjectData {
-  const [data, setData] = useState<ProjectData>({ inbox: null, changes: [], drafts: [], lanes: null, version: 0, errors: [], loaded: false });
+export function useProjectData(engine: EngineApi, project: string): ProjectData & { refresh: () => Promise<void> } {
+  const [data, setData] = useState<ProjectData>({ inbox: null, changes: [], drafts: [], version: 0, errors: [], loaded: false });
   const busy = useRef(false);
   const again = useRef(false);
 
@@ -32,19 +31,17 @@ export function useProjectData(engine: EngineApi, project: string): ProjectData 
     try {
       do {
         again.current = false;
-        const [inbox, status, drafts, lanes] = await Promise.allSettled([
+        const [inbox, status, drafts] = await Promise.allSettled([
           engine.run<Inbox>(project, ["inbox"]),
           engine.run<StatusAll>(project, ["status", "--all"]),
           engine.run<DraftList>(project, ["draft", "list"]),
-          engine.readFile(project, "lanes.yaml"),
         ]);
         setData((old) => ({
           inbox: inbox.status === "fulfilled" ? inbox.value : old.inbox,
           changes: status.status === "fulfilled" ? status.value.changes : old.changes,
           drafts: drafts.status === "fulfilled" ? drafts.value.drafts : old.drafts,
-          lanes: lanes.status === "fulfilled" ? laneStages(lanes.value) : old.lanes,
           version: old.version + 1,
-          errors: [inbox, status, drafts, lanes].filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason),
+          errors: [inbox, status, drafts].filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason),
           loaded: true,
         }));
       } while (again.current);
@@ -69,5 +66,5 @@ export function useProjectData(engine: EngineApi, project: string): ProjectData 
     };
   }, [engine, project, refresh]);
 
-  return data;
+  return { ...data, refresh };
 }

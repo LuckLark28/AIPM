@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { errorText, type EngineApi } from "../engine/api";
 import type { History } from "../engine/types";
+import { useActions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
 import { useProjectData } from "../hooks/useProjectData";
 import { dispatcherView } from "../model/dispatcher";
@@ -23,6 +24,7 @@ function projectName(path: string): string {
 
 export default function Workbench({ engine, project, onSwitchProject }: { engine: EngineApi; project: string; onSwitchProject: () => void }) {
   const data = useProjectData(engine, project);
+  const actions = useActions(engine, project, data.refresh);
   const [tabs, setTabs] = useState<TabsState>(EMPTY_TABS);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(RIGHT_KEY) === "1");
   const [engineCmd, setEngineCmd] = useState("");
@@ -74,9 +76,9 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
           change={change}
           items={items}
           events={history.value}
-          stages={data.lanes?.[change.lane] ?? null}
           reviewing={t.reviewStage}
           version={data.version}
+          actions={actions}
           onReview={(s) => setTabs((x) => setReview(x, t.key, s))}
         />
       );
@@ -86,7 +88,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
       return draft ? <DraftView engine={engine} project={project} draft={draft} version={data.version} /> : <div className="placeholder">草稿 {r.id} 已经不在了。</div>;
     }
     if (r.kind === "candidates") return <CandidatesView items={items} />;
-    return <ItemView item={items.find((i) => i.key === r.key) ?? null} />;
+    return <ItemView item={items.find((i) => i.key === r.key) ?? null} actions={actions} />;
   }
 
   const errors = data.errors.map(errorText);
@@ -102,7 +104,9 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         onSwitchProject={onSwitchProject}
       />
       <main className="middle">
-        {engine.mode === "mock" && <p className="mock-note">浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。</p>}
+        {engine.mode === "mock" && (
+          <p className="mock-note">浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。按钮和确认框都能点开，但写操作不会执行。</p>
+        )}
         {errors.length > 0 && (
           <div className="global-alert danger">
             读取引擎状态出错（显示的是上一次读到的）：{errors.join("\n")}
