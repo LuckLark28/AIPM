@@ -56,7 +56,8 @@ def state_commits(ws) -> str:
 def test_get_shows_the_file_and_the_trunk_values(dev):
     data = get(dev)
     assert set(data["items"]) == {"base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
-                                  "isolation.session.replace_claude_sandbox"}
+                                  "isolation.session.replace_claude_sandbox", "agents.env"}
+    assert data["items"]["agents.env"]["value"] == [] and data["items"]["agents.env"]["same"] is True
     assert data["base_branch"] == "main" and data["trunk_problem"] is None and data["pending"] == []
     item = data["items"]["base_branch"]
     assert item == {"what": "主干分支", "value": "main", "trunk": "main", "same": True}
@@ -407,7 +408,125 @@ def test_a_flow_style_approver_list_is_refused(ws):
 
 # ---------- 只能由人 ----------
 
+# ---------- agents.env：会话还能拿到的环境变量的名字 ----------
+
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def env_of(ws) -> list:
+    return yaml.safe_load(text(ws))["agents"]["env"]
+
+
+def test_env_add_changes_only_the_flow_list_line_and_get_shows_it(dev):
+    before = text(dev)
+    head = git(dev.root, "rev-parse", "HEAD")
+    code, out = dev.run("config", "env", "add", TOKEN, "--json")
+    assert code == 0, out
+    data = json.loads(out)
+    assert (data["op"], data["name"], data["old"], data["env"], data["changed"], data["committed"]) == ("add", TOKEN, [], [TOKEN], True, False)
+    assert "提交到主干" in data["next"]
+    removed, added = changed_lines(before, text(dev))
+    assert (removed, added) == (["  env: []"], [f"  env: [{TOKEN}]"])
+    assert yaml.safe_load(text(dev))["checks"]["env"] == []  # 别的 env 不动
+    assert git(dev.root, "rev-parse", "HEAD") == head
+    shown = get(dev, "agents.env")
+    assert shown["items"]["agents.env"]["value"] == [TOKEN] and shown["items"]["agents.env"]["trunk"] == [] and shown["pending"] == ["agents.env"]
+    from aipm import agents
+    assert agents.settings(Project(dev.root))["env"] == [TOKEN]
+    # 再加一次、加一个已经被前缀覆盖的：不改文件
+    same = text(dev)
+    assert json.loads(dev.run("config", "env", "add", TOKEN, "--json")[1])["changed"] is False
+    assert dev.run("config", "env", "add", "HTTPS_PROXY")[0] == 0
+    assert env_of(dev) == [TOKEN, "HTTPS_PROXY"]
+    # 删掉
+    code, out = dev.run("config", "env", "remove", TOKEN, "--json")
+    assert code == 0 and json.loads(out)["env"] == ["HTTPS_PROXY"]
+    assert dev.run("config", "env", "remove", "HTTPS_PROXY")[0] == 0
+    assert text(dev) == before
+    assert json.loads(dev.run("config", "env", "remove", TOKEN, "--json")[1])["changed"] is False and text(dev) == before
+    assert same != before
+
+
+def agents_env_line(ws) -> int:
+    """agents 那一节的 env: [] 是第几行（checks 那一节也有一个 env）。"""
+    lines = text(ws).splitlines(keepends=True)
+    return max(i for i, ln in enumerate(lines) if ln == "  env: []\n")
+
+
+def replace_agents_env(ws, *new: str) -> str:
+    lines = text(ws).splitlines(keepends=True)
+    at = agents_env_line(ws)
+    out = "".join(lines[:at] + list(new) + lines[at + 1:])
+    (ws.root / "aipm.yaml").write_text(out, encoding="utf-8")
+    return out
+
+
+def test_env_add_reports_a_covering_prefix(ws):
+    before = replace_agents_env(ws, '  env: ["CLAUDE_*"]\n')
+    code, out = ws.run("config", "env", "add", TOKEN, "--json")
+    assert code == 0 and json.loads(out)["covered_by"] == "CLAUDE_*" and json.loads(out)["changed"] is False
+    assert text(ws) == before
+
+
+def test_env_edits_a_block_list_line_by_line_and_keeps_comments(ws):
+    block = replace_agents_env(ws, "  env:  # 会话的\n", "    - HTTPS_PROXY   # 代理\n")
+    assert yaml.safe_load(block)["agents"]["env"] == ["HTTPS_PROXY"]
+    assert ws.run("config", "env", "add", TOKEN)[0] == 0
+    removed, added = changed_lines(block, text(ws))
+    assert removed == [] and added == [f"    - {TOKEN}"]
+    assert "# 代理" in text(ws) and env_of(ws) == ["HTTPS_PROXY", TOKEN]
+    assert ws.run("config", "env", "remove", "HTTPS_PROXY")[0] == 0
+    assert env_of(ws) == [TOKEN] and "# 代理" not in text(ws)
+    assert ws.run("config", "env", "remove", TOKEN)[0] == 0
+    assert env_of(ws) == [] and "  env: []  # 会话的" in text(ws)
+
+
+def test_env_is_added_when_agents_has_no_env_key(ws):
+    before = replace_agents_env(ws)
+    assert "env" not in yaml.safe_load(before)["agents"]
+    assert ws.run("config", "env", "add", TOKEN)[0] == 0
+    removed, added = changed_lines(before, text(ws))
+    assert removed == [] and added == [f"  env: [{TOKEN}]"] and env_of(ws) == [TOKEN]
+
+
+@pytest.mark.parametrize("name, why", [
+    ("lower_case", "不合规"),
+    ("1ABC", "不合规"),
+    ("ANTHROPIC_*", "不合规"),
+    ("A B", "不合规"),
+    ("AIPM_SIGNING_KEY", "引擎从不把它交给会话"),
+    ("AIPM_BRIDGE_KEY", "引擎从不把它交给会话"),
+    ("AIPM_TASK", "引擎从不把它交给会话"),
+    ("PATH", "本来就交给会话"),
+    ("LC_ALL", "本来就交给会话"),
+    ("AIPM_MODEL", "本来就交给会话"),
+])
+def test_env_add_refuses_bad_or_pointless_names(ws, name, why):
+    before = text(ws)
+    code, out = ws.run("config", "env", "add", name)
+    assert code == 2 and why in out, out
+    assert text(ws) == before
+
+
+def test_env_add_refuses_the_forges_secret(ws):
+    path = ws.root / "aipm.yaml"
+    path.write_text(text(ws).replace("  secret_env: []", "  secret_env: [GH_TOKEN]", 1), encoding="utf-8")
+    from aipm import forge
+    assert "GH_TOKEN" in forge.secret_env(Project(ws.root))
+    before = text(ws)
+    code, out = ws.run("config", "env", "add", "GH_TOKEN")
+    assert code == 2 and "代码托管平台的令牌" in out and text(ws) == before
+
+
+def test_env_refuses_a_value_that_is_not_a_list(ws):
+    odd = replace_agents_env(ws, "  env: HTTPS_PROXY\n")
+    code, out = ws.run("config", "env", "add", TOKEN)
+    assert code == 2 and "不是一个列表" in out and text(ws) == odd
+
+
 @pytest.mark.parametrize("argv", [
+    ("config", "env", "add", TOKEN),
+    ("config", "env", "remove", TOKEN),
     ("config", "set", "commands.test", "make test"),
     ("config", "approver", "add", "--name", "mallory", "--public-key", "ssh-ed25519 AAAA", "--can", "all"),
     ("config", "approver", "update", "--name", "alice", "--can", "all"),

@@ -46,6 +46,12 @@
       "value": false,
       "trunk": null,
       "same": null
+    },
+    "agents.env": {
+      "what": "会话还能拿到的环境变量（名字，或以 * 结尾的前缀；只是名字，值在运行调度器的环境里）",
+      "value": [],
+      "trunk": null,
+      "same": null
     }
   },
   "pending": [],

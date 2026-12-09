@@ -4,6 +4,7 @@ import { EngineFailure, type EngineApi, type RecentProject } from "./api";
 import type {
   ActOutcome,
   ClaudeInfo,
+  ClaudeTokenStatus,
   DiscussMessage,
   DiscussStarted,
   EngineError,
@@ -58,6 +59,9 @@ export const tauriEngine: EngineApi = {
   discussHistory: (project, target) => call("discuss_history", { project, target }),
   claudeInfo: () => call<ClaudeInfo>("claude_info"),
   claudePrepare: () => call<ClaudeInfo>("claude_prepare"),
+  claudeTokenStatus: () => call<ClaudeTokenStatus>("claude_token_status"),
+  claudeTokenSave: (token) => call<ClaudeTokenStatus>("claude_token_save", { token }),
+  claudeTokenDelete: () => call<ClaudeTokenStatus>("claude_token_delete"),
   pickRequirementFile: () => call<RequirementFile | null>("pick_requirement_file"),
   async watch(project, onChange) {
     const unlisten = await listen<{ project: string }>("project-changed", (e) => {

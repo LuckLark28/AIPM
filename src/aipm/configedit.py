@@ -26,11 +26,14 @@ from . import signing
 from .repo import STAGES, AipmError, Project, git, git_show, parse_yaml
 
 KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
-        "isolation.session.replace_claude_sandbox")
+        "isolation.session.replace_claude_sandbox", "agents.env")
 SCALARS = ("base_branch", "agents.command", "commands.test", "isolation.mode", "isolation.session.replace_claude_sandbox")
 WHAT = {"base_branch": "主干分支", "approvals.approvers": "审批人", "agents.command": "Agent 启动命令", "commands.test": "项目的测试命令",
         "isolation.mode": "操作系统级的隔离用不上时（required：不运行；warn：照常运行，写明没有隔离）",
-        "isolation.session.replace_claude_sandbox": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替"}
+        "isolation.session.replace_claude_sandbox": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替",
+        "agents.env": "会话还能拿到的环境变量（名字，或以 * 结尾的前缀；只是名字，值在运行调度器的环境里）"}
+# agents.env 里的一个名字（aipm config env add|remove）：环境变量的写法，大写字母、数字和下划线
+ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 # 只能取这几个值的项（isolation.py 的 MODES 和 replace_claude_sandbox 的 true/false）。true/false 写成 YAML 的布尔值
 CHOICES = {"isolation.mode": ("required", "warn"), "isolation.session.replace_claude_sandbox": ("true", "false")}
 BOOLEANS = ("isolation.session.replace_claude_sandbox",)
@@ -362,7 +365,7 @@ def _verify(old_text: str, new_text: str, expect: dict, line_no: int, what: str)
                           f"没有写。请手工改 aipm.yaml 第 {line_no} 行附近的 {what}。")
 
 
-def _scalar_line(line: str, n: int, key: str, value_text: str) -> str:
+def _scalar_line(line: str, n: int, key: str, value_text: str, flow_list: bool = False) -> str:
     found = _parse_key(line)
     assert found is not None
     indent, _, rest = found
@@ -371,7 +374,7 @@ def _scalar_line(line: str, n: int, key: str, value_text: str) -> str:
     except ValueError:
         raise Unsupported(f"aipm.yaml 第 {n + 1} 行的 {key} 写法引擎读不懂（值后面还有别的内容），没法只改这一处。请手工改。") from None
     current = rest[start:end]
-    if current[:1] in _UNSUPPORTED_START or current[:1] == "[":
+    if current[:1] in _UNSUPPORTED_START or (current[:1] == "[" and not flow_list):
         raise Unsupported(f"aipm.yaml 第 {n + 1} 行的 {key} 写成了多行、锚点、引用或流式写法（{current[:20]}），引擎没法只改这一处。请手工改这一行。")
     prefix = " " * indent + key + ":"
     if start == end:  # 原来没有值（可能有注释）
@@ -379,15 +382,17 @@ def _scalar_line(line: str, n: int, key: str, value_text: str) -> str:
     return prefix + rest[:start] + value_text + tail + _eol(line)
 
 
-def set_scalar(text: str, key: str, value: str | bool) -> str:
+def set_scalar(text: str, key: str, value: str | bool | list) -> str:
     """把 key（base_branch、agents.command、isolation.session.replace_claude_sandbox……，用点分开的几层）改成 value：
-    只替换那一行；没有这个键时在它上一层的那一节末尾加上（上一层也没有时连同上一层一起加），核对后返回新文本。"""
+    只替换那一行；没有这个键时在它上一层的那一节末尾加上（上一层也没有时连同上一层一起加），核对后返回新文本。
+    value 是列表时写成一行的流式列表（[A, B]），原来那一行也只能是流式列表或空的（agents.env 用）。"""
     old = parse_yaml(text) or {}
     if not isinstance(old, dict):
         raise Unsupported("aipm.yaml 的内容不是一个映射，没法改。")
     lines = _lines(text)
     parts = key.split(".")
-    vt = scalar_text(value)
+    flow_list = isinstance(value, list)
+    vt = list_text([str(x) for x in value]) if flow_list else scalar_text(value)
     start, end, indent = 0, len(lines), 0  # 在哪几行里找这一层的键，这一层的缩进
     for depth, part in enumerate(parts):
         i = _find_key(lines, part, start, end, indent)
@@ -403,7 +408,7 @@ def set_scalar(text: str, key: str, value: str | bool) -> str:
             break
         if depth == len(parts) - 1:
             _no_continuation(lines, i, indent, key)
-            new_lines = lines[:i] + [_scalar_line(lines[i], i, part, vt)] + lines[i + 1:]
+            new_lines = lines[:i] + [_scalar_line(lines[i], i, part, vt, flow_list)] + lines[i + 1:]
             line_no = i + 1
             break
         _, _, prest = _parse_key(lines[i])
@@ -778,3 +783,143 @@ def public_key_arg(value: str) -> str:
             raise AipmError(f"{value} 是私钥。给公钥（.pub）文件，私钥不要交给任何命令登记。")
         return text
     return value
+
+
+# ---------- agents.env：会话还能拿到的环境变量的名字（aipm config env add|remove） ----------
+# 只列名字，值在运行调度器的环境里（例如 claude setup-token 的令牌 CLAUDE_CODE_OAUTH_TOKEN：令牌本身不能写进 aipm.yaml，它会提交进仓库）。
+# 一行的流式列表（模板里是 env: []）整行换掉；每项一行的块状列表只加、删那一行。
+
+def check_env_name(name) -> str:
+    value = str(name or "").strip()
+    if not ENV_NAME.match(value):
+        raise AipmError(f"环境变量的名字 {value or '（空）'} 不合规：只能用大写字母、数字和下划线，不以数字开头（例如 CLAUDE_CODE_OAUTH_TOKEN）。"
+                        "以 * 结尾的前缀请手工写进 aipm.yaml 的 agents.env。")
+    return value
+
+
+def env_refusal(project: Project, name: str) -> str | None:
+    """引擎不会因为 agents.env 列了它就交给会话的名字：说明原因（agents.session_env 的规则）。"""
+    from . import agents, forge  # 避免循环导入
+    if name in agents.NOT_FOR_SESSIONS:
+        return (f"{name} 是引擎自己的变量（审批和桥接的密钥、这次会话的任务、工作区、设置文件……），引擎从不把它交给会话，"
+                "列进 agents.env 也不会给。")
+    if name in forge.secret_env(project):
+        return f"{name} 是代码托管平台的令牌（forge.secret_env 里列的），会话和检查命令一律拿不到，列进 agents.env 也不会给（第 21 节）。"
+    if name in agents.SESSION_ENV or name.startswith(("LC_", "AIPM_")):
+        return f"{name} 引擎本来就交给会话（运行所必需的几个、LC_*、引擎自己的 AIPM_*），不用列进 agents.env。"
+    return None
+
+
+def _env_list(text: str) -> list:
+    found = _get(parse_yaml(text) or {}, "agents.env")
+    if found is None:
+        return []
+    if not isinstance(found, list):
+        raise Unsupported("aipm.yaml 里的 agents.env 不是一个列表。请手工改成 env: [名字, ...]。")
+    return found
+
+
+def _find_path(lines: list[str], parts: list[str]) -> tuple[int | None, int]:
+    """几层的键（agents.env）在哪一行、它的缩进。没有时 (None, _)。和 set_scalar 一样一层一层地找。"""
+    start, end, indent = 0, len(lines), 0
+    for depth, part in enumerate(parts):
+        i = _find_key(lines, part, start, end, indent)
+        if i is None:
+            return None, indent
+        if depth == len(parts) - 1:
+            return i, indent
+        _, _, prest = _parse_key(lines[i])
+        if prest.strip() and not prest.strip().startswith("#"):
+            return None, indent  # 上一层写成了一行：交给 set_scalar 报告
+        block_end = _block_end(lines, i, indent)
+        start, end, indent = i + 1, block_end, _child_indent(lines, i, block_end, indent)
+    return None, indent
+
+
+def _block_items(lines: list[str], i: int, indent: int, key: str) -> tuple[int, list[tuple[int, object]]]:
+    """块状列表（key: 下面每项一行 - X）：每一项所在的行和它的值。一项写成多行、流式、锚点时不改。"""
+    end = _block_end(lines, i, indent, dash_same=True)
+    dash, items = None, []
+    for j in range(i + 1, end):
+        if not _content(lines[j]):
+            continue
+        ind = _indent_of(lines[j], j)
+        stripped = lines[j].lstrip(" ").rstrip("\r\n")
+        if dash is None:
+            dash = ind
+        if ind != dash or not stripped.startswith("- "):
+            raise Unsupported(f"aipm.yaml 第 {j + 1} 行：{key} 下面应当是每项一行的列表（- 名字）。请手工改。")
+        body = stripped[2:]
+        if body.lstrip()[:1] in _UNSUPPORTED_START or body.lstrip()[:1] in ("[", "-"):
+            raise Unsupported(f"aipm.yaml 第 {j + 1} 行的 {key} 这一项写成了流式、锚点或引用，引擎没法只改这一处。请手工改。")
+        try:
+            items.append((j, yaml.safe_load(body)))
+        except yaml.YAMLError:
+            raise Unsupported(f"aipm.yaml 第 {j + 1} 行的 {key} 这一项写法引擎读不懂。请手工改。") from None
+    return (dash if dash is not None else indent + 2), items
+
+
+def set_env_list(text: str, add: str | None = None, remove: str | None = None) -> str:
+    """agents.env 加一个名字或删一个名字，核对后返回新文本。"""
+    key = "agents.env"
+    old = parse_yaml(text) or {}
+    current = _env_list(text)
+    want = [x for x in current if x != remove] + ([add] if add is not None else [])
+    lines = _lines(text)
+    i, indent = _find_path(lines, key.split("."))
+    if i is not None:
+        _, _, rest = _parse_key(lines[i])
+        try:
+            start, end, tail = _scan_value(rest)
+        except ValueError:
+            raise Unsupported(f"aipm.yaml 第 {i + 1} 行的 {key} 写法引擎读不懂。请手工改。") from None
+        if not rest[start:end] and _block_end(lines, i, indent) > i + 1:  # 每项一行的块状列表
+            dash, items = _block_items(lines, i, indent, key)
+            if add is not None:
+                at = items[-1][0] + 1 if items else i + 1
+                new_lines = lines[:at] + [" " * dash + f"- {list_text([add])[1:-1]}\n"] + lines[at:]
+                line_no = at + 1
+            else:
+                drop = {j for j, v in items if v == remove}
+                if len(drop) == len(items):  # 删光了：写成 env: []，不然解析出来是 null
+                    head = " " * indent + "env: []" + (f"  {tail.strip()}" if tail.strip() else "") + (_eol(lines[i]) or "\n")
+                    new_lines = lines[:i] + [head] + [ln for j, ln in enumerate(lines[i + 1:], i + 1) if j not in drop]
+                else:
+                    new_lines = [ln for j, ln in enumerate(lines) if j not in drop]
+                line_no = i + 1
+            new_text = "".join(new_lines)
+            expect = copy.deepcopy(old)
+            expect.setdefault("agents", {})["env"] = want
+            _verify(text, new_text, expect, line_no, key)
+            return new_text
+    return set_scalar(text, key, want)
+
+
+def env_add(project: Project, name: str) -> tuple[list, list, str | None]:
+    """把名字加进 agents.env。返回（原来的，现在的，已经由哪个前缀覆盖）；已经列了或被前缀覆盖时不改文件。"""
+    name = check_env_name(name)
+    why = env_refusal(project, name)
+    if why:
+        raise AipmError(why)
+    text = _read_text(project)
+    current = _env_list(text)
+    if name in current:
+        return current, current, None
+    cover = next((str(x) for x in current if str(x).endswith("*") and name.startswith(str(x)[:-1])), None)
+    if cover:
+        return current, current, cover
+    new_text = set_env_list(text, add=name)
+    write(project, new_text)
+    return current, _env_list(new_text), None
+
+
+def env_remove(project: Project, name: str) -> tuple[list, list]:
+    """从 agents.env 删掉这个名字（只删正好是它的那一项，前缀不动）。没有列时不改文件。"""
+    name = check_env_name(name)
+    text = _read_text(project)
+    current = _env_list(text)
+    if name not in current:
+        return current, current
+    new_text = set_env_list(text, remove=name)
+    write(project, new_text)
+    return current, _env_list(new_text)

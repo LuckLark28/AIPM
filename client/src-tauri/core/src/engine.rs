@@ -6,6 +6,7 @@
 //!   只能出现在指定的选项后面，作为一个参数（`--reason=<文字>`）交给引擎，不会被当成选项。
 //! 参数直接交给进程，不经过 shell。
 
+use crate::keychain::TOKEN_ENV;
 use serde::Serialize;
 use serde_json::Value;
 use std::io::Read;
@@ -104,8 +105,10 @@ impl EngineCommand {
         }
     }
 
+    /// 给人看的引擎命令（设置页、启动不了时的说明）。Claude 登录令牌的值不写出来。
     pub fn describe(&self) -> String {
-        let mut parts: Vec<String> = self.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let shown = |k: &str, v: &str| if k == TOKEN_ENV { "…".to_string() } else { v.to_string() };
+        let mut parts: Vec<String> = self.env.iter().map(|(k, v)| format!("{k}={}", shown(k, v))).collect();
         parts.push(self.program.clone());
         parts.extend(self.args.iter().cloned());
         parts.join(" ")
@@ -168,6 +171,13 @@ impl EngineCommand {
             }
         }
         self
+    }
+
+    /// 写进文件用的（plist、启动脚本）：再去掉 Claude 登录令牌。有人把它写在 AIPM_WORKBENCH_ENGINE 开头时，也不能落到文件里。
+    pub fn for_files(self) -> Self {
+        let mut cmd = self.without_aipm_env();
+        cmd.env.retain(|(k, _)| k != TOKEN_ENV);
+        cmd
     }
 
     /// 给定时任务用的：去掉 AIPM_ 开头的变量。定时任务运行的调度器不以人的身份做事，不能拿到人的签名密钥。
@@ -501,6 +511,9 @@ const WRITE: &[Form] = &[
             Slot::Choice(&["true", "false"]),
         ],
     },
+    // 会话还能拿到的环境变量里加上 Claude 登录令牌的名字（只是名字；值在钥匙串里，keychain.rs）。别的名字由人自己在终端里加
+    Form { slots: &[Slot::Word("config"), Slot::Word("env"), Slot::Word("add"), Slot::Choice(&[TOKEN_ENV])] },
+    Form { slots: &[Slot::Word("config"), Slot::Word("env"), Slot::Word("remove"), Slot::Choice(&[TOKEN_ENV])] },
 ];
 
 /// 从需求文档开始的通道（草稿只能是这几种；hotfix 不从新建需求来，3.4）。
@@ -1012,6 +1025,38 @@ mod tests {
         }
         let long = "字".repeat(201);
         assert!(check_write_args(&s(&["draft", "new", "--title", &long, "--lane", "feature"])).is_err());
+    }
+
+    #[test]
+    fn allows_only_the_claude_token_name_in_agents_env() {
+        for op in ["add", "remove"] {
+            assert_eq!(w(&["config", "env", op, "CLAUDE_CODE_OAUTH_TOKEN"]), s(&["config", "env", op, "CLAUDE_CODE_OAUTH_TOKEN", "--json"]));
+        }
+        for bad in [
+            vec!["config", "env"],
+            vec!["config", "env", "add"],
+            vec!["config", "env", "list", "CLAUDE_CODE_OAUTH_TOKEN"],
+            vec!["config", "env", "add", "AIPM_SIGNING_KEY"],
+            vec!["config", "env", "add", "GH_TOKEN"],
+            vec!["config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-x"],
+            vec!["config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"],
+            vec!["config", "env", "add", "--help"],
+        ] {
+            assert_eq!(check_write_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+            assert_eq!(check_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_claude_token_is_never_shown_or_written_to_files() {
+        let c = EngineCommand::parse("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-secret A=1 /no/such/engine -m aipm", "env").unwrap();
+        assert_eq!(c.describe(), "CLAUDE_CODE_OAUTH_TOKEN=… A=1 /no/such/engine -m aipm");
+        let dir = crate::testdir::TempDir::new();
+        let e = run(&c, dir.path(), &s(&["config", "get"]), TIMEOUT).unwrap_err();
+        assert!(e.kind == "spawn" && !e.message.contains("sk-ant-secret"), "{}", e.message);
+        assert_eq!(c.clone().for_files().env, vec![("A".to_string(), "1".to_string())]);
+        let p = crate::schedule::plan(&c, Path::new("/p"), Path::new("/h"));
+        assert!(!format!("{p:?}").contains("sk-ant-secret"));
     }
 
     #[test]

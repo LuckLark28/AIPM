@@ -35,6 +35,13 @@ describe("mock 引擎：接入项目和设置", () => {
     expect(mockAct(["doctor", "isolation"])).toMatchObject({ ok: false });
     await expect(mockEngine.scheduleInstall(MOCK_CONNECT)).rejects.toThrow(MOCK_WRITE);
     await expect(mockEngine.setSigningKey("/k")).rejects.toThrow(MOCK_WRITE);
+    // Claude 登录令牌：模拟的状态，不存不删；报错里没有粘贴的内容
+    expect(await mockEngine.claudeTokenStatus()).toMatchObject({ stored: false, problem: expect.stringContaining("模拟") });
+    const refused = await mockEngine.claudeTokenSave("sk-ant-oat01-example-value").catch((e: Error) => e.message);
+    expect(refused).toContain(MOCK_WRITE);
+    expect(refused).not.toContain("sk-ant");
+    await expect(mockEngine.claudeTokenDelete()).rejects.toThrow(MOCK_WRITE);
+    expect(() => mockAct(["config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN"])).toThrow(MOCK_WRITE);
     expect((await mockEngine.scheduleStatus(MOCK_CONNECT)).text).toContain("模拟");
   });
 });

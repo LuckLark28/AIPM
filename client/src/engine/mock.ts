@@ -99,7 +99,8 @@ function mockFailure(what: string): never {
 export function mockSchedulePlan(project: string): SchedulePlan {
   const name = project.split("/").pop() ?? "project";
   const label = `dev.aipm.workbench.dispatch.${name}-0000abcd`;
-  const args = ["python3", "-m", "aipm", "dispatch"];
+  const shim = "~/Library/Application Support/AIPM Workbench/bin/aipm";
+  const args = [shim, "dispatch"];
   return {
     label,
     project,
@@ -108,10 +109,10 @@ export function mockSchedulePlan(project: string): SchedulePlan {
     program_arguments: args,
     env: [["PYTHONPATH", "/demo/aipm/src"]],
     interval_secs: 60,
-    command_text: `cd ${project} && PYTHONPATH=/demo/aipm/src ${args.join(" ")}`,
+    command_text: `cd '${project}' && '${shim}' dispatch`,
     note: null,
     plist: `<!-- ${SIMULATED}：桌面应用里这里是真正要写进 ~/Library/LaunchAgents 的文件 -->\n<key>Label</key> <string>${label}</string>\n<key>ProgramArguments</key> ${args.join(" ")}\n<key>WorkingDirectory</key> ${project}\n<key>StartInterval</key> 60`,
-    shim_path: "~/Library/Application Support/AIPM Workbench/bin/aipm",
+    shim_path: shim,
     shim: `#!/bin/sh\n# ${SIMULATED}\nPYTHONPATH='/demo/aipm/src' exec 'python3' '-m' 'aipm' "$@"\n`,
   };
 }
@@ -314,6 +315,15 @@ export const mockEngine: EngineApi = {
   },
   async claudePrepare() {
     return mockFailure("写 claude 的启动脚本");
+  },
+  async claudeTokenStatus() {
+    return { supported: true, stored: false, in_env: false, problem: SIMULATED };
+  },
+  async claudeTokenSave() {
+    return mockFailure("把令牌存进钥匙串");
+  },
+  async claudeTokenDelete() {
+    return mockFailure("从钥匙串删掉令牌");
   },
   async pickRequirementFile() {
     return {

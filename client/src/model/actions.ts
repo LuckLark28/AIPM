@@ -265,7 +265,7 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   return { tone: out.unpushed ? "warn" : "ok", text, lines: [...lines, ...tail] };
 }
 
-/** 接入项目和设置页的命令（第三批）：init、config set、config approver、doctor isolation。别的返回 null。 */
+/** 接入项目和设置页的命令（第三批）：init、config set、config approver、config env、doctor isolation。别的返回 null。 */
 function setupResult(args: string[], out: ActOutcome): ResultView | null {
   const o = out.output ?? {};
   const [cmd, sub, op] = args;
@@ -283,6 +283,13 @@ function setupResult(args: string[], out: ActOutcome): ResultView | null {
     const name = String(o.approver?.name ?? "");
     const text = op === "add" ? `已登记审批人 ${name}` : op === "remove" ? `已删掉审批人 ${name}` : `已改审批人 ${name}`;
     return { tone: "ok", text, lines: next };
+  }
+  if (cmd === "config" && sub === "env") {
+    if (o.changed === false) {
+      const text = o.covered_by ? `agents.env 里的 ${o.covered_by} 已经包括它，没有改动` : op === "add" ? "agents.env 里已经有它，没有改动" : "agents.env 里没有它，没有改动";
+      return { tone: "ok", text, lines: [] };
+    }
+    return { tone: "ok", text: op === "add" ? `已加进 agents.env：${o.name ?? ""}` : `已从 agents.env 去掉 ${o.name ?? ""}`, lines: next };
   }
   if (cmd === "draft" && sub === "new") return { tone: "ok", text: `已新建草稿 ${o.draft?.id ?? ""}`.trim(), lines: [] };
   if (cmd === "draft" && sub === "discard") return { tone: "ok", text: `已丢弃草稿 ${o.draft ?? ""}`.trim(), lines: [] };

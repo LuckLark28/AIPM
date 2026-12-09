@@ -83,10 +83,14 @@ def _owning_checkout(work: Path) -> Path | None:
     return main
 
 
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
 def command_env(project: "Project", change: "Change | None" = None, **extra: str) -> dict:
     """运行发布类命令（发布、发布后检查、回滚、健康探测、取数、on_incident、on_urgent）时的环境变量：完整的环境
-    （发布凭据就在这里），加上找到主检出和变更工作区的几个。检查命令（测试、演练……）不用它，用 checks.env（白名单）。"""
-    env = {**os.environ, "AIPM_PROJECT_ROOT": str(project.root), "AIPM_BASE_BRANCH": project.base}
+    （发布凭据就在这里），加上找到主检出和变更工作区的几个。检查命令（测试、演练……）不用它，用 checks.env（白名单）。
+    Claude 的登录令牌去掉：它是给 AI 会话的（agents.env），工作台的启动脚本会放进调度器的环境，项目的脚本用不着。"""
+    env = {**{k: v for k, v in os.environ.items() if k != CLAUDE_TOKEN_ENV}, "AIPM_PROJECT_ROOT": str(project.root), "AIPM_BASE_BRANCH": project.base}
     if change is not None:
         env.update(AIPM_CHANGE=change.id, AIPM_WORKSPACE=str(change.workspace))
     env.update(extra)

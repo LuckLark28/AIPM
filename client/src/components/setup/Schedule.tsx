@@ -76,7 +76,7 @@ export default function Schedule({ engine, project, status, error, onChanged }: 
           lines={[
             `每 ${plan.interval_secs} 秒在项目里运行一次：${plan.command_text}`,
             `写一个文件 ${plan.plist_path}，用 launchctl 加载（只对你这个用户，不要管理员权限）。输出写到 ${plan.log_path}。`,
-            `再写一个启动脚本 ${plan.shim_path}，放在定时任务的 PATH 最前面：AI 在会话里运行 aipm 命令时用它找到引擎。`,
+            `再写一个启动脚本 ${plan.shim_path}，放在定时任务的 PATH 最前面：AI 在会话里运行 aipm 命令时用它找到引擎。它启动引擎时从钥匙串读 Claude 登录令牌（存了的话）；令牌不写进这两个文件。`,
             "定时任务里不带你的签名密钥：调度器只推进 AI 的工作，不以你的身份签名。随时可以在设置里移除。",
           ]}
           confirm={installed ? "重新安装" : "安装"}

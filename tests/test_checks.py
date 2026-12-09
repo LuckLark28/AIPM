@@ -328,3 +328,13 @@ def test_reused_results_live_only_in_this_process(counting):
     gates.run(change, "deploy")
     assert counted(ws, "test") == 2
     assert not list((ws.root / ".aipm").glob("**/*memo*"))
+
+
+def test_release_commands_do_not_get_the_claude_token(started, monkeypatch):
+    """发布类命令用完整的环境，但给 AI 会话用的 Claude 登录令牌（工作台的启动脚本放进调度器环境）去掉。"""
+    from aipm import repo
+
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-example-token")
+    monkeypatch.setenv("DEPLOY_KEY", "abc")
+    env = repo.command_env(Project(started.root))
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and env["DEPLOY_KEY"] == "abc"

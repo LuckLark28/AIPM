@@ -272,6 +272,8 @@ export interface ConfigGet {
     /** 第四批加的两个开关；旧版引擎没有 */
     "isolation.mode"?: ConfigItem<string | null>;
     "isolation.session.replace_claude_sandbox"?: ConfigItem<boolean | null>;
+    /** 会话还能拿到的环境变量的名字（或以 * 结尾的前缀）；旧版引擎没有 */
+    "agents.env"?: ConfigItem<string[] | null>;
   };
   pending: string[];
   approver_problems: string[];
@@ -399,6 +401,16 @@ export interface LiveDiscussion {
   token: string;
   project: string;
   target: string;
+}
+
+/** Claude 登录令牌存了没有（src-tauri/core/src/keychain.rs 的 TokenStatus；不含令牌）。 */
+export interface ClaudeTokenStatus {
+  /** 这个系统上能不能存进钥匙串（只有 macOS） */
+  supported: boolean;
+  stored: boolean;
+  /** 启动工作台的环境里已经有 CLAUDE_CODE_OAUTH_TOKEN：讨论用它，不读钥匙串 */
+  in_env: boolean;
+  problem: string | null;
 }
 
 /** 找 claude、推荐的 agents.command（src-tauri/core/src/claude.rs 的 ClaudeInfo）。 */

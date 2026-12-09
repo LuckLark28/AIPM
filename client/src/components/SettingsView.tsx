@@ -69,7 +69,7 @@ export default function SettingsView({ engine, project, projectName, version }: 
         {data.cfg ? (
           <>
             <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch", "commands.test", "agents.command"]} />
-            <ClaudeCommand engine={engine} cfg={data.cfg} actions={actions} onChanged={reload} />
+            <ClaudeCommand engine={engine} cfg={data.cfg} schedule={data.schedule} actions={actions} onChanged={reload} />
           </>
         ) : (
           !data.errors.cfg && <p className="muted">正在读取……</p>

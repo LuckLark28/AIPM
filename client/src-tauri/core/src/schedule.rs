@@ -4,12 +4,14 @@
 //! 这一次立即退出）。客户端不常驻，接入项目时由客户端装好这个定时任务，之后查它装没装、启用没有。
 //!
 //! 现在只做 macOS：一个用户级的 LaunchAgent（`~/Library/LaunchAgents/<label>.plist`），用 `launchctl bootstrap gui/<uid>` 加载。
-//! 引擎还没有打包进客户端，定时任务运行的是客户端现在用的同一条引擎命令（`AIPM_WORKBENCH_ENGINE` 或开发时仓库里的引擎），
-//! 去掉 `AIPM_` 开头的环境变量：调度器不以人的身份做事，拿不到人的签名密钥。
+//! 引擎还没有打包进客户端，定时任务运行启动脚本 `aipm`（SHIM_DIR），脚本运行客户端现在用的同一条引擎命令
+//! （`AIPM_WORKBENCH_ENGINE` 或开发时仓库里的引擎），去掉 `AIPM_` 开头的环境变量：调度器不以人的身份做事，拿不到人的签名密钥。
+//! 脚本运行引擎之前从钥匙串读 Claude 登录令牌（keychain.rs），所以令牌不用写进 plist。
 //!
 //! plist 的内容、标签、“装没装、启用没有”的判断都是纯函数，有测试；真正运行 launchctl 的部分很薄，程序的位置可以换（测试用假的）。
 
 use crate::engine::EngineCommand;
+use crate::keychain;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,8 +32,34 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// 启动脚本的内容：`名字=值 exec <引擎命令> "$@"`。不带 AIPM_ 开头的环境变量（调度器和会话都拿不到人的签名密钥）。
+/// macOS 上运行引擎之前，环境里没有 CLAUDE_CODE_OAUTH_TOKEN 时从钥匙串读 Claude 登录令牌（keychain.rs），读不到就照常运行。
 pub fn shim_script(cmd: &EngineCommand) -> String {
-    let cmd = cmd.clone().without_aipm_env();
+    shim_text(cmd, keychain::supported().then_some(keychain::SECURITY))
+}
+
+/// security 是钥匙串命令的位置（None：不读钥匙串，别的系统上）。在 AI 会话里（AIPM_ROLE，引擎给每个会话都设）也不读：
+/// 会话和它的 hook 也用这个脚本运行引擎，那里要不要有令牌由 aipm.yaml 的 agents.env 决定，脚本不去补。
+fn shim_text(cmd: &EngineCommand, security: Option<&str>) -> String {
+    let token_step = match security {
+        None => String::new(),
+        Some(program) => format!(
+            concat!(
+                "# Claude 登录令牌在钥匙串里（服务 {service}、账号 {account}），不在这个文件里：环境里没有 {env}、又不在 AI 会话里时\n",
+                "# 读出来交给引擎；没存、读不了就照常运行。会话拿不拿得到它，由 aipm.yaml 的 agents.env 决定\n",
+                "if [ -z \"${{{env}:-}}\" ] && [ -z \"${{AIPM_ROLE:-}}\" ]; then\n",
+                "  {env}=$({program} find-generic-password -s {service_q} -a {account_q} -w 2>/dev/null </dev/null) || {env}=\n",
+                "  if [ -n \"${env}\" ]; then export {env}; else unset {env}; fi\n",
+                "fi\n",
+            ),
+            env = keychain::TOKEN_ENV,
+            service = keychain::SERVICE,
+            account = keychain::ACCOUNT,
+            program = sh_quote(program),
+            service_q = sh_quote(keychain::SERVICE),
+            account_q = sh_quote(keychain::ACCOUNT),
+        ),
+    };
+    let cmd = cmd.clone().for_files();
     let mut line = String::new();
     for (k, v) in &cmd.env {
         line.push_str(&format!("{k}={} ", sh_quote(v)));
@@ -41,7 +69,7 @@ pub fn shim_script(cmd: &EngineCommand) -> String {
         line.push_str(&sh_quote(a));
         line.push(' ');
     }
-    format!("#!/bin/sh\n# AIPM 工作台写的：定时任务和 AI 会话用它运行引擎。重新安装定时任务时会重写\n{line}\"$@\"\n")
+    format!("#!/bin/sh\n# AIPM 工作台写的：定时任务和 AI 会话用它运行引擎。重新安装定时任务时会重写\n{token_step}{line}\"$@\"\n")
 }
 
 pub fn supported() -> bool {
@@ -73,7 +101,7 @@ pub struct Plan {
     pub program_arguments: Vec<String>,
     pub env: Vec<(String, String)>,
     pub interval_secs: u32,
-    /// 给人看的命令：cd <项目> && <环境变量> <命令> dispatch
+    /// 给人看的命令：cd <项目> && <启动脚本> dispatch（启动脚本运行的引擎命令在 shim 里）
     pub command_text: String,
     /// 定时任务读不到项目目录的可能（macOS 的隐私保护），装之前提醒
     pub note: Option<String>,
@@ -88,7 +116,7 @@ fn xml(s: &str) -> String {
 }
 
 pub fn plan(cmd: &EngineCommand, project: &Path, home: &Path) -> Plan {
-    let cmd = cmd.clone().without_aipm_env();
+    let cmd = cmd.clone().for_files();
     let label = label(project);
     let shim_dir = home.join(SHIM_DIR);
     let mut env = cmd.env.clone();
@@ -99,18 +127,12 @@ pub fn plan(cmd: &EngineCommand, project: &Path, home: &Path) -> Plan {
     if !env.iter().any(|(k, _)| k == "LANG") {
         env.push(("LANG".into(), "en_US.UTF-8".into()));
     }
-    let mut program_arguments = vec![cmd.program.clone()];
-    program_arguments.extend(cmd.args.iter().cloned());
-    program_arguments.push("dispatch".into());
+    // 经过启动脚本运行引擎：脚本从钥匙串读 Claude 登录令牌，放进引擎进程的环境变量（令牌不能写进 plist）
+    let shim_path = shim_dir.join("aipm").to_string_lossy().into_owned();
+    let program_arguments = vec![shim_path.clone(), "dispatch".to_string()];
     let plist_path = home.join("Library/LaunchAgents").join(format!("{label}.plist"));
     let log_path = home.join("Library/Logs/AIPM").join(format!("{label}.log"));
-    let shown_env: Vec<String> = cmd.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let command_text = format!(
-        "cd {} && {}{}",
-        project.display(),
-        if shown_env.is_empty() { String::new() } else { format!("{} ", shown_env.join(" ")) },
-        program_arguments.join(" ")
-    );
+    let command_text = format!("cd {} && {} dispatch", sh_quote(&project.to_string_lossy()), sh_quote(&shim_path));
     let mut p = Plan {
         label,
         project: project.to_string_lossy().into_owned(),
@@ -122,7 +144,7 @@ pub fn plan(cmd: &EngineCommand, project: &Path, home: &Path) -> Plan {
         command_text,
         note: privacy_note(project, home),
         plist: String::new(),
-        shim_path: shim_dir.join("aipm").to_string_lossy().into_owned(),
+        shim_path,
         shim: shim_script(&cmd),
     };
     p.plist = plist(&p);
@@ -381,23 +403,24 @@ mod tests {
     #[test]
     fn plist_runs_dispatch_in_the_project_every_minute_without_the_signing_key() {
         let p = plan(&engine(), Path::new("/Users/me/code/a&b"), Path::new("/Users/me"));
-        assert_eq!(p.program_arguments, ["/r/.venv/bin/python", "-m", "aipm", "dispatch"]);
+        let shim = "/Users/me/Library/Application Support/AIPM Workbench/bin/aipm";
+        assert_eq!(p.program_arguments, [shim, "dispatch"]);
         assert_eq!(p.plist_path, format!("/Users/me/Library/LaunchAgents/{}.plist", p.label));
         assert_eq!(p.log_path, format!("/Users/me/Library/Logs/AIPM/{}.log", p.label));
         assert!(p.env.contains(&("PYTHONPATH".into(), "/r/src".into())));
         let shim_dir = "/Users/me/Library/Application Support/AIPM Workbench/bin";
         assert!(p.env.iter().any(|(k, v)| k == "PATH" && *v == format!("{shim_dir}:{DEFAULT_PATH}")));
         assert_eq!(p.shim_path, format!("{shim_dir}/aipm"));
-        assert!(p.shim.starts_with("#!/bin/sh\n") && p.shim.contains("PYTHONPATH='/r/src' exec '/r/.venv/bin/python' '-m' 'aipm' \"$@\""));
-        assert!(!p.shim.contains("/k/me") && !p.shim.contains("AIPM_"));
+        assert!(p.shim.starts_with("#!/bin/sh\n") && p.shim.ends_with("\nPYTHONPATH='/r/src' exec '/r/.venv/bin/python' '-m' 'aipm' \"$@\"\n"), "{}", p.shim);
+        assert!(!p.shim.contains("/k/me") && !p.shim.contains("AIPM_SIGNING_KEY"));
         assert!(!p.env.iter().any(|(k, _)| k.starts_with("AIPM_")));
         assert!(!p.plist.contains("AIPM_SIGNING_KEY") && !p.plist.contains("/k/me"));
         assert!(!p.command_text.contains("/k/me"));
-        assert_eq!(p.command_text, "cd /Users/me/code/a&b && PYTHONPATH=/r/src /r/.venv/bin/python -m aipm dispatch");
+        assert_eq!(p.command_text, format!("cd '/Users/me/code/a&b' && '{shim}' dispatch"));
         let x = &p.plist;
         assert!(x.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"));
         assert!(x.contains(&format!("<key>Label</key>\n  <string>{}</string>", p.label)));
-        assert!(x.contains("<array>\n    <string>/r/.venv/bin/python</string>\n    <string>-m</string>\n    <string>aipm</string>\n    <string>dispatch</string>\n  </array>"));
+        assert!(x.contains(&format!("<array>\n    <string>{shim}</string>\n    <string>dispatch</string>\n  </array>")));
         assert!(x.contains("<key>WorkingDirectory</key>\n  <string>/Users/me/code/a&amp;b</string>"));
         assert!(x.contains("<key>StartInterval</key>\n  <integer>60</integer>"));
         assert!(x.contains("<key>RunAtLoad</key>\n  <true/>"));
@@ -408,7 +431,7 @@ mod tests {
         let q = plan(&mine, Path::new("/p"), Path::new("/h"));
         assert_eq!(q.env.iter().filter(|(k, _)| k == "PATH").count(), 1);
         assert!(q.env.contains(&("PATH".into(), "/h/Library/Application Support/AIPM Workbench/bin:/x/bin".into())));
-        assert_eq!(q.program_arguments, ["aipm", "dispatch"]);
+        assert_eq!(q.program_arguments, ["/h/Library/Application Support/AIPM Workbench/bin/aipm", "dispatch"]);
     }
 
     #[test]
@@ -416,8 +439,10 @@ mod tests {
         let home = std::env::temp_dir().join(format!("aipm-shim-{}", std::process::id()));
         let cmd = EngineCommand::parse("GREETING=hi AIPM_SIGNING_KEY=/k/me /usr/bin/env", "env").unwrap();
         let p = plan(&cmd, Path::new("/p"), &home);
-        write_shim(&p).unwrap();
-        let out = Command::new(&p.shim_path).env_remove("AIPM_SIGNING_KEY").output().unwrap();
+        // 运行的是不读钥匙串的那一份（测试不碰真的钥匙串；读钥匙串的一步见下一条测试）
+        let script = home.join("aipm-plain");
+        write_executable(&script, &shim_text(&cmd, None)).unwrap();
+        let out = Command::new(&script).env_remove("AIPM_SIGNING_KEY").output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(out.status.success(), "{text}");
         // 引擎命令里的环境变量带上了，人的签名密钥没有
@@ -430,12 +455,95 @@ mod tests {
     }
 
     #[test]
+    fn shim_reads_the_claude_token_from_the_keychain_only_when_it_is_missing() {
+        let dir = crate::testdir::TempDir::new();
+        // 假的 security（位置里有空格）：记下参数；item 在时打印它，不在时像真的一样退出 44
+        let sec_dir = dir.path().join("with space");
+        std::fs::create_dir_all(&sec_dir).unwrap();
+        let security = crate::keychain::tests::fake_security(&sec_dir);
+        let calls = || std::fs::read_to_string(sec_dir.join("calls")).unwrap_or_default();
+        // 引擎由 env 扮演：打印自己的环境变量
+        let cmd = EngineCommand::parse("X=1 /usr/bin/env", "env").unwrap();
+        let script = dir.path().join("aipm");
+        let text = shim_text(&cmd, Some(&security.to_string_lossy()));
+        write_executable(&script, &text).unwrap();
+        let run = |env: &[(&str, &str)]| {
+            let mut c = Command::new(&script);
+            c.env_remove(keychain::TOKEN_ENV).env_remove("AIPM_ROLE").envs(env.iter().copied());
+            let out = c.output().unwrap();
+            assert!(out.status.success());
+            assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(text.lines().any(|l| l == "X=1"), "{text}");
+            text.lines().find_map(|l| l.strip_prefix("CLAUDE_CODE_OAUTH_TOKEN=").map(String::from))
+        };
+        // 没存（security 失败）：照常运行，环境里没有这个变量；设成空的也一样
+        assert_eq!(run(&[]), None);
+        assert_eq!(run(&[("CLAUDE_CODE_OAUTH_TOKEN", "")]), None);
+        assert_eq!(calls(), "find-generic-password -s AIPM Workbench -a claude-oauth-token -w\n".repeat(2));
+        // 存了：读出来交给引擎
+        std::fs::write(sec_dir.join("item"), "sk-ant-oat01-from-keychain").unwrap();
+        assert_eq!(run(&[]).as_deref(), Some("sk-ant-oat01-from-keychain"));
+        // 环境里已经有的、在 AI 会话里（hook 也用这个脚本）的：不碰钥匙串
+        let before = calls();
+        assert_eq!(run(&[("CLAUDE_CODE_OAUTH_TOKEN", "from-env")]).as_deref(), Some("from-env"));
+        assert_eq!(run(&[("AIPM_ROLE", "dev")]), None);
+        assert_eq!(calls(), before);
+        // 脚本里没有令牌；别的系统上没有这一步
+        assert!(!text.contains("sk-ant"));
+        assert!(!shim_text(&cmd, None).contains("find-generic-password"));
+        assert_eq!(shim_script(&cmd).contains("/usr/bin/security"), cfg!(target_os = "macos"));
+    }
+
+    /// hook 经过启动脚本运行引擎（agents.guard_command）：钥匙串读不了时，标准输入里的 JSON、参数和退出码照样原样传到。
+    #[test]
+    fn hooks_still_work_through_the_shim_when_the_keychain_fails() {
+        use std::io::Write;
+        let dir = crate::testdir::TempDir::new();
+        let security = dir.path().join("security");
+        // 失败之前把标准输入读完：脚本不把 hook 的输入交给它
+        write_executable(&security, "#!/bin/sh\ncat\necho denied >&2\nexit 1\n").unwrap();
+        let engine = dir.path().join("engine");
+        write_executable(&engine, "#!/bin/sh\necho \"$*|$(cat)\"\nexit 2\n").unwrap();
+        let cmd = EngineCommand::parse(&engine.to_string_lossy(), "env").unwrap();
+        let script = dir.path().join("aipm");
+        write_executable(&script, &shim_text(&cmd, Some(&security.to_string_lossy()))).unwrap();
+        for role in [None, Some("dev")] {
+            let mut c = Command::new(&script);
+            c.args(["guard", "bash"]).env_remove(keychain::TOKEN_ENV).env_remove("AIPM_ROLE");
+            if let Some(r) = role {
+                c.env("AIPM_ROLE", r);
+            }
+            let piped = std::process::Stdio::piped;
+            let mut child = c.stdin(piped()).stdout(piped()).stderr(piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(b"{\"tool\":1}").unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(2), "guard bash|{\"tool\":1}\n"));
+            assert!(out.stderr.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shim_from_before_the_keychain_step_needs_a_reinstall() {
+        let p = plan(&engine(), Path::new("/p"), Path::new("/h"));
+        let old_shim = shim_text(&engine(), None);
+        assert_eq!(decide(&p, Some(&p.plist), Some(&p.shim), true, false, "").state, "installed");
+        if cfg!(target_os = "macos") {
+            assert_eq!(decide(&p, Some(&p.plist), Some(&old_shim), true, false, "").state, "outdated");
+        }
+        // 旧的 plist 直接运行引擎，不经过脚本：也要重新安装
+        let old_plist = p.plist.replace(&p.program_arguments[0], "/r/.venv/bin/python");
+        assert_eq!(decide(&p, Some(&old_plist), Some(&p.shim), true, false, "").state, "outdated");
+    }
+
+    #[test]
     fn shim_quotes_values() {
         let cmd = EngineCommand::parse("A=x'y /bin/echo", "env").unwrap();
         let home = std::env::temp_dir().join(format!("aipm-shim-q-{}", std::process::id()));
         let p = plan(&cmd, Path::new("/p"), &home);
-        write_shim(&p).unwrap();
-        let out = Command::new("/bin/sh").arg("-c").arg(format!("{} 'one two' three", sh_quote(&p.shim_path))).output().unwrap();
+        let script = home.join("a b/aipm");
+        write_executable(&script, &shim_text(&cmd, None)).unwrap();
+        let out = Command::new("/bin/sh").arg("-c").arg(format!("{} 'one two' three", sh_quote(&script.to_string_lossy()))).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "one two three\n");
         assert!(p.shim.contains("A='x'\\''y' exec '/bin/echo' \"$@\""), "{}", p.shim);
         let _ = std::fs::remove_dir_all(&home);
@@ -454,7 +562,7 @@ mod tests {
             let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
             assert_eq!(v["WorkingDirectory"], "/Users/me/code/<x> \"q\" 'y'");
             assert_eq!(v["StartInterval"], 60);
-            assert_eq!(v["ProgramArguments"][3], "dispatch");
+            assert_eq!(v["ProgramArguments"][1], "dispatch");
             assert_eq!(v["EnvironmentVariables"]["PYTHONPATH"], "/r/src");
         }
     }

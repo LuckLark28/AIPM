@@ -1,16 +1,35 @@
 // 启动 AI 的命令（aipm.yaml 的 agents.command）：给一条现成的 Claude Code 命令（命令层 core/src/claude.rs 找 claude、拼命令），
 // 点“用这条命令”就写进项目（aipm config set agents.command）。PATH 上没有 claude、用 Claude 桌面应用自带的那一份时，
-// 命令里写工作台的启动脚本（每次运行时现找版本号最大的那一份），先写好脚本再改配置。
+// 命令里写工作台的启动脚本（每次运行时现找版本号最大的那一份），先写好脚本再改配置。下面是 Claude 登录令牌（ClaudeToken.tsx）。
 import { useEffect, useState } from "react";
 import { engineSays, type EngineApi } from "../../engine/api";
-import type { ClaudeInfo, ConfigGet } from "../../engine/types";
+import type { ClaudeInfo, ConfigGet, ScheduleStatus } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
 import { setupArgv } from "../../model/setup";
+import ClaudeToken from "./ClaudeToken";
 import { ResultBox } from "./parts";
 
 const SCOPE = "config:agents.command:suggested";
 
-export default function ClaudeCommand({ engine, cfg, actions, onChanged }: { engine: EngineApi; cfg: ConfigGet; actions: Actions; onChanged: () => void }) {
+interface Props {
+  engine: EngineApi;
+  cfg: ConfigGet;
+  schedule: ScheduleStatus | null;
+  actions: Actions;
+  onChanged: () => void;
+}
+
+/** 推荐的命令，和会话登录用的令牌（找不到 claude 时也能存令牌）。 */
+export default function ClaudeCommand({ engine, cfg, schedule, actions, onChanged }: Props) {
+  return (
+    <>
+      <Suggested engine={engine} cfg={cfg} actions={actions} onChanged={onChanged} />
+      <ClaudeToken engine={engine} cfg={cfg} schedule={schedule} actions={actions} onChanged={onChanged} />
+    </>
+  );
+}
+
+function Suggested({ engine, cfg, actions, onChanged }: Omit<Props, "schedule">) {
   const [info, setInfo] = useState<ClaudeInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const state = actions.state(SCOPE);
@@ -49,7 +68,6 @@ export default function ClaudeCommand({ engine, cfg, actions, onChanged }: { eng
           <p className="small muted">
             照 aipm.yaml 模板里的写法：引擎的 hook 用 --settings 指定、只给六个工具、stream-json 让引擎记下费用和缓存、后台会话缓存 5 分钟（讨论由引擎换成 1 小时）、每次会话最多 2 美元。
             {info.found === "bundled" && `启动脚本：${info.launcher_path}${info.launcher_ready ? "（已写好）" : "（点了才写）"}。`}
-            macOS 上会话在隔离里读不了钥匙串里的登录：要用 claude setup-token 的长期令牌，放在运行调度器的环境变量 CLAUDE_CODE_OAUTH_TOKEN 里，并在 aipm.yaml 的 agents.env 里列出这个名字。令牌本身不要写进 aipm.yaml（它会提交进仓库）。工作台装的定时任务现在还带不上这个令牌。
           </p>
           <div className="row-buttons">
             <button className="btn" disabled={same || !!state.running} onClick={() => void use()} title={same ? "项目里已经是这条命令" : undefined}>

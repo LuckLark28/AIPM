@@ -32,7 +32,7 @@ from . import permissions, units
 from .repo import AipmError, Project, git, spawn_fast
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
-# candidate approve/reject、answer、open-question resolve、config set、config approver、dispatch、new（含 new --draft）、draft new/discard、
+# candidate approve/reject、answer、open-question resolve、config set、config approver、config env、dispatch、new（含 new --draft）、draft new/discard、
 # init、develop、eval run、health、monitor、verify、guard……）
 # 只能由人或引擎运行
 AGENT_AIPM = {
@@ -45,7 +45,7 @@ AGENT_AIPM = {
     ("draft", "list"), ("draft", "show"), ("draft", "check"),  # 人的草稿：只读的这几个谁都能运行；new、discard 只能由人
     ("signal", "list"), ("signal", "dismiss"), ("signal", "report"), ("contract", "diff"), ("lane", "verify"),
     ("hotfix", "scope"), ("outcome", "show"), ("deploy", "ready"), ("escalate",), ("open-question", "list"),
-    ("inbox",), ("metrics",), ("config", "get"),  # 只读的汇总（第 27 节）；config set、config approver 只能由人运行
+    ("inbox",), ("metrics",), ("config", "get"),  # 只读的汇总（第 27 节）；config set、config approver、config env 只能由人运行
 }
 # 讨论的会话（AIPM_DISCUSSION，02-engine.md 第 30 节）能运行的：只读的这些。讨论不能改引擎的状态（提交阶段、任务、变更请求、审查、
 # 上报……都不行），候选的讨论另外能交这条候选的文档（candidate draft，和起草它的 planner 一样核对）。aipm discuss 不在 AGENT_AIPM 里：

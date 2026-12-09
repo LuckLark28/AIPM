@@ -9,6 +9,8 @@
 //! - `discuss_start`、`discuss_send`、`discuss_interrupt`、`discuss_end`、`discuss_list`、`discuss_history`：和 AI 讨论
 //!   （`aipm discuss` 一直开着，输出一行一行地作为 `discuss-event` 事件发给界面；core/src/discuss.rs）
 //! - `claude_info`、`claude_prepare`：找 claude、给出推荐的 agents.command（core/src/claude.rs）
+//! - `claude_token_status`、`claude_token_save`、`claude_token_delete`：Claude 登录令牌存进、删出钥匙串（core/src/keychain.rs）。
+//!   没有把令牌交给界面的命令：界面只知道存了没有
 //! - `pick_requirement_file`：选一份已有的需求文档，读出文字（新建需求时交给 AI 整理）
 //!
 //! 客户端启动的每个引擎进程，PATH 最前面都是启动脚本 aipm 所在的目录（和定时任务一样）；开讨论之前先写好这个启动脚本，
@@ -23,7 +25,7 @@ mod watch;
 
 use aipm_workbench_core::engine::{self, EngineCommand, EngineError};
 use aipm_workbench_core::discuss::{self, DiscussEvent, Discussion};
-use aipm_workbench_core::{claude, files, keys, recent, schedule, settings};
+use aipm_workbench_core::{claude, files, keychain, keys, recent, schedule, settings};
 use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -296,7 +298,7 @@ fn check_token(token: &str) -> Result<(), EngineError> {
 /// 开讨论：`aipm discuss <对象> [--new] --json`。同一个项目、同一个对象已经开着一个时（界面重新加载过）接着用那个。
 /// 引擎拒绝（讨论开着别处、这个阶段不能讨论、命令没有 hook……）时，refused 那一行和退出都作为事件发出去。
 #[tauri::command]
-fn discuss_start(
+async fn discuss_start(
     app: AppHandle,
     state: State<'_, Discussions>,
     project: String,
@@ -307,6 +309,17 @@ fn discuss_start(
     check_token(&token)?;
     discuss::start_args(&target, fresh)?;
     let dir = engine::check_project(&project)?;
+    // Claude 登录令牌：工作台的环境里没有时从钥匙串读，只给这个讨论的进程。在拿锁之前、后台线程里读（钥匙串可能要人点“允许”）。
+    // 已经开着的（下面接着用那个）不用读
+    let open = state.0.lock().unwrap().values().any(|l| l.project == project && l.target == target && l.discussion.running());
+    let claude_token = if open || !keychain::supported() {
+        None
+    } else {
+        let cmd = engine_command()?;
+        tauri::async_runtime::spawn_blocking(move || keychain::for_discussion(keychain::in_env(), &cmd, &keychain::Keychain::system()))
+            .await
+            .map_err(|e| EngineError::new("spawn", e.to_string()))?
+    };
     let mut map = state.0.lock().unwrap();
     map.retain(|_, l| l.discussion.running());
     if let Some((t, _)) = map.iter().find(|(_, l)| l.project == project && l.target == target) {
@@ -327,7 +340,7 @@ fn discuss_start(
         .with_path_first(&schedule::shim_dir(&h), std::env::var("PATH").ok().as_deref());
     let emitter = app.clone();
     let (tk, pj, tg) = (token.clone(), project.clone(), target.clone());
-    let discussion = Discussion::start(&cmd, &dir, &target, fresh, move |event| {
+    let discussion = Discussion::start(&cmd, &dir, &target, fresh, claude_token.as_deref(), move |event| {
         let _ = emitter.emit("discuss-event", DiscussMessage { token: tk.clone(), project: pj.clone(), target: tg.clone(), event });
     })?;
     map.insert(token.clone(), Live { project, target, discussion });
@@ -402,6 +415,44 @@ fn claude_prepare(app: AppHandle) -> Result<claude::ClaudeInfo, EngineError> {
     let info = claude_info(app.clone())?;
     claude::prepare(&info).map_err(|e| EngineError::new("config", e))?;
     claude_info(app)
+}
+
+// ---------- Claude 登录令牌（钥匙串） ----------
+
+async fn with_keychain(
+    f: impl FnOnce(&keychain::Keychain) -> Result<(), String> + Send + 'static,
+) -> Result<keychain::TokenStatus, EngineError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let k = keychain::Keychain::system();
+        f(&k).map(|()| k.status()).map_err(|e| EngineError::new("keychain", e))
+    })
+    .await
+    .map_err(|_| EngineError::new("spawn", "钥匙串的操作没有做完"))?
+}
+
+/// 存了没有（不取出令牌）。
+#[tauri::command]
+async fn claude_token_status() -> Result<keychain::TokenStatus, EngineError> {
+    if !keychain::supported() {
+        return Ok(keychain::unsupported());
+    }
+    with_keychain(|_| Ok(())).await
+}
+
+#[tauri::command]
+async fn claude_token_save(token: String) -> Result<keychain::TokenStatus, EngineError> {
+    if !keychain::supported() {
+        return Err(EngineError::new("keychain", keychain::unsupported().problem.unwrap_or_default()));
+    }
+    with_keychain(move |k| k.save(&token)).await
+}
+
+#[tauri::command]
+async fn claude_token_delete() -> Result<keychain::TokenStatus, EngineError> {
+    if !keychain::supported() {
+        return Err(EngineError::new("keychain", keychain::unsupported().problem.unwrap_or_default()));
+    }
+    with_keychain(|k| k.delete()).await
 }
 
 #[derive(Serialize)]
@@ -485,6 +536,9 @@ pub fn run() {
             discuss_history,
             claude_info,
             claude_prepare,
+            claude_token_status,
+            claude_token_save,
+            claude_token_delete,
             pick_requirement_file
         ])
         .run(tauri::generate_context!())

@@ -3118,6 +3118,27 @@ def cmd_config_approver(args) -> int:
     return _config_written(args, {"op": op, "approver": entry, "changed": True}, what)
 
 
+def cmd_config_env(args) -> int:
+    """agents.env 加、删一个名字（会话还能拿到的环境变量；只是名字，值在运行调度器的环境里）。只改 aipm.yaml 的那一处。只能由人运行。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    op = args.env_command
+    cover = None
+    if op == "add":
+        old, new, cover = configedit.env_add(project, args.name)
+    else:
+        old, new = configedit.env_remove(project, args.name)
+    data = {"op": op, "name": args.name.strip(), "old": old, "env": new, "changed": old != new, "covered_by": cover}
+    if old == new:
+        why = (f"agents.env 里的 {cover} 已经包括 {args.name.strip()}" if cover
+               else f"agents.env 里已经有 {args.name.strip()}" if op == "add" else f"agents.env 里没有 {args.name.strip()}")
+        data.update({"file": str(configedit.file_path(project)), "committed": False, "next": None})
+        emit(args, data, f"{why}，没有改动。")
+        return 0
+    what = f"agents.env：{'加上了' if op == 'add' else '删掉了'} {args.name.strip()}（现在：{', '.join(map(str, new)) or '空'}）。"
+    return _config_written(args, data, what)
+
+
 def cmd_discuss(args) -> int:
     """aipm discuss <变更|草稿|候选>：人和这个阶段的角色讨论（03-workbench.md 9.3，02-engine.md 第 30 节）。
     标准输入一行一个 JSON（message、interrupt、end、ping），标准输出一行一个 JSON；字段见 30.3。只能由人（客户端）运行。"""
@@ -4210,7 +4231,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--until", metavar="时间", help="只算这个时间（不含）之前的")
     s.set_defaults(func=cmd_metrics)
 
-    cf = sub.add_parser("config", help="项目配置（aipm.yaml）的读写：主干分支、审批人、Agent 启动命令、测试命令、隔离的两个开关").add_subparsers(
+    cf = sub.add_parser("config", help="项目配置（aipm.yaml）的读写：主干分支、审批人、Agent 启动命令、测试命令、隔离的两个开关、会话的环境变量").add_subparsers(
         dest="config_command", required=True)
     s = cf.add_parser("get", parents=[common], help="读配置：文件里的值和主干上提交了的值（只读）")
     s.add_argument("key", nargs="?", choices=list(configedit.KEYS), help="只读这一项")
@@ -4239,6 +4260,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = ap.add_parser("remove", parents=[common], help="删掉一个审批人")
     s.add_argument("--name", required=True)
     s.set_defaults(func=cmd_config_approver)
+    ev = cf.add_parser("env", help="agents.env 加、删一个名字：会话还能拿到的环境变量（仅限人；只改 aipm.yaml，不提交）").add_subparsers(
+        dest="env_command", required=True)
+    for op, what in (("add", "加上一个名字（例如 CLAUDE_CODE_OAUTH_TOKEN）"), ("remove", "删掉一个名字（正好是它的那一项）")):
+        s = ev.add_parser(op, parents=[common], help=what)
+        s.add_argument("name", help="环境变量的名字：大写字母、数字和下划线。只写名字，值不要写进 aipm.yaml")
+        s.set_defaults(func=cmd_config_env)
 
     s = sub.add_parser("history", parents=[common], help="原样列出流转记录：一个变更（连同来源信号、候选、事故和修复变更），或全部")
     s.add_argument("--change", metavar="CHG", help="只列这个变更和顺着引用串起来的对象；不给时列出全部记录")

@@ -3,6 +3,7 @@
 import type {
   ActOutcome,
   ClaudeInfo,
+  ClaudeTokenStatus,
   DiscussLine,
   DiscussMessage,
   DiscussStarted,
@@ -83,6 +84,10 @@ export interface EngineApi {
   claudeInfo(): Promise<ClaudeInfo>;
   /** 用推荐的命令之前：要用工作台的启动脚本时先写好它。 */
   claudePrepare(): Promise<ClaudeInfo>;
+  /** Claude 登录令牌在不在钥匙串里。没有读出令牌的接口：存进去之后界面拿不到它。 */
+  claudeTokenStatus(): Promise<ClaudeTokenStatus>;
+  claudeTokenSave(token: string): Promise<ClaudeTokenStatus>;
+  claudeTokenDelete(): Promise<ClaudeTokenStatus>;
   /** 选一份已有的需求文档，读出文字（不存）。没选时 null。 */
   pickRequirementFile(): Promise<RequirementFile | null>;
 }

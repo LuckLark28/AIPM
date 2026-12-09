@@ -13,6 +13,7 @@
 //! - 不经过 shell；环境变量和只读、写命令一样（engine::engine_process：去掉 AIPM_ 开头的，签名密钥不带，讨论不签名）。
 
 use crate::engine::{self, EngineCommand, EngineError};
+use crate::keychain;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -108,14 +109,24 @@ fn silence_after_open(line: &Value) -> Duration {
 
 impl Discussion {
     /// 启动 `aipm discuss`。on_event 在后台线程里一行一行地调用，最后一次是 Exit。
-    pub fn start<F>(cmd: &EngineCommand, project: &Path, target: &str, fresh: bool, on_event: F) -> Result<Self, EngineError>
+    /// claude_token：从钥匙串读出来的 Claude 登录令牌（keychain::for_discussion），只放进这个进程的环境变量；不放进 cmd，
+    /// 那里的内容会显示给人（describe）。
+    pub fn start<F>(cmd: &EngineCommand, project: &Path, target: &str, fresh: bool, claude_token: Option<&str>, on_event: F) -> Result<Self, EngineError>
     where
         F: Fn(DiscussEvent) + Send + Sync + 'static,
     {
-        Self::start_with(cmd, project, target, fresh, START_TIMEOUT, on_event)
+        Self::start_with(cmd, project, target, fresh, claude_token, START_TIMEOUT, on_event)
     }
 
-    pub fn start_with<F>(cmd: &EngineCommand, project: &Path, target: &str, fresh: bool, start_timeout: Duration, on_event: F) -> Result<Self, EngineError>
+    pub fn start_with<F>(
+        cmd: &EngineCommand,
+        project: &Path,
+        target: &str,
+        fresh: bool,
+        claude_token: Option<&str>,
+        start_timeout: Duration,
+        on_event: F,
+    ) -> Result<Self, EngineError>
     where
         F: Fn(DiscussEvent) + Send + Sync + 'static,
     {
@@ -123,6 +134,9 @@ impl Discussion {
         let mut c = engine::engine_process(cmd, project, &args);
         // 讨论不签名：人的签名密钥不交给讨论的进程（它启动的 AI 会话更拿不到）
         c.env_remove(engine::SIGNING_KEY_ENV);
+        if let Some(token) = claude_token {
+            c.env(keychain::TOKEN_ENV, token);
+        }
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child: Child = c.spawn().map_err(|e| engine::spawn_error(cmd, e))?;
         let stdout = child.stdout.take().expect("stdout");
@@ -398,7 +412,7 @@ mod tests {
         let dir = crate::testdir::TempDir::new();
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let d = Discussion::start_with(&fake(script), dir.path(), target, fresh, timeout, move |e| {
+        let d = Discussion::start_with(&fake(script), dir.path(), target, fresh, None, timeout, move |e| {
             let _ = tx.lock().unwrap().send(e);
         })
         .unwrap();
@@ -486,7 +500,7 @@ IFS= read -r line; printf '{"type":"got","bytes":%s}\n' "${#line}"; IFS= read -r
         let script = format!(r#"echo '{{"type":"opened"}}'; while IFS= read -r line; do case "$line" in *end*) touch {}; exit 0;; esac; done"#, marker.display());
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let d = Discussion::start(&fake(&script), dir.path(), "D-0001", false, move |e| {
+        let d = Discussion::start(&fake(&script), dir.path(), "D-0001", false, None, move |e| {
             let _ = tx.lock().unwrap().send(e);
         })
         .unwrap();
@@ -516,7 +530,7 @@ IFS= read -r line; printf '{"type":"got","bytes":%s}\n' "${#line}"; IFS= read -r
         let tx = Mutex::new(tx);
         let mut cmd = fake(r#"printf '{"type":"env","key":"%s"}\n' "${AIPM_SIGNING_KEY:-none}""#);
         cmd.env.push((engine::SIGNING_KEY_ENV.into(), "/home/me/.ssh/id_ed25519".into()));
-        let _d = Discussion::start(&cmd, dir.path(), "D-0001", false, move |e| {
+        let _d = Discussion::start(&cmd, dir.path(), "D-0001", false, None, move |e| {
             let _ = tx.lock().unwrap().send(e);
         })
         .unwrap();
@@ -527,10 +541,30 @@ IFS= read -r line; printf '{"type":"got","bytes":%s}\n' "${#line}"; IFS= read -r
     }
 
     #[test]
+    fn the_claude_token_goes_into_the_environment_of_that_process_only() {
+        let dir = crate::testdir::TempDir::new();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let cmd = fake(r#"printf '{"type":"env","token":"%s","args":"%s"}\n' "${CLAUDE_CODE_OAUTH_TOKEN:-none}" "$*""#);
+        let _d = Discussion::start(&cmd, dir.path(), "D-0001", false, Some("sk-ant-oat01-for-this-one"), move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        })
+        .unwrap();
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            DiscussEvent::Line { line } => {
+                assert_eq!(line["token"], "sk-ant-oat01-for-this-one");
+                assert_eq!(line["args"], "discuss D-0001 --json"); // 不在参数里
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_ne!(std::env::var(keychain::TOKEN_ENV).ok().as_deref(), Some("sk-ant-oat01-for-this-one"));
+    }
+
+    #[test]
     fn refused_targets_never_start_the_engine() {
         let dir = crate::testdir::TempDir::new();
         let marker = dir.path().join("ran");
-        let r = Discussion::start(&fake(&format!("touch {}", marker.display())), dir.path(), "CAND-0001", false, |_| {});
+        let r = Discussion::start(&fake(&format!("touch {}", marker.display())), dir.path(), "CAND-0001", false, None, |_| {});
         assert_eq!(r.err().unwrap().kind, "not_allowed");
         assert!(!marker.exists());
     }
@@ -552,7 +586,7 @@ IFS= read -r line; printf '{"type":"got","bytes":%s}\n' "${#line}"; IFS= read -r
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let started = Instant::now();
-        let d = Discussion::start(&cmd, &dir, &target, fresh, move |e| {
+        let d = Discussion::start(&cmd, &dir, &target, fresh, None, move |e| {
             let _ = tx.lock().unwrap().send(e);
         })
         .unwrap();

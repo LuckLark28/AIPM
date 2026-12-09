@@ -145,7 +145,7 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
                 </div>
               </div>
               {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["agents.command"]} />}
-              {data.cfg && <ClaudeCommand engine={engine} cfg={data.cfg} actions={actions} onChanged={data.reload} />}
+              {data.cfg && <ClaudeCommand engine={engine} cfg={data.cfg} schedule={data.schedule} actions={actions} onChanged={data.reload} />}
               {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["commands.test"]} />}
               {pending && <p className="small tone-warn">{pending.text}</p>}
             </>

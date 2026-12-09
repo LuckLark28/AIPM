@@ -1,7 +1,7 @@
 // 接入项目（docs/design/03-workbench.md 第 2 节）和设置页（9.12、画布 Onboard / Settings）：每一步运行哪条 aipm 命令，
 // 引擎的输出在界面上怎么说。参数的写法和命令层的白名单（src-tauri/core/src/engine.rs）一一对应；能不能改由引擎判断
 // （分支存不存在、公钥对不对、是不是最后一个能批准的人），客户端照样发出命令，引擎拒绝时显示它的原话。
-import type { Approver, ConfigGet, ConfigItem, DoctorIsolation, DoctorSigning, InitCheck, ScheduleStatus, SigningKeyInfo } from "../engine/types";
+import type { Approver, ClaudeTokenStatus, ConfigGet, ConfigItem, DoctorIsolation, DoctorSigning, InitCheck, ScheduleStatus, SigningKeyInfo } from "../engine/types";
 
 export type Tone = "ok" | "warn" | "danger" | "muted";
 
@@ -144,7 +144,7 @@ export function pendingView(cfg: ConfigGet): PendingView | null {
 }
 
 function valueText(v: unknown): string {
-  if (Array.isArray(v)) return v.map((a: Approver) => a?.name).join("、") || "（空）";
+  if (Array.isArray(v)) return v.map((a: Approver | string) => (typeof a === "string" ? a : a?.name)).join("、") || "（空）";
   return v === "" || v == null ? "（空）" : String(v);
 }
 
@@ -329,5 +329,56 @@ export function isolationView(cfg: ConfigGet): IsolationView {
     },
     recommended: toRecommended.length === 0,
     toRecommended,
+  };
+}
+
+// ---------- Claude 登录令牌 ----------
+
+/** 引擎的会话从这个环境变量拿令牌；aipm.yaml 的 agents.env 里只列这个名字。 */
+export const CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
+
+export const claudeTokenArgv = {
+  add: () => ["config", "env", "add", CLAUDE_TOKEN_ENV],
+  remove: () => ["config", "env", "remove", CLAUDE_TOKEN_ENV],
+};
+
+/** 粘贴的像不像令牌（和命令层的 keychain::check_token 一样）：先提示，最终由命令层判断。 */
+export function looksLikeToken(text: string): boolean {
+  return /^[A-Za-z0-9._][A-Za-z0-9._-]{19,399}$/.test(text.trim());
+}
+
+export interface ClaudeTokenView {
+  stored: CheckLine;
+  env: CheckLine;
+  canAdd: boolean;
+  canRemove: boolean;
+  /** 定时任务要重新安装才带得上令牌；不用时 null */
+  schedule: string | null;
+}
+
+export function claudeTokenView(status: ClaudeTokenStatus | null, cfg: ConfigGet, schedule: ScheduleStatus | null): ClaudeTokenView {
+  const notes = [status?.in_env ? `启动工作台的环境里有 ${CLAUDE_TOKEN_ENV}：讨论用它，不读钥匙串` : null, status?.problem].filter(Boolean);
+  const stored: CheckLine = {
+    tone: !status || !status.supported ? "muted" : status.stored ? "ok" : "warn",
+    text: !status ? "令牌：还没检查" : !status.supported ? "这个系统上不能存进钥匙串" : status.stored ? "已存在钥匙串" : "没有",
+    detail: notes.length ? notes.join("。") : null,
+  };
+
+  const item = cfg.items["agents.env"];
+  const names = Array.isArray(item?.value) ? item.value.map(String) : [];
+  const exact = names.includes(CLAUDE_TOKEN_ENV);
+  const prefix = names.find((n) => n.endsWith("*") && CLAUDE_TOKEN_ENV.startsWith(n.slice(0, -1)));
+  const listed = exact || prefix !== undefined;
+  const env: CheckLine = !item
+    ? { tone: "warn", text: "引擎版本太旧，读不到 agents.env", detail: null }
+    : listed
+      ? { tone: "ok", text: exact ? `agents.env 里列了 ${CLAUDE_TOKEN_ENV}` : `agents.env 里的 ${prefix} 包括 ${CLAUDE_TOKEN_ENV}`, detail: trunkNote(item) }
+      : { tone: "warn", text: `agents.env 里没有 ${CLAUDE_TOKEN_ENV}`, detail: "没列的话引擎不把令牌交给会话。只列名字，令牌不写进 aipm.yaml" };
+  return {
+    stored,
+    env,
+    canAdd: !!item && !listed,
+    canRemove: exact,
+    schedule: schedule?.state === "outdated" ? "定时任务要重新安装一次，才会从钥匙串读令牌：在“定时任务”那里点“重新安装”。" : null,
   };
 }

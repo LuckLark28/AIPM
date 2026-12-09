@@ -9,6 +9,9 @@ import type { ConfigGet, DoctorIsolation, DoctorSigning, InitCheck } from "../en
 import type { ActOutcome } from "../engine/types";
 import { resultView } from "./actions";
 import {
+  claudeTokenArgv,
+  claudeTokenView,
+  looksLikeToken,
   approverWithKey,
   canText,
   configMissing,
@@ -157,6 +160,50 @@ describe("做完之后怎么说", () => {
     expect(resultView(setupArgv.approverAdd("me", PUB, ["all"]), out({ op: "add", approver: { name: "me" }, next: NEXT })).text).toBe("已登记审批人 me");
     expect(resultView(setupArgv.approverRemove("bob"), out({ op: "remove", approver: { name: "bob" } })).text).toBe("已删掉审批人 bob");
     expect(resultView(["doctor", "isolation"], out({ ok: false }, 1))).toMatchObject({ tone: "warn", text: "隔离自检没通过" });
+  });
+});
+
+describe("Claude 登录令牌", () => {
+  const cfg = (value: string[] | null | undefined, trunk: string[] = []): ConfigGet => {
+    const c = structuredClone(textkitConfig) as unknown as ConfigGet;
+    if (value === undefined) delete c.items["agents.env"];
+    else c.items["agents.env"] = { what: "", value, trunk, same: JSON.stringify(value) === JSON.stringify(trunk) };
+    return c;
+  };
+  const status = (s: object) => ({ supported: true, stored: false, in_env: false, problem: null, ...s });
+  const schedule = (state: string) => ({ state }) as never;
+
+  it("样例里有引擎给的 agents.env", () => {
+    expect((textkitConfig as unknown as ConfigGet).items["agents.env"]?.value).toEqual([]);
+    expect((connectConfig as unknown as ConfigGet).items["agents.env"]?.value).toEqual([]);
+  });
+  it("存了没有、列了没有、要不要重新安装定时任务", () => {
+    const none = claudeTokenView(status({}), cfg([]), schedule("installed"));
+    expect([none.stored.tone, none.stored.text]).toEqual(["warn", "没有"]);
+    expect([none.env.tone, none.canAdd, none.canRemove, none.schedule]).toEqual(["warn", true, false, null]);
+    const all = claudeTokenView(status({ stored: true }), cfg(["CLAUDE_CODE_OAUTH_TOKEN"]), schedule("outdated"));
+    expect([all.stored.tone, all.stored.text]).toEqual(["ok", "已存在钥匙串"]);
+    expect([all.env.tone, all.canAdd, all.canRemove]).toEqual(["ok", false, true]);
+    expect(all.env.detail).toContain("主干上还是“（空）”");
+    expect(all.schedule).toContain("重新安装");
+  });
+  it("前缀包括它、旧引擎、别的系统、环境里已经有", () => {
+    expect(claudeTokenView(null, cfg(["CLAUDE_*"]), null)).toMatchObject({ canAdd: false, canRemove: false, env: { tone: "ok" }, stored: { tone: "muted" } });
+    expect(claudeTokenView(null, cfg(undefined), null)).toMatchObject({ canAdd: false, env: { tone: "warn" } });
+    expect(claudeTokenView(null, cfg(null), null).canAdd).toBe(true);
+    expect(claudeTokenView(status({ supported: false, problem: "只有 macOS" }), cfg([]), null).stored).toMatchObject({ tone: "muted", detail: "只有 macOS" });
+    expect(claudeTokenView(status({ in_env: true }), cfg([]), null).stored.detail).toContain("讨论用它");
+  });
+  it("像不像令牌", () => {
+    expect(looksLikeToken("  sk-ant-oat01-Abc_DEF.123-xyz\n")).toBe(true);
+    for (const bad of ["", "short", "a".repeat(401), "-sk-ant-oat01-abcdef123456", "sk-ant-oat01 abcdef123456", "sk-ant-oat01-abc\nabcdef123456"]) expect(looksLikeToken(bad)).toBe(false);
+  });
+  it("参数和做完之后怎么说", () => {
+    expect(claudeTokenArgv.add()).toEqual(["config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    const say = (args: string[], output: Record<string, unknown>) => resultView(args, { exit_code: 0, ok: true, unpushed: false, output, stderr: "" });
+    expect(say(claudeTokenArgv.add(), { changed: true, name: "CLAUDE_CODE_OAUTH_TOKEN", next: "提交" })).toEqual({ tone: "ok", text: "已加进 agents.env：CLAUDE_CODE_OAUTH_TOKEN", lines: ["提交"] });
+    expect(say(claudeTokenArgv.add(), { changed: false, covered_by: "CLAUDE_*" }).text).toContain("CLAUDE_* 已经包括它");
+    expect(say(claudeTokenArgv.remove(), { changed: true, name: "CLAUDE_CODE_OAUTH_TOKEN" }).text).toContain("去掉");
   });
 });
 
