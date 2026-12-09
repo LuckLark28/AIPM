@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-09T15:17:53Z",
+  "at": "2026-12-09T17:17:37Z",
   "items": [
     {
       "type": "approval",
@@ -10,8 +10,8 @@
       "lane": "feature",
       "stage": "design",
       "state": "awaiting_approval",
-      "since": "2026-12-09T15:17:39Z",
-      "waiting_seconds": 14,
+      "since": "2026-12-09T16:47:00Z",
+      "waiting_seconds": 1837,
       "commands": [
         "aipm check --change CHG-0002",
         "aipm approve --change CHG-0002（要签名）",
@@ -46,8 +46,8 @@
       "lane": "feature",
       "stage": "plan",
       "state": "awaiting_approval",
-      "since": "2026-12-09T15:17:44Z",
-      "waiting_seconds": 9,
+      "since": "2026-12-09T16:47:05Z",
+      "waiting_seconds": 1832,
       "commands": [
         "aipm check --change CHG-0005",
         "aipm approve --change CHG-0005（要签名）",
@@ -82,8 +82,8 @@
       "lane": "feature",
       "stage": "design",
       "state": "blocked",
-      "since": "2026-12-09T15:17:42Z",
-      "waiting_seconds": 11,
+      "since": "2026-12-09T16:47:02Z",
+      "waiting_seconds": 1835,
       "commands": [
         "aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答不是批准。要改方案的，回答“这需要改方案”，让角色改提变更请求）"
       ],
@@ -113,8 +113,8 @@
       "lane": null,
       "stage": null,
       "state": null,
-      "since": "2026-12-09T15:17:49Z",
-      "waiting_seconds": 4,
+      "since": "2026-12-09T16:47:09Z",
+      "waiting_seconds": 1828,
       "commands": [
         "aipm candidate show CAND-0001",
         "aipm candidate approve CAND-0001（要签名）",
@@ -165,9 +165,9 @@
     "running": false,
     "current": null,
     "last": {
-      "pid": 65003,
-      "started_at": "2026-12-09T15:17:49Z",
-      "ended_at": "2026-12-09T15:17:50Z",
+      "pid": 99093,
+      "started_at": "2026-12-09T16:47:09Z",
+      "ended_at": "2026-12-09T16:47:11Z",
       "exit_code": 0,
       "ok": true,
       "rounds": 1,

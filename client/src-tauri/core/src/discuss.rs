@@ -2,7 +2,7 @@
 //! 一直开着这个进程，标准输入一行一个 JSON（人说的话、打断、结束），标准输出一行一个 JSON（打开了、收到、AI 的输出、一轮结束、
 //! 关闭……），一行一行转给界面。讨论由引擎启动、守卫、隔离、记账；客户端只转发，不自己启动 AI 会话（设计 5、9.3）。
 //!
-//! - **参数**：只有两种写法，`discuss <CHG-n|D-n>` 和 `discuss <CHG-n|D-n> --new`（不接着上一次的会话），末尾加 `--json`。
+//! - **参数**：只有两种写法，`discuss <CHG-n|D-n|CAND-n>` 和 `discuss <CHG-n|D-n|CAND-n> --new`（不接着上一次的会话），末尾加 `--json`。
 //!   需求候选的讨论（CAND-）是评审页的事，这一批不放。
 //! - **发给引擎的**：只由这里拼：`{"type":"message","text":...}`、`{"type":"interrupt"}`、`{"type":"end"}`。人写的字放进 JSON
 //!   的一个字符串，不会变成别的类型的消息；最长 MAX_MESSAGE 个字（贴进来的需求文档也在里面）。
@@ -38,8 +38,8 @@ const DEFAULT_IDLE_MINUTES: f64 = 60.0;
 
 /// `aipm discuss` 的参数：对象只能是变更或草稿的编号，`--new` 可选。
 pub fn start_args(target: &str, fresh: bool) -> Result<Vec<String>, EngineError> {
-    if !(engine::is_prefixed_id(target, "CHG") || engine::is_prefixed_id(target, "D")) {
-        return Err(EngineError::new("not_allowed", format!("只能和变更（CHG-）或草稿（D-）讨论，不是 {target}")));
+    if !["CHG", "D", "CAND"].iter().any(|p| engine::is_prefixed_id(target, p)) {
+        return Err(EngineError::new("not_allowed", format!("只能和变更（CHG-）、草稿（D-）或新需求建议（CAND-）讨论，不是 {target}")));
     }
     let mut out = vec!["discuss".to_string(), target.to_string()];
     if fresh {
@@ -353,10 +353,11 @@ mod tests {
     }
 
     #[test]
-    fn only_changes_and_drafts_can_be_discussed() {
+    fn only_changes_drafts_and_candidates_can_be_discussed() {
+        assert_eq!(start_args("CAND-0001", false).unwrap(), s(&["discuss", "CAND-0001", "--json"]));
         assert_eq!(start_args("D-0001", false).unwrap(), s(&["discuss", "D-0001", "--json"]));
         assert_eq!(start_args("CHG-0002", true).unwrap(), s(&["discuss", "CHG-0002", "--new", "--json"]));
-        for bad in ["CAND-0001", "Q-1", "--new", "D-0001 --check", "d-0001", "", "CHG-", "../x"] {
+        for bad in ["SIG-0001", "Q-1", "--new", "D-0001 --check", "d-0001", "", "CHG-", "../x"] {
             assert_eq!(start_args(bad, false).unwrap_err().kind, "not_allowed", "{bad}");
         }
     }
@@ -564,7 +565,7 @@ IFS= read -r line; printf '{"type":"got","bytes":%s}\n' "${#line}"; IFS= read -r
     fn refused_targets_never_start_the_engine() {
         let dir = crate::testdir::TempDir::new();
         let marker = dir.path().join("ran");
-        let r = Discussion::start(&fake(&format!("touch {}", marker.display())), dir.path(), "CAND-0001", false, None, |_| {});
+        let r = Discussion::start(&fake(&format!("touch {}", marker.display())), dir.path(), "SIG-0001", false, None, |_| {});
         assert_eq!(r.err().unwrap().kind, "not_allowed");
         assert!(!marker.exists());
     }

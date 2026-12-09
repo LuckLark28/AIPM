@@ -12,6 +12,8 @@ import {
   claudeTokenArgv,
   claudeTokenView,
   looksLikeToken,
+  mutationView,
+  suggestTestReport,
   approverWithKey,
   canText,
   configMissing,
@@ -94,8 +96,8 @@ describe("第 2 步、设置页：项目配置", () => {
     const p = pendingView(cfg)!;
     expect(p.title).toBe("项目配置还没提交到主干");
     expect(p.text).toContain(cfg.trunk_problem!);
-    expect(configMissing(cfg)).toEqual(["启动 AI 的命令"]);
-    expect(configStep(cfg)).toEqual({ tone: "warn", text: "还差启动 AI 的命令" });
+    expect(configMissing(cfg)).toEqual(["启动 AI 的命令", "逐个用例的测试命令", "变异检查的决定"]);
+    expect(configStep(cfg)).toEqual({ tone: "warn", text: "还差启动 AI 的命令、逐个用例的测试命令、变异检查的决定" });
     expect(configStep(null).tone).toBe("muted");
   });
 
@@ -233,5 +235,25 @@ describe("隔离的两个开关（第四批）", () => {
     delete items["isolation.mode"];
     delete items["isolation.session.replace_claude_sandbox"];
     expect(isolationView({ ...old, items } as ConfigGet).supported).toBe(false);
+  });
+});
+
+describe("测试证据：没配好的话需求会停在 V7", () => {
+  it("按 pytest 的测试命令给出逐个用例的写法，别的不猜", () => {
+    expect(suggestTestReport("PYTHONPATH=src python3 -m pytest -q tests")).toBe("PYTHONPATH=src python3 -m pytest -q --junitxml={report} {tests}");
+    expect(suggestTestReport("make deps && pytest")).toBeNull();
+    expect(suggestTestReport("npm test")).toBeNull();
+    expect(suggestTestReport(null)).toBeNull();
+  });
+
+  it("变异检查：有命令、没有命令、放弃了、旧版引擎", () => {
+    const w = (command: string | null, value: string | boolean): ConfigGet =>
+      ({ ...cfg, items: { ...cfg.items, "commands.mutation": { ...cfg.items["commands.test"], value: command }, "test_evidence.mutation": { ...cfg.items["commands.test"], value } } }) as ConfigGet;
+    expect(mutationView(w("python mutate.py", "required"))).toMatchObject({ blocks: false });
+    expect(mutationView(w(null, "required"))).toMatchObject({ blocks: true, value: "required" });
+    expect(mutationView(w(null, "off"))).toMatchObject({ blocks: false, value: "off" });
+    expect(mutationView(w(null, false))).toMatchObject({ blocks: false, value: "off" }); // YAML 的 off
+    const old = { ...cfg, items: { ...cfg.items, "test_evidence.mutation": undefined } } as ConfigGet;
+    expect(mutationView(old)).toBeNull();
   });
 });

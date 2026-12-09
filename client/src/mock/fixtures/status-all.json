@@ -12,7 +12,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:01Z",
+          "at": "2026-12-09T16:46:20Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -20,7 +20,7 @@
       "stage": "maintain",
       "state": "done",
       "blocked_reason": null,
-      "baseline_commit": "9221dc746b442bca43ea8a83f1721ffb31228d9a",
+      "baseline_commit": "c7a4add9385b79aae6f6e04ed51840263ab4f182",
       "approvals": [
         {
           "stage": "plan",
@@ -28,11 +28,11 @@
           "sha256": "2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:01Z",
+          "at": "2026-12-09T16:46:20Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14\"},\"at\":\"2026-12-09T15:17:01Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDE/aIVtMReM6uWu3stpA321jGZHCh1IKg/1S851oUYNDOHFx5gkEtQZa5pf84X/g\n3hZBr9Z46+XCgO8Z5fg50D\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"2e64f8216fc9826d7043f4c4accbd00f7c32c671f07fd13d140df6cd1c20ca14\"},\"at\":\"2026-12-09T16:46:20Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBoBFvfxFH9BKnmHK3KyVfw13NJmLByDg9Dg+jgnNssmNd+iaUo/z16lHZIod6bpV\np1sQIvwLEthOii8vLO+p4G\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
@@ -41,11 +41,11 @@
           "sha256": "1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:06Z",
+          "at": "2026-12-09T16:46:25Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"spec.md\":\"1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9\"},\"at\":\"2026-12-09T15:17:06Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"design\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBNpMDyLdNRMw3nmiHVjyUam5o0cVZ9ttyoA/9IbFNINr0nQI1K3YxoB252RV10x4\np43qI2KrUGap+AIE+dUjsA\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"spec.md\":\"1be1fd575225b8b839767d44f732c01db75b3882b0563a57f5b6ea3d0fb707e9\"},\"at\":\"2026-12-09T16:46:25Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"design\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDRT1Kfp3zdnukWJTyH/gVhCkkW5Ld6sOQ9ak/HsQxd6iEzKf5feE7urowUSGHbLo\nsLXUmGgPpkFu6ZZGwMI3oE\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
@@ -54,25 +54,25 @@
           "sha256": "a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:30Z",
+          "at": "2026-12-09T16:46:50Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T15:17:30Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAEsrTCx5azCjDtQG6xHKsUlOZBzw4BwPznON1eSXZcYQj5MvfjTi8P17o9Cl21xU\n6y2vtilm+a5zGWW+f7begD\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T16:46:50Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEC+W59ZX3iOrCDO05yIzBypKu/Lcbjo5LycRKQUu3mPQ+2U/KPcVj6wYHuzgA7EJ4\nsgL/tP0LpY2Mw0hLKMR3cB\n-----END SSH SIGNATURE-----\n"
           }
         },
         {
           "stage": "deploy",
           "artifact": "release",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
-          "sha256": "ea15a3b985fe2a32085c33c05661fe458db555d4ce0d4510a455e8c067eb55cb",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
+          "sha256": "a183130eb3fac28c13eea9393fbb27494bb6f197bf3aca33847413959d4b46c9",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:30Z",
+          "at": "2026-12-09T16:46:50Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T15:17:30Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEAEsrTCx5azCjDtQG6xHKsUlOZBzw4BwPznON1eSXZcYQj5MvfjTi8P17o9Cl21xU\n6y2vtilm+a5zGWW+f7begD\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"deploy-plan.yaml\":\"a6c07ac05d237bbf6caa22c72c42c71356d3632390e5e92dd527826c48afa58e\"},\"at\":\"2026-12-09T16:46:50Z\",\"change\":\"CHG-0001\",\"comment\":\"\",\"commit\":\"988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c\",\"decision\":\"approved\",\"stage\":\"deploy\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEC+W59ZX3iOrCDO05yIzBypKu/Lcbjo5LycRKQUu3mPQ+2U/KPcVj6wYHuzgA7EJ4\nsgL/tP0LpY2Mw0hLKMR3cB\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -103,81 +103,81 @@
         "l2_plus_count": 0
       },
       "outcome": {
-        "evaluated_at": "2028-01-13T15:17:33Z",
+        "evaluated_at": "2028-01-13T16:46:54Z",
         "criteria": {
           "SC-1": "met"
         },
         "evaluations": {
           "SC-1": {
             "by": "scenario-approver",
-            "at": "2026-12-09T15:17:34Z",
+            "at": "2026-12-09T16:46:54Z",
             "note": "场景脚本代替人评估"
           }
         },
         "reminder_signal": null,
-        "evaluate_by": "2028-01-27T15:17:33Z"
+        "evaluate_by": "2028-01-27T16:46:54Z"
       },
-      "created_at": "2026-12-09T15:17:01Z",
-      "updated_at": "2026-12-09T15:17:34Z",
+      "created_at": "2026-12-09T16:46:20Z",
+      "updated_at": "2026-12-09T16:46:54Z",
       "approval_reasons": [],
-      "origin_commit": "9221dc746b442bca43ea8a83f1721ffb31228d9a",
+      "origin_commit": "c7a4add9385b79aae6f6e04ed51840263ab4f182",
       "merged": {
-        "dev": "b22a9bf8f8b4a4ebb8d3775f594847ba4cd0721d",
-        "test": "1b21facac82cf47a6744f03343fa7ba4bbc44745"
+        "dev": "b68c3de22a50614adc22d7b84890eead23c353ac",
+        "test": "700b3e4542e97d95cf985b328759172f329d60a1"
       },
       "merges": [
         {
           "unit": "dev",
-          "commit": "b22ffae7b3fc399c96fd48a5098a136dad7a0b23"
+          "commit": "db4c77bbd046d6b05e8bb5c73a24a0ba77315362"
         },
         {
           "unit": "test",
-          "commit": "a6b225691af280f78fe73449d3f55752b992b2cd"
+          "commit": "56dcfd24028d3eca9729e28c3164a2db3b1e3946"
         }
       ],
       "releases": [
         {
           "action": "deploy",
           "ok": true,
-          "at": "2026-12-09T15:17:30Z",
+          "at": "2026-12-09T16:46:51Z",
           "by": "scenario-approver",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
           "reason": "",
           "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
         },
         {
           "action": "verify",
           "ok": false,
-          "at": "2026-12-09T15:17:31Z",
+          "at": "2026-12-09T16:46:51Z",
           "by": "scenario-approver",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
           "reason": "",
           "detail": "sh scripts/release/verify.sh（退出码 1）\n发布后检查失败（场景脚本注入）"
         },
         {
           "action": "rollback",
           "ok": true,
-          "at": "2026-12-09T15:17:31Z",
+          "at": "2026-12-09T16:46:51Z",
           "by": "scenario-approver",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
           "reason": "发布失败",
           "detail": "sh scripts/release/rollback.sh CHG-0001（退出码 0）"
         },
         {
           "action": "deploy",
           "ok": true,
-          "at": "2026-12-09T15:17:32Z",
+          "at": "2026-12-09T16:46:53Z",
           "by": "scenario-approver",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
           "reason": "",
           "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
         },
         {
           "action": "verify",
           "ok": true,
-          "at": "2026-12-09T15:17:33Z",
+          "at": "2026-12-09T16:46:53Z",
           "by": "scenario-approver",
-          "commit": "c9c976f7d39f6d9c3d4c0c0972b3b9cf464890d0",
+          "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
           "reason": "",
           "detail": "sh scripts/release/verify.sh（退出码 0）"
         }
@@ -186,6 +186,7 @@
       "running_sessions": [],
       "discussion": null,
       "discuss": null,
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -224,7 +225,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:35Z",
+          "at": "2026-12-09T16:46:55Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -240,11 +241,11 @@
           "sha256": "735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:35Z",
+          "at": "2026-12-09T16:46:56Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e\"},\"at\":\"2026-12-09T15:17:35Z\",\"change\":\"CHG-0002\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDy1dZNVfVO7C160U1qpfjyi9dLmSV/y9fiEmXYS4aR7+069K7I/wUsGN9W6KhY/e\no498BcCgvafPDgq8TIg+wM\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"735503aa5ceee479057e15307170bcb0c259a29137ecd7c36658f5338078e25e\"},\"at\":\"2026-12-09T16:46:56Z\",\"change\":\"CHG-0002\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEC8DIJwMKW5rsMKhK9AHzuxw5SNORueF2Tb5YQkw+V9u7Y5zgcCLP/uByLLvBVx9P\n3PqIbrUVQVTeRDRqVok7oD\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -255,8 +256,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:35Z",
-      "updated_at": "2026-12-09T15:17:39Z",
+      "created_at": "2026-12-09T16:46:55Z",
+      "updated_at": "2026-12-09T16:47:00Z",
       "approval_reasons": [],
       "rework": {
         "designer": {
@@ -282,6 +283,7 @@
         "read_only": false,
         "reason": null
       },
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -320,7 +322,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:40Z",
+          "at": "2026-12-09T16:47:00Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -336,11 +338,11 @@
           "sha256": "46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:41Z",
+          "at": "2026-12-09T16:47:01Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00\"},\"at\":\"2026-12-09T15:17:41Z\",\"change\":\"CHG-0003\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEB/mSG3aT9viVsnD7UvxU0e4x6Sj5/DZRLirah70/76QOLh36llaLu76kX6PnNL+l\nu71vRjmFLTFveF+GsVkP0N\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"46e87e6ae193a33acd93129234262f85ab2d22a822c5dc1794aee2af801efb00\"},\"at\":\"2026-12-09T16:47:01Z\",\"change\":\"CHG-0003\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEDXgDdh6DX6E/YyprU/nmPrRN9Uvkg7M6YAdFGAq2tv1gFxyxK4eNl1ODwy747bSM\nVMNM3kyGuWDrbXrTqHkFMB\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -351,8 +353,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:40Z",
-      "updated_at": "2026-12-09T15:17:42Z",
+      "created_at": "2026-12-09T16:47:00Z",
+      "updated_at": "2026-12-09T16:47:02Z",
       "approval_reasons": [],
       "rework": {
         "designer": {
@@ -373,7 +375,7 @@
           "id": "Q-1",
           "stage": "design",
           "role": "designer",
-          "at": "2026-12-09T15:17:42Z",
+          "at": "2026-12-09T16:47:02Z",
           "text": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
           "answer": null
         }
@@ -387,7 +389,7 @@
           "aipm cancel --change CHG-0003 --reason \"<理由>\""
         ],
         "signal": "SIG-0002",
-        "at": "2026-12-09T15:17:42Z",
+        "at": "2026-12-09T16:47:02Z",
         "key": "Q-1",
         "from": "in_progress"
       },
@@ -401,6 +403,7 @@
         "read_only": false,
         "reason": null
       },
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -439,7 +442,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:43Z",
+          "at": "2026-12-09T16:47:03Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -455,11 +458,11 @@
           "sha256": "0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:43Z",
+          "at": "2026-12-09T16:47:04Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d\"},\"at\":\"2026-12-09T15:17:43Z\",\"change\":\"CHG-0004\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBpvaDthZXDZ7d2X4rX/nQd/f840o0tDJ7UV0lyxOHGP8s4sN+7nw6F2CfIcW1h+U\nwjix758hvMesTQSfANHZYA\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"0f62dc5a5c1c0c52e6a4a89abf4b265e8cc9b7d402c2bc5a2efb5bd13ca54d3d\"},\"at\":\"2026-12-09T16:47:04Z\",\"change\":\"CHG-0004\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEBIRtBmXKqGqTEET8BtVEIT2IBkGNZaiGai9jkB4DlKR/Rkw8SNBfpzZVedQLVj+l\n2iLT4naA9IdO7ivn+OauoB\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -470,8 +473,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:43Z",
-      "updated_at": "2026-12-09T15:17:43Z",
+      "created_at": "2026-12-09T16:47:03Z",
+      "updated_at": "2026-12-09T16:47:04Z",
       "approval_reasons": [],
       "suspended": false,
       "running_sessions": [],
@@ -483,6 +486,7 @@
         "read_only": false,
         "reason": "CHG-0004 的 design 阶段进行中，由调度器启动 designer 推进：现在不能讨论。等它交审批（awaiting_approval）之后再讨论，或者先暂缓（aipm suspend）"
       },
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -521,7 +525,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:44Z",
+          "at": "2026-12-09T16:47:04Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -538,8 +542,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:44Z",
-      "updated_at": "2026-12-09T15:17:44Z",
+      "created_at": "2026-12-09T16:47:04Z",
+      "updated_at": "2026-12-09T16:47:05Z",
       "approval_reasons": [],
       "suspended": false,
       "running_sessions": [],
@@ -551,6 +555,7 @@
         "read_only": false,
         "reason": null
       },
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -589,7 +594,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:45Z",
+          "at": "2026-12-09T16:47:05Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -605,11 +610,11 @@
           "sha256": "83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0",
           "decision": "approved",
           "by": "scenario-approver",
-          "at": "2026-12-09T15:17:46Z",
+          "at": "2026-12-09T16:47:06Z",
           "comment": "",
           "signed": {
-            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0\"},\"at\":\"2026-12-09T15:17:46Z\",\"change\":\"CHG-0006\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
-            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgwuRUO4gLHLIy/KfQQ8ErZ71Bog\n4qGNj1kz6nL3BbWJMAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEA8i6visq0CyXqi09tnAb6HMjn8CuIa6Bv8Hl2scmVo5AUCfnjDK42Rx4X24AsJoU\np8YdOShN7kBCs0bAZqmwIH\n-----END SSH SIGNATURE-----\n"
+            "payload": "{\"action\":\"approve\",\"artifacts\":{\"intent.md\":\"83df6808d161396b5b03c1215d8597475e06b4d598c668c53ec03bea885475b0\"},\"at\":\"2026-12-09T16:47:06Z\",\"change\":\"CHG-0006\",\"comment\":\"\",\"commit\":null,\"decision\":\"approved\",\"stage\":\"plan\",\"v\":1}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdHvnIybLVCHOYWsYV7ZAVPkPlF\nHi0jb9MmWkbpQ1woYAAAAEYWlwbQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAECNJ24yeldJD1RtwZezoJkXvNuIgx694MAMWpb6wzLddneCxIpLH72lohURPLS1u0\nKglJYi6Dt8urNka1cD5ZAG\n-----END SSH SIGNATURE-----\n"
           }
         }
       ],
@@ -620,8 +625,8 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:45Z",
-      "updated_at": "2026-12-09T15:17:46Z",
+      "created_at": "2026-12-09T16:47:05Z",
+      "updated_at": "2026-12-09T16:47:06Z",
       "approval_reasons": [],
       "paused": {
         "gate": "暂缓",
@@ -632,7 +637,7 @@
           "aipm cancel --change CHG-0006 --reason \"<理由>\""
         ],
         "signal": null,
-        "at": "2026-12-09T15:17:46Z",
+        "at": "2026-12-09T16:47:06Z",
         "from": "in_progress",
         "by": "scenario-approver"
       },
@@ -644,8 +649,9 @@
         "role": "designer",
         "stage": "design",
         "read_only": false,
-        "reason": "CHG-0006 已暂缓（scenario-approver 在 2026-12-09T15:17:46Z 叫停：先把命令行改名做完再做这个），暂缓期间不能做这件事。先 aipm resume --change CHG-0006 --reason \"<理由>\" 回到暂缓之前的状态（in_progress），再做"
+        "reason": "CHG-0006 已暂缓（scenario-approver 在 2026-12-09T16:47:06Z 叫停：先把命令行改名做完再做这个），暂缓期间不能做这件事。先 aipm resume --change CHG-0006 --reason \"<理由>\" 回到暂缓之前的状态（in_progress），再做"
       },
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",
@@ -684,7 +690,7 @@
       "lane_history": [
         {
           "lane": "feature",
-          "at": "2026-12-09T15:17:47Z",
+          "at": "2026-12-09T16:47:07Z",
           "by": "scenario-approver",
           "reason": "创建时指定"
         }
@@ -701,12 +707,13 @@
         "l2_plus_count": 0
       },
       "outcome": null,
-      "created_at": "2026-12-09T15:17:47Z",
-      "updated_at": "2026-12-09T15:17:47Z",
+      "created_at": "2026-12-09T16:47:07Z",
+      "updated_at": "2026-12-09T16:47:07Z",
       "suspended": false,
       "running_sessions": [],
       "discussion": null,
       "discuss": null,
+      "release_run": null,
       "lane_stages": [
         "plan",
         "design",

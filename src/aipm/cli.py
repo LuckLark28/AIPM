@@ -625,7 +625,9 @@ def cmd_status(args) -> int:
     # 现在能不能开讨论、和哪个角色、是不是只读（30.2，暂停着时也能讨论）：和 aipm discuss --check 同一套判断
     offers = {c.id: discuss.offer(project, c.id) if s["state"] not in ("done", "cancelled") else None for c, s in zip(changes, rows)}
     out_rows = [{**s, "suspended": handoff.suspended(s) is not None, "running_sessions": running[c.id], "discussion": talking[c.id],
-                 "discuss": offers[c.id], **_stage_docs(c, s)} for c, s in zip(changes, rows)]
+                 "discuss": offers[c.id],
+                 "release_run": release.progress(c, s),  # 正在执行的、或中断了的发布和回滚（这台机器上）
+                 **_stage_docs(c, s)} for c, s in zip(changes, rows)]
     lines = []
     for c, s in zip(changes, rows):
         line = f"{s['change_id']}  {s['lane']:<8} {s['stage']:<9} {s['state']:<17} {s['title']}"
@@ -871,6 +873,7 @@ def _awaiting(args, withdraw: bool = False) -> tuple[Change, dict]:
     change = Project(find_project_root()).resolve_change(args.change)
     status = change.status
     if status["state"] == "awaiting_release" and status["stage"] == "deploy" and withdraw:
+        _refuse_while_releasing(change)
         return change, status
     if handoff.suspended(status):
         raise AipmError(handoff.suspended_hint(change.id, status))
@@ -1706,6 +1709,8 @@ def _human_change(args, action: str, wait: str | None = None, **payload) -> tupl
     """人的命令：拒绝 agent，确定变更，签名。wait：讨论开着时不做（先结束讨论，第 30 节），值是给人看的“现在不能 …”。"""
     _refuse_agents()
     change = Project(find_project_root()).resolve_change(args.change)
+    if action in ("regress", "cancel"):
+        _refuse_while_releasing(change)
     if wait:
         discuss.refuse_if_open(change.project, change.id, wait)
     return change, signing.human(change.project, args, action, {"change": change.id, **payload})[0]
@@ -1760,6 +1765,25 @@ def cmd_deploy_ready(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_deploy_show(args) -> int:
+    """发布审核单：要发布（或发布了）的提交、那个提交里的发布方案、改动的大小、现在算不算在线上。只读。"""
+    data = release.sheet(Project(find_project_root()).resolve_change(args.change))
+    plan, conf = data["plan"] or {}, data["confirmation"]
+    lines = [f"{data['change_id']}  {data['stage']} / {data['state']}  提交 {(data['commit'] or '—')[:10]}"
+             + (f"（{conf['by']} 在 {conf['at']} 确认）" if conf else "（还没确认）")]
+    lines += [f"  {name}：{plan[key]['command']}" for key, name in (("deploy", "发布"), ("verify", "发布后检查"), ("rollback", "回滚"))
+              if (plan.get(key) or {}).get("command")]
+    lines += [f"  {data['problem']}"] if data["problem"] else []
+    emit(args, data, "\n".join(lines))
+    return 0
+
+
+def _refuse_while_releasing(change: Change) -> None:
+    """发布命令正在执行：撤回、退回、暂缓、取消、回滚都等它有结果（它失败时会自己回滚）。"""
+    if release.deploying(change):
+        raise release.ReleaseBusy(release.busy_text(change))
+
+
 def _escalate(project: Project, change: Change, reason: str, detail: str) -> dict:
     """回滚失败：线上仍然是坏的，又退不回去。记一条事故信号，立即建一个紧急 hotfix 交给 AI 处理。"""
     with history.engine(f"{change.id} 回滚失败，引擎自动发起紧急处理"):
@@ -1791,6 +1815,12 @@ def _rollback(project: Project, change: Change, by: str, reason: str, sig: str |
 
 
 def _release(project: Project, change: Change, by: str) -> tuple[bool, list[str], dict | None]:
+    """拿着发布锁执行（release.executing）：同一个变更同时只有一次发布在执行。"""
+    with release.executing(change, by):
+        return _release_held(project, change, by)
+
+
+def _release_held(project: Project, change: Change, by: str) -> tuple[bool, list[str], dict | None]:
     """执行被确认的发布方案（调用方已经核对过 release.ready）。发布命令成功、发布后检查通过才算已发布：
     这时才离开 deploy（_mark_released）。失败时立即回滚，变更停在 deploy 并暂停；回滚也失败则自动发起紧急处理。"""
     via = "policy" if (release.approved_release(change.status) or {}).get("via") == "policy" else "human"
@@ -1842,6 +1872,7 @@ def cmd_deploy_run(args) -> int:
         hint = "被回滚后暂停的变更先 aipm resume（发布确认仍然有效时回到等待发布）" if status["state"] == "blocked" else \
             "发布确认之后（aipm approve，或按策略确认）才能发布"
         raise AipmError(f"{change.id} 当前是 {status['stage']} / {status['state']}，不在等待发布的状态。{hint}")
+    _refuse_while_releasing(change)  # 在核对之前：核对不过会作废确认，不能作废正在执行的那一次的
     target = release.target(change) if project.uses_git else None
     with history.gate_purpose("release_recheck"):  # 按策略确认的：发布之前在这个提交上重新运行的闸门记进流转记录
         ok, why, _ = release.ready(change, target) if target else (False, "不在 git 仓库里，或找不到要发布的提交", None)
@@ -1857,6 +1888,8 @@ def cmd_deploy_run(args) -> int:
 
 def _auto_release(project: Project, change: Change) -> dict:
     """调度器执行引擎按策略确认的发布。发布之前在要发布的提交上把条件重新判定一遍；不满足就转给人确认，用 on_urgent 通知。"""
+    if release.deploying(change):
+        return {"ok": False, "skipped": release.busy_text(change)}
     target = release.target(change)
     with history.gate_purpose("release_recheck"):
         ok, why, _ = release.ready(change, target) if target else (False, "找不到要发布的提交", None)
@@ -1885,6 +1918,7 @@ def cmd_rollback_run(args) -> int:
     _refuse_agents()
     project = Project(find_project_root())
     change = project.resolve_change(args.change)
+    _refuse_while_releasing(change)
     by = signing.human(project, args, "rollback", {"change": change.id, "reason": args.reason})[0]
     ok, notes, urgent = _rollback(project, change, by, args.reason)
     emit(args, {"change_id": change.id, "rolled_back": ok, "notes": notes, "urgent": urgent}, "\n".join(notes))
@@ -3112,6 +3146,9 @@ def cmd_config_approver(args) -> int:
         key = configedit.public_key_arg(args.public_key) if args.public_key is not None else None
         entry = configedit.update(project, args.name, key, args.can, args.forge, args.no_forge)
         what = f"改了审批人 {entry['name']}（现在：{'、'.join(entry['can'])}）。"
+    elif op == "rename":
+        entry = configedit.rename(project, args.name, args.to)
+        what = f"审批人 {args.name} 改名为 {entry['name']}。"
     else:
         entry = configedit.remove(project, args.name)
         what = f"删掉了审批人 {entry.get('name')}。"
@@ -3500,6 +3537,7 @@ def cmd_suspend(args) -> int:
     reason = " ".join(args.reason.split())
     if not reason:
         raise AipmError("暂缓要写理由（--reason）：为什么现在停下来，什么时候、什么条件下再继续。")
+    _refuse_while_releasing(change)
     by = signing.human(project, args, "suspend", {"change": change.id, "reason": reason})[0]
     with change.locked_status() as status:
         record = handoff.suspend(project, change.id, status, by, reason)
@@ -4059,6 +4097,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = dp.add_parser("ready", parents=[common, target], help="这个提交是否已被人确认发布（供 CI 的发布作业调用）")
     s.add_argument("--commit", help="默认为 HEAD")
     s.set_defaults(func=cmd_deploy_ready)
+    s = dp.add_parser("show", parents=[common, target], help="发布审核单：要发布的提交、发布方案和回滚方案（只读）")
+    s.set_defaults(func=cmd_deploy_show)
     s = dp.add_parser("run", parents=[common, target, signer], help="执行被确认的发布方案；失败时自动回滚（人或 CI）")
     s.add_argument("--by")
     s.set_defaults(func=cmd_deploy_run)
@@ -4256,6 +4296,10 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_mutually_exclusive_group()
     g.add_argument("--forge", metavar="账号", help="新的平台账号")
     g.add_argument("--no-forge", action="store_true", help="去掉平台账号")
+    s.set_defaults(func=cmd_config_approver)
+    s = ap.add_parser("rename", parents=[common], help="改审批人的名字（只在这个名字还没签过任何东西时可以）")
+    s.add_argument("--name", required=True, help="现在的名字")
+    s.add_argument("--to", required=True, metavar="新名字")
     s.set_defaults(func=cmd_config_approver)
     s = ap.add_parser("remove", parents=[common], help="删掉一个审批人")
     s.add_argument("--name", required=True)

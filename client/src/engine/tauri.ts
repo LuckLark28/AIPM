@@ -13,6 +13,7 @@ import type {
   RequirementFile,
   SchedulePlan,
   ScheduleStatus,
+  SigningIdentity,
   SigningKeyInfo,
 } from "./types";
 
@@ -43,6 +44,7 @@ export const tauriEngine: EngineApi = {
   inspectKey: (path) => call<KeyInfo>("inspect_signing_key", { path }),
   setSigningKey: (path) => call<SigningKeyInfo>("set_signing_key", { path }),
   pickKeyFile: () => call<string | null>("pick_key_file"),
+  prepareSigning: (project, join) => call<SigningIdentity>("prepare_signing", { project, join }),
   schedulePlan: (project) => call<SchedulePlan>("schedule_plan", { project }),
   scheduleStatus: (project) => call<ScheduleStatus>("schedule_status", { project }),
   scheduleInstall: (project) => call<ScheduleStatus>("schedule_install", { project }),

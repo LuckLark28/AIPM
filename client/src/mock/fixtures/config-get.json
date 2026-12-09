@@ -14,7 +14,7 @@
       "value": [
         {
           "name": "scenario-approver",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMLkVDuICxyyMvyn0EPBK2e9QaIOKhjY9ZM+py9wW1iT",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHR75yMmy1QhzmFrGFe2QFT5D5RR4tI2/TJlpG6UNcKG",
           "can": [
             "all"
           ]
@@ -23,7 +23,7 @@
       "trunk": [
         {
           "name": "scenario-approver",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMLkVDuICxyyMvyn0EPBK2e9QaIOKhjY9ZM+py9wW1iT",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHR75yMmy1QhzmFrGFe2QFT5D5RR4tI2/TJlpG6UNcKG",
           "can": [
             "all"
           ]
@@ -41,6 +41,24 @@
       "what": "项目的测试命令",
       "value": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
       "trunk": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+      "same": true
+    },
+    "commands.test_report": {
+      "what": "只跑登记的测试、把逐个用例的结果写成 JUnit XML 的命令（{tests}、{report}；V7 用它，没有配置时 V7 不通过）",
+      "value": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} {tests}",
+      "trunk": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} {tests}",
+      "same": true
+    },
+    "commands.mutation": {
+      "what": "项目的变异检查命令（这里只读）",
+      "value": "python3 scripts/mutate.py --sources {sources} --tests {tests} --lines {lines} --report {report}",
+      "trunk": "python3 scripts/mutate.py --sources {sources} --tests {tests} --lines {lines} --report {report}",
+      "same": true
+    },
+    "test_evidence.mutation": {
+      "what": "没有配置变异检查时（required：新增的函数的测试不算证据，V7 不通过；off：明确放弃这一项核对）",
+      "value": "required",
+      "trunk": "required",
       "same": true
     },
     "isolation.mode": {

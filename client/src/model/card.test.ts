@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CheckOutput, InboxItem } from "../engine/types";
-import { buildCard, buildItemCard, lastChecks, needsCheck, type CheckState } from "./card";
-import { change, checkOf, historyOf, inbox } from "./fixtures";
+import { buildCard, buildCards, buildItemCard, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
+import { change, checkOf, historyOf, inbox, liveSheet } from "./fixtures";
 
 const approval = inbox.items.find((i) => i.change_id === "CHG-0002")!;
 const done = (result: CheckOutput): CheckState => ({ running: false, result, error: null });
@@ -125,15 +125,6 @@ describe("现在要你做的事：别的事项", () => {
     expect(buildCard(change("CHG-0002"), [{ ...item, type: "approved_doc_edited" }]).actions[1].label).toBe("恢复文档后继续");
   });
 
-  it("后面批次的事项：按钮照样显示，不可点", () => {
-    const item: InboxItem = { ...approval, type: "release_approval", stage: "deploy" };
-    const card = buildCard(change("CHG-0002"), [item]);
-    expect(card.actions.map((a) => [a.id, a.disabled])).toEqual([
-      [null, "下一批实现"],
-      [null, "下一批实现"],
-    ]);
-  });
-
   it("项目级的问题也能回答", () => {
     const item: InboxItem = { ...approval, type: "question", change_id: null, detail: { question_id: "SIG-0009", role: "triager", stage: null, signal: "SIG-0009" } };
     const card = buildItemCard(item);
@@ -175,5 +166,85 @@ describe("自动检查", () => {
     expect(lastChecks(events, "design")).toEqual({ passed: false, failed: ["D2"], at: "1" });
     expect(lastChecks(events, "architect")).toBeNull();
     expect(lastChecks(null, "design")).toBeNull();
+  });
+});
+
+describe("引擎会给的每一种事项都有能点的操作", () => {
+  const c = change("CHG-0002");
+  const sheet = { ...liveSheet, live: null };
+  const of = (type: string, detail: Record<string, unknown> = {}, over: Partial<InboxItem> = {}): InboxItem => ({ ...approval, type, key: `${type}:x`, detail, discuss: null, ...over });
+  const buttons = (card: { actions: { id: string; disabled: string | null }[] }) => card.actions.map((a) => [a.id, a.disabled]);
+
+  it("确认发布：读到审核单才能批准；检查没通过不能批准", () => {
+    const item = of("release_approval", {}, { stage: "deploy" });
+    expect(buttons(buildCards(c, [item], { sheet })[0])).toEqual([["reject", null], ["approve-release", null]]);
+    expect(buttons(buildCards(c, [item])[0])[1]).toEqual(["approve-release", "正在读取发布方案"]);
+    expect(buttons(buildCards(c, [item], { sheet: null })[0])[1]).toEqual(["approve-release", "读不了发布方案"]);
+    expect(buttons(buildCards(c, [item], { sheet: { ...sheet, plan: null, problem: "没有 deploy-plan.yaml" } })[0])[1][1]).toBe("没有 deploy-plan.yaml");
+    expect(buttons(buildCards(c, [item], { sheet, check: done(failing(["R5"])) })[0])[1][1]).toBe("发布前检查没通过");
+  });
+
+  it("等执行发布、已回滚", () => {
+    const item = of("awaiting_release", { commit: "abcdef0123", confirmed_by: "alice", confirmed_at: "2026-12-09T10:00:00Z" });
+    const card = buildCards(c, [item], { sheet })[0];
+    expect(buttons(card)).toEqual([["withdraw-release", null], ["deploy", null]]);
+    expect(card.lines[0]).toContain("只对提交 abcdef01 有效");
+    expect(buttons(buildCards(c, [of("rolled_back")], { sheet })[0])).toEqual([["regress", null], ["retry-release", null]]);
+  });
+
+  it("需求讨论、测试争议、评估、提醒", () => {
+    expect(buttons(buildCard(c, [of("plan_discussion", { returned: null })]))).toEqual([["submit-approve", null]]);
+    const dispute = buildCard(c, [of("test_dispute", { cr_id: "CR-002", disputed_test: "TS-01", evidence: [], arbitration: { verdict: "undecided", cited_clauses: ["spec.md#AC-1"], reasoning: "都说得通" } })]);
+    expect(buttons(dispute).map((b) => b[0])).toEqual(["spec-ambiguous", "test-wrong", "code-wrong"]);
+    expect(dispute.details.map((d) => d.text)).toEqual(["TS-01", "判断不了。都说得通", "spec.md#AC-1"]);
+    // 评估的结论逐条填，按钮在 Evaluation 里
+    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-1" }, { id: "SC-2" }] })])).toMatchObject({ kind: "evaluation", headline: "观察期结束了，还有 2 条成功标准等你评估" });
+    expect(buttons(buildItemCard(of("reminder", { signal: "SIG-0001" }, { change_id: null })))).toEqual([["dismiss", null]]);
+  });
+
+  it("事故：有在线上的发布才能回滚；没有对应的需求时只能当误报忽略", () => {
+    const item = of("incident", { signal: "SIG-0002", severity: "high" });
+    expect(buttons(buildCards(c, [item], { sheet: liveSheet })[0])).toEqual([["dismiss", null], ["rollback", null]]);
+    expect(buttons(buildCards(c, [item], { sheet })[0])[1][1]).toBe("没有在线上的发布可以回滚");
+    expect(buttons(buildItemCard({ ...item, change_id: null }))).toEqual([["dismiss", null]]);
+  });
+
+  it("一个需求有几件事：每件一张卡片，各带自己的事项", () => {
+    const items = [of("incident", { signal: "SIG-0002" }), of("rolled_back"), of("reminder", { signal: "SIG-0003" }), { ...of("reminder"), change_id: "CHG-0009" }];
+    const cards = buildCards(c, items, { sheet });
+    expect(cards.map((x) => x.item?.type)).toEqual(["incident", "rolled_back", "reminder"]);
+  });
+
+  it("正在发布：排在最前面，发布和撤回都不能点；中断了可以重新执行", () => {
+    const run = { action: "deploy" as const, at: "2026-12-09T10:00:00Z", by: "alice", commit: "abcdef0123", host: "mac", pid: 1 };
+    const item = of("awaiting_release", { commit: "abcdef0123" });
+    const going = buildCards({ ...c, release_run: { ...run, running: true } }, [item], { sheet });
+    expect(going.map((x) => x.kind)).toEqual(["release_run", "awaiting_release"]);
+    expect(going[0].actions).toEqual([]);
+    expect(buttons(going[1])).toEqual([["withdraw-release", "正在发布"], ["deploy", "正在发布"]]);
+    const cut = buildCards({ ...c, release_run: { ...run, running: false } }, [item], { sheet });
+    expect(cut[1].actions[1]).toMatchObject({ id: "deploy", label: "重新执行发布", disabled: null });
+    // 在别的电脑上：判断不了，当作正在运行
+    expect(buttons(buildCards({ ...c, release_run: { ...run, running: null } }, [item], { sheet })[1])[1][1]).toBe("正在发布");
+  });
+
+  it("手动回滚（更多操作）、什么时候读审核单", () => {
+    expect(rollbackBlocked(change("CHG-0001"), liveSheet)).toBeNull();
+    expect(rollbackBlocked(change("CHG-0001"), undefined)).toBe("正在读取发布方案");
+    expect(needsSheet(inbox.items, change("CHG-0001"))).toBe(true);
+    expect(needsSheet(inbox.items, change("CHG-0002"))).toBe(false);
+  });
+
+  it("审核单列出 R1–R5；没有演练命令时写明没有演练过", () => {
+    const rows = releaseGates(historyOf["CHG-0001"].events, null);
+    expect(rows.map((r) => [r.id, r.ok])).toEqual([["R1", true], ["R2", true], ["R3", true], ["R4", true], ["R5", true]]);
+    expect(rows[4].note).toContain("没有演练过");
+    expect(releaseGates(historyOf["CHG-0001"].events, "sh drill.sh")[4].note).toBe("回滚演练通过：sh drill.sh");
+    expect(releaseGates(null, null)).toEqual([]);
+  });
+
+  it("停下的原因是 aipm.yaml 里的配置：带去设置的链接", () => {
+    expect(buildCard(c, [of("paused", {}, { text: "aipm.yaml 的 commands.test_report 没有配置" })]).settings).toBe(true);
+    expect(buildCard(c, [of("paused", {}, { text: "TS-04 没通过" })]).settings).toBe(false);
   });
 });

@@ -12,12 +12,24 @@ const CAN_HINT = "all 表示全部；或者列出 approve、reject、deploy、ro
 function Editor({ a, myKey, actions, onDone }: { a: Approver; myKey: string | null; actions: Actions; onDone: () => void }) {
   const [can, setCan] = useState((a.can ?? ["all"]).join(", "));
   const [useMine, setUseMine] = useState(false);
+  const [name, setName] = useState(a.name);
+  const renamed = name.trim() !== a.name;
   const canList = parseCan(can);
   const canChanged = canList.join(",") !== (a.can ?? ["all"]).join(",");
   const args = setupArgv.approverUpdate(a.name, { publicKey: useMine ? myKey : null, can: canChanged ? canList : null });
   const mineDiffers = myKey && approverWithKey([a], myKey) == null;
+  async function save() {
+    if (args && !(await actions.run(SCOPE, `修改审批人 ${a.name}`, args))?.ok) return;
+    if (renamed && !(await actions.run(SCOPE, `给审批人 ${a.name} 改名`, setupArgv.approverRename(a.name, name)))?.ok) return;
+    onDone();
+  }
   return (
     <div className="approver-editor">
+      <label className="field">
+        <span className="small">名字</span>
+        <input className="text-input" value={name} onChange={(e) => setName(e.target.value)} />
+        <span className="small muted">还没签过任何东西时可以改。签过之后改不了：签名按名字核对。</span>
+      </label>
       <label className="field">
         <span className="small">能做什么</span>
         <input className="text-input" value={can} onChange={(e) => setCan(e.target.value)} />
@@ -31,8 +43,8 @@ function Editor({ a, myKey, actions, onDone }: { a: Approver; myKey: string | nu
       <div className="row-buttons">
         <button
           className="btn primary"
-          disabled={!args || !!actions.state(SCOPE).running}
-          onClick={() => args && void actions.run(SCOPE, `修改审批人 ${a.name}`, args).then((out) => out?.ok && onDone())}
+          disabled={(!args && !renamed) || (renamed && !isApproverName(name)) || !!actions.state(SCOPE).running}
+          onClick={() => void save()}
         >
           保存
         </button>

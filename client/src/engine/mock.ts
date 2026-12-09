@@ -56,7 +56,17 @@ export function mockRun(args: string[], project: string = MOCK_PROJECT): unknown
     const all = fixture<StatusAll>("status-all.json");
     return { changes: (all?.changes ?? []).filter((c) => c.change_id === a2) };
   }
-  if (cmd === "open-question" && a1 === "list" && args[2] === "--change" && args.length === 4) {
+  if (cmd === "candidate" && a1 === "show" && args.length === 3) {
+    const c = fixture(`candidate-show-${a2}.json`);
+    if (c) return c;
+    throw new EngineFailure({ kind: "exit", message: "aipm 退出码 2", exit_code: 2, stderr: `错误：候选 ${a2} 不存在。` });
+  }
+  if (cmd === "deploy" && a1 === "show" && a2 === "--change" && args.length === 4) {
+    const s = fixture(`deploy-show-${args[3]}.json`);
+    if (s) return s;
+    return refuse(`mock 模式没有 ${args[3]} 的发布审核单`);
+  }
+  if (cmd === "open-question" && a1 === "list" && (args[2] === "--change" || args[2] === "--candidate") && args.length === 4) {
     const q = fixture(`open-questions-${args[3]}.json`);
     if (!q) throw new EngineFailure({ kind: "not_allowed", message: `mock 模式没有 ${args[3]} 的待定问题`, exit_code: null, stderr: "" });
     return q;
@@ -236,6 +246,9 @@ export const mockEngine: EngineApi = {
   },
   async pickKeyFile() {
     return "~/.ssh/id_ed25519";
+  },
+  async prepareSigning() {
+    return mockFailure("生成签名密钥、登记审批人");
   },
   async schedulePlan(project) {
     return mockSchedulePlan(project);

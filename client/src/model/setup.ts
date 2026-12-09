@@ -7,7 +7,7 @@ export type Tone = "ok" | "warn" | "danger" | "muted";
 
 // ---------- 参数 ----------
 
-export type ScalarKey = "base_branch" | "agents.command" | "commands.test";
+export type ScalarKey = "base_branch" | "agents.command" | "commands.test" | "commands.test_report";
 
 export const setupArgv = {
   initCheck: () => ["init", "--check"],
@@ -20,6 +20,8 @@ export const setupArgv = {
     const v = value.trim();
     return v ? ["config", "set", key, v] : null;
   },
+  /** 没有变异检查命令时，新增函数的测试算不算数（test_evidence.mutation） */
+  mutation: (v: "required" | "off") => ["config", "set", "test_evidence.mutation", v],
   approverAdd: (name: string, publicKey: string, can: string[]) => [
     "config",
     "approver",
@@ -38,6 +40,7 @@ export const setupArgv = {
     if (change.can?.length) args.push("--can", change.can.join(","));
     return args.length > 5 ? args : null;
   },
+  approverRename: (name: string, to: string) => ["config", "approver", "rename", "--name", name.trim(), "--to", to.trim()],
   approverRemove: (name: string) => ["config", "approver", "remove", "--name", name.trim()],
 };
 
@@ -158,7 +161,40 @@ export const CONFIG_HINTS: Record<ScalarKey, string> = {
   base_branch: "每个需求的分支都从它切出，发布也合到它上面",
   "agents.command": "启动 AI 会话用的命令，要一行；claude 不在 PATH 上时写完整路径",
   "commands.test": "开发和发布前的检查都用它，退出码 0 算通过",
+  "commands.test_report": "只跑指定的测试文件，把每个用例的结果写成 JUnit XML：引擎把 {tests} 换成测试文件、{report} 换成结果文件。不填的话，每个需求都会停在开发的检查（V7）",
 };
+
+/** 按测试命令猜逐个用例的命令。只认 pytest（保留前面的环境变量和解释器）；别的框架写法不一，由人填。 */
+export function suggestTestReport(test: string | null | undefined): string | null {
+  const m = /^(.*?\bpytest)(?=\s|$)/.exec((test ?? "").trim());
+  return m && !/[;&|]/.test(m[1]) ? `${m[1]} -q --junitxml={report} {tests}` : null;
+}
+
+export interface MutationView {
+  /** 新增函数的测试会不会被 V7 挡住 */
+  blocks: boolean;
+  text: string;
+  detail: string;
+  value: "required" | "off";
+}
+
+/** 变异检查：项目有命令就用它；没有时要人决定放弃还是去配。引擎没有这一项（旧版）时 null。 */
+export function mutationView(cfg: ConfigGet): MutationView | null {
+  const item = cfg.items["test_evidence.mutation"];
+  if (!item) return null;
+  const off = item.value === false || item.value === "off";
+  const command = cfg.items["commands.mutation"]?.value;
+  const value = off ? "off" : "required";
+  if (command) return { blocks: false, value, text: "配了变异检查命令", detail: command };
+  if (off)
+    return { blocks: false, value, text: "没有变异检查，已经放弃这一项核对", detail: "新增函数的测试只看改动之后通不通过。断言写得太松（什么都能通过）的，引擎查不出来，靠审查的 AI 和你看。" };
+  return {
+    blocks: true,
+    value,
+    text: "没有变异检查命令：新增函数的需求会停在开发的检查（V7）",
+    detail: "引擎要确认测试真的检验了新代码，需要项目提供一条变异检查命令（aipm.yaml 的 commands.mutation）。没有的话，可以在这里放弃这一项核对，代价是查不出断言太松的测试。",
+  };
+}
 
 /** 接入的第 2 步还差什么（审批人、Agent 启动命令、测试命令；主干分支 init 已经填了）。 */
 export function configMissing(cfg: ConfigGet): string[] {
@@ -166,6 +202,8 @@ export function configMissing(cfg: ConfigGet): string[] {
   if (!cfg.items["approvals.approvers"].value?.length) missing.push("审批人");
   if (!cfg.items["agents.command"].value) missing.push("启动 AI 的命令");
   if (!cfg.items["commands.test"].value) missing.push("测试命令");
+  if (cfg.items["commands.test_report"] && !cfg.items["commands.test_report"].value) missing.push("逐个用例的测试命令");
+  if (mutationView(cfg)?.blocks) missing.push("变异检查的决定");
   return missing;
 }
 

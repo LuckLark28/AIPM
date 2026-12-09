@@ -86,4 +86,4 @@ export function itemSubtitle(type: string, stage: string | null): string {
 }
 
 /** 还没做的按钮上的提示。 */
-export const NEXT_BATCH = "下一批实现";
+export const NOT_YET = "还没做";

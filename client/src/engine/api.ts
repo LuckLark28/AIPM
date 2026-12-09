@@ -13,6 +13,7 @@ import type {
   RequirementFile,
   SchedulePlan,
   ScheduleStatus,
+  SigningIdentity,
   SigningKeyInfo,
 } from "./types";
 
@@ -55,6 +56,11 @@ export interface EngineApi {
   /** 存下签名密钥的路径（客户端自己的设置）；null 清掉。 */
   setSigningKey(path: string | null): Promise<SigningKeyInfo>;
   pickKeyFile(): Promise<string | null>;
+  /**
+   * 准备签名身份：没有密钥时生成工作台自己的，项目一个审批人都没有时登记。做过了再做一次没有影响。
+   * join：人点了“把我加为审批人”，项目已经有别的审批人也登记。只准备，不签任何东西。
+   */
+  prepareSigning(project: string, join: boolean): Promise<SigningIdentity>;
   /** 调度器的定时任务：要装的内容、装没装、安装、移除（现在只支持 macOS 的 LaunchAgent）。 */
   schedulePlan(project: string): Promise<SchedulePlan>;
   scheduleStatus(project: string): Promise<ScheduleStatus>;

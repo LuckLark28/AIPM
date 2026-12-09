@@ -1,0 +1,46 @@
+{
+  "change_id": "CHG-0001",
+  "stage": "maintain",
+  "state": "done",
+  "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
+  "confirmation": {
+    "by": "scenario-approver",
+    "at": "2026-12-09T16:46:50Z",
+    "via": null,
+    "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c"
+  },
+  "plan": {
+    "change_id": "CHG-0001",
+    "summary": "发布《给 textkit 加 slugify 函数》",
+    "deploy": {
+      "command": "sh scripts/release/deploy.sh CHG-0001",
+      "steps": [
+        "把主干快进到被确认发布的提交"
+      ]
+    },
+    "verify": {
+      "command": "sh scripts/release/verify.sh"
+    },
+    "rollback": {
+      "command": "sh scripts/release/rollback.sh CHG-0001",
+      "steps": [
+        "把主干退回这次发布之前"
+      ],
+      "data_loss": "无"
+    },
+    "staged_rollout": []
+  },
+  "problem": null,
+  "size": null,
+  "live": {
+    "action": "deploy",
+    "ok": true,
+    "at": "2026-12-09T16:46:53Z",
+    "by": "scenario-approver",
+    "commit": "988597e6f0b41c9e88ee9d29d8e13cf9bce1e37c",
+    "reason": "",
+    "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
+  },
+  "step_timeout_seconds": 3600,
+  "release_run": null
+}

@@ -246,6 +246,15 @@ def capture(root: Path) -> None:
         if c["state"] == "awaiting_approval":
             files[f"open-questions-{c['change_id']}.json"] = run("open-question", "list", "--change", c["change_id"])
             files[f"check-{c['change_id']}.json"] = run("check", "--change", c["change_id"])
+    # 新需求建议的评审页：内容和待定问题；发布审核单：有发布方案的变更
+    for item in files["inbox.json"]["items"]:  # type: ignore[index]
+        cand = (item.get("detail") or {}).get("candidate_id")
+        if cand:
+            files[f"candidate-show-{cand}.json"] = run("candidate", "show", cand)
+            files[f"open-questions-{cand}.json"] = run("open-question", "list", "--candidate", cand)
+    for c in status_all["changes"]:
+        if c["stage"] in ("deploy", "maintain"):
+            files[f"deploy-show-{c['change_id']}.json"] = run("deploy", "show", "--change", c["change_id"])
     # 文档：mock 模式没有文件系统，把客户端会去读的文件存下来（目录是 status --json 给的 docs.dir）
     docs: dict[str, str] = {}
     for c in status_all["changes"]:

@@ -1,5 +1,5 @@
 // 这台电脑上签名用的密钥（接入项目的“审批身份和 SSH 公钥”、设置页的“签名密钥”）。
-// 人选自己的私钥文件（或 ssh-agent 里的密钥的 .pub）；客户端只读它旁边的公钥，登记审批人时把公钥交给 aipm config approver add，
+// 没选过时工作台自动准备一把（core/src/identity.rs），这里可以换成自己的。人选自己的私钥文件（或 ssh-agent 里的密钥的 .pub）；客户端只读它旁边的公钥，登记审批人时把公钥交给 aipm config approver add，
 // 只把私钥的路径存进客户端自己的设置，写命令运行时作为 AIPM_SIGNING_KEY 交给引擎。启动时环境变量里有 AIPM_SIGNING_KEY 的，它优先。
 import { useEffect, useState } from "react";
 import { errorText, type EngineApi } from "../../engine/api";
@@ -9,6 +9,8 @@ import { approverWithKey, canText, isApproverName, keySourceText, setupArgv, sig
 import { CheckRow, ErrorLine, ResultBox } from "./parts";
 
 const SCOPE = "config:my-key";
+/** 工作台自己的密钥的文件名（core/src/identity.rs 的 KEY_FILE） */
+const WORKBENCH_KEY = "aipm_workbench_ed25519";
 
 /** 公钥注释里 @ 前面的部分当默认的名字（me@laptop → me），不合规就空着让人填。 */
 function nameFrom(comment: string): string {
@@ -101,13 +103,16 @@ export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChange
   const line = signingLine(signing, keyInfo);
   const inUse = picked && keyInfo?.stored === picked.key_path;
   return (
-    <div className="my-key">
-      {connect && <p className="small muted">人的动作（批准、退回、回答……）都用你的 SSH 密钥签名。选你的私钥文件：客户端只记下它的位置、读它旁边的 .pub，不读私钥。</p>}
+    <div className="my-key" id="my-key">
+      {connect && <p className="small muted">人的动作（批准、退回、回答……）都用你的 SSH 密钥签名。没有选过的，工作台自动准备一把，所有项目共用。想用自己的，在下面选私钥文件：工作台只记下它的位置、读它旁边的 .pub，不读私钥。</p>}
       <CheckRow tone={line.tone} text={line.text} detail={line.detail} />
       {keyInfo?.path && (
         <p className="small muted">
           现在用的：<code>{keyInfo.path}</code>（{keySourceText(keyInfo)}）
         </p>
+      )}
+      {keyInfo?.path?.endsWith(`/${WORKBENCH_KEY}`) && (
+        <p className="small muted">这把是工作台生成的，没有口令：以你的身份运行的别的程序也能读到它。介意的话，换成一把有口令、放在 ssh-agent 里的密钥。</p>
       )}
       {overridden && keyInfo?.stored && <p className="small tone-warn">设置里选的 {keyInfo.stored} 现在不生效：环境变量优先。</p>}
       <div className="key-picker">

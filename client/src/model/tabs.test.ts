@@ -43,6 +43,7 @@ describe("标签页", () => {
 
   it("每种标签页的 key", () => {
     expect(tabKey({ kind: "candidates" })).toBe("candidates");
+    expect(tabKey({ kind: "candidate", id: "CAND-0001" })).toBe("candidate:CAND-0001");
     expect(tabKey({ kind: "item", key: "reminder:SIG-1" })).toBe("item:reminder:SIG-1");
   });
 });

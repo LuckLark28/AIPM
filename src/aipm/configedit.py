@@ -23,19 +23,24 @@ from pathlib import Path
 import yaml
 
 from . import signing
-from .repo import STAGES, AipmError, Project, git, git_show, parse_yaml
+from .repo import STAGES, AipmError, Project, git, git_show, parse_yaml, read_jsonl
 
-KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
-        "isolation.session.replace_claude_sandbox", "agents.env")
-SCALARS = ("base_branch", "agents.command", "commands.test", "isolation.mode", "isolation.session.replace_claude_sandbox")
+KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test", "commands.test_report", "commands.mutation",
+        "test_evidence.mutation", "isolation.mode", "isolation.session.replace_claude_sandbox", "agents.env")
+SCALARS = ("base_branch", "agents.command", "commands.test", "commands.test_report", "test_evidence.mutation", "isolation.mode",
+           "isolation.session.replace_claude_sandbox")
 WHAT = {"base_branch": "主干分支", "approvals.approvers": "审批人", "agents.command": "Agent 启动命令", "commands.test": "项目的测试命令",
+        "commands.test_report": "只跑登记的测试、把逐个用例的结果写成 JUnit XML 的命令（{tests}、{report}；V7 用它，没有配置时 V7 不通过）",
+        "commands.mutation": "项目的变异检查命令（这里只读）",
+        "test_evidence.mutation": "没有配置变异检查时（required：新增的函数的测试不算证据，V7 不通过；off：明确放弃这一项核对）",
         "isolation.mode": "操作系统级的隔离用不上时（required：不运行；warn：照常运行，写明没有隔离）",
         "isolation.session.replace_claude_sandbox": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替",
         "agents.env": "会话还能拿到的环境变量（名字，或以 * 结尾的前缀；只是名字，值在运行调度器的环境里）"}
 # agents.env 里的一个名字（aipm config env add|remove）：环境变量的写法，大写字母、数字和下划线
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 # 只能取这几个值的项（isolation.py 的 MODES 和 replace_claude_sandbox 的 true/false）。true/false 写成 YAML 的布尔值
-CHOICES = {"isolation.mode": ("required", "warn"), "isolation.session.replace_claude_sandbox": ("true", "false")}
+CHOICES = {"test_evidence.mutation": ("required", "off"), "isolation.mode": ("required", "warn"),
+           "isolation.session.replace_claude_sandbox": ("true", "false")}
 BOOLEANS = ("isolation.session.replace_claude_sandbox",)
 KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
              "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
@@ -760,6 +765,24 @@ def update(project: Project, name: str, key: str | None, can: list[str] | None, 
     after = [merged if x is found else x for x in current]
     _keep_someone_who_approves(current, after, name)
     write(project, update_approver(text, name, changes))
+    return entry
+
+
+def rename(project: Project, name: str, new: str) -> dict:
+    """改审批人的名字。只在这个名字还没签过任何东西时可以：签名是按名字核对的，改了名，以前签的批准和记录就都核对不过。"""
+    text = _read_text(project)
+    current = _approvers(text)
+    found = next((x for x in current if isinstance(x, dict) and x.get("name") == name), None)
+    if found is None:
+        raise AipmError(f"审批人名单里没有 {name}。")
+    entry = validate_approver({**found, "name": new, "can": found.get("can") or ["all"]})
+    if any(isinstance(x, dict) and x.get("name") == entry["name"] for x in current):
+        raise AipmError(f"审批人 {entry['name']} 已经登记过了，换一个名字。")
+    signed = sum(1 for e in read_jsonl(project.state_root / "audit" / "human.jsonl") if e.get("by") == name)
+    if signed:
+        raise AipmError(f"{name} 已经签过 {signed} 次，不能改名：签名按名字核对，改了名以前的批准就都核对不过。"
+                        "要用别的名字，另外登记一个审批人，原来的留着。")
+    write(project, remove_approver(add_approver(text, entry), name))
     return entry
 
 

@@ -7,7 +7,7 @@
   "unrecorded_before": {},
   "events": [
     {
-      "at": "2026-12-09T15:17:44Z",
+      "at": "2026-12-09T16:47:04Z",
       "type": "created",
       "change": "CHG-0005",
       "actor": {
@@ -22,11 +22,11 @@
       "title": "命令行的 count 子命令改名为 words",
       "origin": "human",
       "cmd": "aipm new",
-      "op": "0f0298f6",
+      "op": "9945ed8b",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:44Z",
+      "at": "2026-12-09T16:47:05Z",
       "type": "gates",
       "change": "CHG-0005",
       "actor": {
@@ -35,7 +35,7 @@
       "stage": "plan",
       "purpose": "submit",
       "passed": true,
-      "commit": "06d7e226707a63a7fd42a3d5c82e52a979100b8b",
+      "commit": "1f05a050884938c7e561327f7bfb83d2db1c3238",
       "results": [
         {
           "id": "G0",
@@ -55,7 +55,7 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.103
+          "seconds": 0.089
         },
         {
           "id": "P1",
@@ -75,15 +75,15 @@
       ],
       "refs": {
         "commits": [
-          "06d7e226707a63a7fd42a3d5c82e52a979100b8b"
+          "1f05a050884938c7e561327f7bfb83d2db1c3238"
         ]
       },
       "cmd": "aipm submit",
-      "op": "71e60620",
+      "op": "e3537fdf",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:44Z",
+      "at": "2026-12-09T16:47:05Z",
       "type": "transition",
       "change": "CHG-0005",
       "actor": {
@@ -101,7 +101,7 @@
         "state": "awaiting_approval"
       },
       "cmd": "aipm submit",
-      "op": "71e60620",
+      "op": "e3537fdf",
       "v": 2
     }
   ]

@@ -73,6 +73,13 @@ describe("左栏分组（边界）", () => {
     expect(new Set(g.waiting.map((e) => e.id)).size).toBe(2);
   });
 
+  it("从左栏点哪一件事就带上哪一件；逾期的复盘开评审页", () => {
+    const box: Inbox = { ...inbox, items: [inbox.items[0], { ...inbox.items[0], type: "postmortem_overdue", key: "postmortem_overdue:CAND-0003", change_id: null, detail: { candidate_id: "CAND-0003" } }] };
+    const g = buildGroups(box, changes, []);
+    expect(g.waiting[0].item).toBe(inbox.items[0].key);
+    expect(g.waiting[1].ref).toEqual({ kind: "candidate", id: "CAND-0003" });
+  });
+
   it("开发中显示任务进度，等重新审查的写明", () => {
     const g = buildGroups(null, [
       mk({ change_id: "CHG-1", stage: "develop", state: "in_progress", tasks: { "T-01": { status: "done" }, "T-02": { status: "in_progress" } } }),

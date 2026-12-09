@@ -12,7 +12,7 @@ interface Props {
   error: string | null;
   /** 讨论窗格；没有可讨论的对象时 null */
   discussion?: ReactNode;
-  /** 打开的是草稿：没有流转记录 */
+  /** 打开的是草稿、新需求建议：没有流转记录 */
   isDraft?: boolean;
 }
 
@@ -32,7 +32,7 @@ export default function RightColumn({ collapsed, onToggle, events, hasChange, er
         {!discussion && (
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <h2>最近动态</h2>
-            <p className="small muted">{isDraft ? "草稿还没有流转记录。" : "这个需求的流转记录，新的在上面。"}</p>
+            <p className="small muted">{isDraft ? "还没有流转记录。" : "这个需求的流转记录，新的在上面。"}</p>
           </div>
         )}
         <button className="rail-btn" onClick={onToggle} aria-label="收起右栏" title="收起右栏">

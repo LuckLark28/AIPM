@@ -1,8 +1,8 @@
 {
   "opened": {
     "type": "opened",
-    "at": "2026-12-09T15:17:51.662Z",
-    "discussion": "59ad1a5c3b7f",
+    "at": "2026-12-09T16:47:11.808Z",
+    "discussion": "0950ed4f2b7c",
     "target": "D-0001",
     "kind": "draft",
     "role": "planner",
@@ -12,13 +12,13 @@
     "draft": "D-0001",
     "cwd": "/demo/textkit/.aipm/drafts/D-0001",
     "protocol": "aipm-discuss/1",
-    "session": "08dccc9f-49d1-4f2a-b97d-a6baad3750b9",
+    "session": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
     "resumed": false,
     "fresh_reason": "first",
     "cache_ttl": "1h",
     "turn_minutes": 15.0,
     "idle_minutes": 60.0,
-    "expires_at": "2026-12-09T16:17:51Z",
+    "expires_at": "2026-12-09T17:47:11Z",
     "guarded": true,
     "isolation": "legacy",
     "spent_usd": 0.0,
@@ -29,39 +29,39 @@
   "turn": [
     {
       "type": "accepted",
-      "at": "2026-12-09T15:17:51.665Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:11.810Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
-      "sent_at": "2026-12-09T15:17:51.665Z"
+      "sent_at": "2026-12-09T16:47:11.809Z"
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.780Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:11.871Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 1,
-      "arrived_at": "2026-12-09T15:17:51.780Z",
+      "arrived_at": "2026-12-09T16:47:11.871Z",
       "kind": "system",
       "text": "init",
       "data": {
         "type": "system",
         "subtype": "init",
-        "session_id": "08dccc9f-49d1-4f2a-b97d-a6baad3750b9"
+        "session_id": "547e3830-ac5b-481e-b2a6-a8a48e860aed"
       }
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.781Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:11.926Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 2,
-      "arrived_at": "2026-12-09T15:17:51.781Z",
+      "arrived_at": "2026-12-09T16:47:11.926Z",
       "kind": "text",
       "text": "（假 agent，演示用）收到第 1 条：“运营同事想把词频统计放进表格里做图，现在只能在终端里看、手工抄。希望能导出成 C……”。",
       "data": {
         "type": "assistant",
         "message": {
-          "id": "msg_08dccc9f_1_1",
+          "id": "msg_547e3830_1_1",
           "content": [
             {
               "type": "text",
@@ -82,17 +82,17 @@
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.834Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:11.978Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 3,
-      "arrived_at": "2026-12-09T15:17:51.834Z",
+      "arrived_at": "2026-12-09T16:47:11.978Z",
       "kind": "tool",
       "text": "Edit",
       "data": {
         "type": "assistant",
         "message": {
-          "id": "msg_08dccc9f_1_2",
+          "id": "msg_547e3830_1_2",
           "content": [
             {
               "type": "tool_use",
@@ -116,17 +116,17 @@
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.936Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:12.030Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 4,
-      "arrived_at": "2026-12-09T15:17:51.936Z",
+      "arrived_at": "2026-12-09T16:47:12.030Z",
       "kind": "text",
       "text": "已把问题、依据、成功标准 SC-1 和假设写进左边的需求文档。改动小、不新增验收标准，我建议 minor 通道。你看一下，没问题就可以交给引擎。",
       "data": {
         "type": "assistant",
         "message": {
-          "id": "msg_08dccc9f_1_3",
+          "id": "msg_547e3830_1_3",
           "content": [
             {
               "type": "text",
@@ -147,11 +147,11 @@
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.987Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:12.136Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 5,
-      "arrived_at": "2026-12-09T15:17:51.987Z",
+      "arrived_at": "2026-12-09T16:47:12.136Z",
       "kind": "raw",
       "text": null,
       "data": {
@@ -163,11 +163,11 @@
     },
     {
       "type": "output",
-      "at": "2026-12-09T15:17:51.987Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:12.137Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "seq": 6,
-      "arrived_at": "2026-12-09T15:17:51.987Z",
+      "arrived_at": "2026-12-09T16:47:12.137Z",
       "kind": "result",
       "text": "假 agent 演示完",
       "data": {
@@ -177,7 +177,7 @@
         "total_cost_usd": 0.01,
         "num_turns": 1,
         "is_error": false,
-        "session_id": "08dccc9f-49d1-4f2a-b97d-a6baad3750b9",
+        "session_id": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
         "usage": {
           "input_tokens": 3,
           "cache_read_input_tokens": 0,
@@ -191,17 +191,17 @@
     },
     {
       "type": "turn_done",
-      "at": "2026-12-09T15:17:52.043Z",
-      "discussion": "59ad1a5c3b7f",
+      "at": "2026-12-09T16:47:12.200Z",
+      "discussion": "0950ed4f2b7c",
       "message_id": "c1",
       "ok": true,
       "exit": 0,
       "timed_out": false,
       "interrupted": false,
-      "sent_at": "2026-12-09T15:17:51.665Z",
-      "first_output_at": "2026-12-09T15:17:51.780Z",
-      "last_output_at": "2026-12-09T15:17:51.987Z",
-      "ended_at": "2026-12-09T15:17:52.038Z",
+      "sent_at": "2026-12-09T16:47:11.809Z",
+      "first_output_at": "2026-12-09T16:47:11.871Z",
+      "last_output_at": "2026-12-09T16:47:12.137Z",
+      "ended_at": "2026-12-09T16:47:12.193Z",
       "seconds": 0,
       "cost_usd": 0.01,
       "usage": "read",
@@ -226,15 +226,15 @@
         "write_5m": 0,
         "write_1h": 3600,
         "requests": 3,
-        "first_request_at": "2026-12-09T15:17:51.781Z",
-        "last_request_at": "2026-12-09T15:17:51.936Z",
+        "first_request_at": "2026-12-09T16:47:11.926Z",
+        "last_request_at": "2026-12-09T16:47:12.030Z",
         "request_at": [
-          "2026-12-09T15:17:51.781Z",
-          "2026-12-09T15:17:51.834Z",
-          "2026-12-09T15:17:51.936Z"
+          "2026-12-09T16:47:11.926Z",
+          "2026-12-09T16:47:11.978Z",
+          "2026-12-09T16:47:12.030Z"
         ]
       },
-      "session": "08dccc9f-49d1-4f2a-b97d-a6baad3750b9",
+      "session": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
       "resumed": false,
       "charged_usd": 0.01,
       "outbox": []

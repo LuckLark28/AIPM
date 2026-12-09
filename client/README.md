@@ -19,7 +19,7 @@
 - **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康是下一批。
 - **调度器在不在运行**（第 7 节）现在也看定时任务：没装、没加载、被停用时左栏写“调度器没有在运行”，横幅上有“去设置”。
 
-第四批（现在）是讨论、新建需求和草稿，以及接入时的 Claude Code 命令和隔离：
+第四批是讨论、新建需求和草稿，以及接入时的 Claude Code 命令和隔离：
 
 - **和 AI 讨论**（设计第 5 节、3.2、9.3；画布 Main 的右栏）：右栏上面是讨论，下面是流转记录。能不能讨论、和哪个角色、是不是只读，看引擎给的 `discuss`（`status --json`），开不了时写引擎给的原因；卡片上的“先和 AI 讨论”展开右栏、光标放进输入框。第一次发送时运行 `aipm discuss <变更|草稿> --json`，这个进程一直开着：人说的话一行一个 JSON 写进它的标准输入，它的输出一行一行地作为事件到界面，AI 的回答一段一段出现，用到工具时写“AI 在用 Edit：spec.md”，每一轮结束写用时、花费、第一次请求的缓存读写；“停下这一轮”“结束讨论”。暂停在开发、发布阶段的讨论是只读的（标题写“AI 只看不改”，标着“只读”）。讨论开着时卡片上写明批准、回答等要先结束讨论；引擎拒绝时照样显示它的原话。讨论开始时记下文档的样子，AI 改过的块在中栏标“AI 刚改的”，文档标题旁有“看改动 · N 处”（文件变了监听会刷新）。切走、收起右栏、重新加载界面都不丢：讨论在命令层开着，重开时从引擎的讨论记录（`.aipm/agents/discussions/<对象>.jsonl`）补上之前说过的话。“不接着上次的会话”加 `--new`。
 - **新建需求**（3.1、9.6；画布 NewChange）：左栏的“＋ 新建需求”。填标题、选来源（直接描述，或上传一份已有的需求文档）、先按哪条通道放模板，点了运行 `aipm draft new`，打开草稿，把描述（或者文档全文加一句“请整理成 intent.md”）作为第一条消息发给 AI。
@@ -27,7 +27,16 @@
 - **启动 AI 的命令**（接入的第 2 步、设置）：找 claude，给出一条现成的命令，“用这条命令”写进项目（`aipm config set agents.command`），见下面“Claude Code 的命令”。
 - **隔离**（接入的第 3 步、设置）：`isolation.mode`（用不上就不运行 / 照常运行）、`isolation.session.replace_claude_sandbox`（由引擎的隔离代替 Claude Code 自己的命令沙箱）两个开关，推荐（生产）配置是前者 required、后者 true，没按推荐时有“按推荐设置”；设置里旁边显示最近一次隔离自检的结果。
 
-开发、上线、维护的面板和系统健康、完整的流转历史、新需求建议的评审页，系统通知（9.8）、打包的按钮仍然显示但不可点（提示“下一批实现”）。“提交并批准”（`plan_discussion` 事项）也还没做。引擎拒绝时（检查没通过、状态不对、签名不了、讨论开着）卡片上显示它的原话，客户端不自己判断能不能做。
+第五批（现在）让 `aipm inbox` 给出的每一种待办都能在客户端里处理，并且自动准备签名：
+
+- **一个需求有几件事**：每件一张卡片，各有各的按钮；从左栏点哪一件就滚到哪一张。
+- **发布**（3.6）：发布审核单（`aipm deploy show`：提交、三条命令、最近一次 R1–R5 和回滚演练），批准发布 / 退回修改；执行发布 / 撤回确认；回滚之后再发布一次 / 退回；“更多操作”里手动回滚。见下面“发布和回滚”。
+- **需求讨论**：提交并批准（先 `submit`，通过了再 `approve`）。**测试争议**：三种裁决。**上线评估**：每条成功标准写结论和依据。**提醒、事故**：写理由忽略；事故对应到线上的发布时可以回滚。
+- **新需求建议**（3.9）：评审页（需求文档、自动检查、待定问题、来源、和 AI 讨论），批准、否决、合并到另一条；列表上可以勾几条一起批准或否决。逾期的复盘也在这里处理。
+- **签名自动准备**：见下面“签名”。
+- **测试证据的两项配置**（接入的第 2 步、设置）：逐个用例的测试命令 `commands.test_report`，和没有变异检查命令时要不要放弃那项核对 `test_evidence.mutation`。没配的话，新增函数的需求都会停在开发的检查 V7。放弃核对只由人点。
+
+系统健康、完整的流转历史、系统通知（9.8）、打包仍然没有做，按钮不可点（提示“还没做”）。引擎拒绝时（检查没通过、状态不对、签名不了、讨论开着）卡片上显示它的原话，客户端不自己判断能不能做。
 
 ## 目录
 
@@ -38,6 +47,7 @@
 | `src-tauri/core/` | 命令层的核心，不依赖 Tauri：调用引擎和只读、写两张白名单、签名密钥从哪里来（`engine.rs`）、讨论的进程（`discuss.rs`）、找 claude 和推荐的命令（`claude.rs`）、Claude 登录令牌存进钥匙串（`keychain.rs`）、读项目文件和人选的需求文档（`files.rs`）、最近打开的项目（`recent.rs`）、监听哪些目录和去抖（`watch.rs`）、客户端自己的设置（`settings.rs`）、读签名密钥旁边的公钥（`keys.rs`）、定时任务和启动脚本（`schedule.rs`） |
 | `src-tauri/src/` | Tauri 那一层，只做转接：命令（`lib.rs`）、文件监听（`watch.rs`，用 notify） |
 | `scripts/make_fixtures.py` | 生成样例数据 |
+| `scripts/e2e_seed.py` | 给端到端检查准备一个全新的项目和草稿的内容 |
 | `scripts/fake_discuss.py` | 示例项目用的假讨论 agent（照 Claude Code 的 stream-json 一行一行地输出，草稿上第一轮把需求文档写好） |
 
 ## 开发
@@ -80,6 +90,16 @@ pnpm tauri dev
 
 前两样在时，设置里选的不生效，界面上写明。从 Finder 打开的应用读不到 shell 里的环境变量，所以一般用第 3 样。
 
+**没选过密钥时自动准备**（`src-tauri/core/src/identity.rs`，Tauri 命令 `prepare_signing`）。接入时 `aipm init` 之后、打开已经接入的项目而签名用不了时运行：
+
+1. 上面三样都没有时，用工作台自己的密钥 `~/.ssh/aipm_workbench_ed25519`，所有项目共用。没有就生成：`/usr/bin/ssh-keygen -t ed25519 -N "" -C "AIPM Workbench" -f <路径>`；一对都在就接着用；只有一半就停下说明，不覆盖已有的文件。放在 `~/.ssh` 是因为引擎的隔离默认挡住这个目录（`isolation.DEFAULT_SECRETS`），定时任务没有 `AIPM_SIGNING_KEY`，放在别处挡不住。`settings.json` 里只存路径。
+2. 项目**没有审批人**时用 `aipm config approver add … --can all` 登记。名字取 `git config user.name`，改成引擎认的写法，用不了就是 `owner`；在设置的审批人名单里可以改（`aipm config approver rename`，签过名的名字引擎不让改）。
+3. 项目**已经有审批人**、这把密钥不在里面：不生成、不登记，页面顶上提示，由人点“把我加为审批人”或者选别的密钥。示例项目就是这样，它自己的密钥在 `<示例项目目录>-bin/approver-key`。
+
+做过什么（密钥在哪里、登记的名字）在页面顶上写明；没做成的有“重试”。几处同时触发时用应用配置目录下的 `signing.lock` 排队，重复运行不会多登记。签名好了提示自己消失，不用重启。
+
+自动的只有准备：有记录的签名只在人点了操作时产生。`doctor signing` 会用密钥试签一段不记录的内容，所以只在打开项目、签名用不了、设置改了、操作失败之后运行。定时任务、plist、启动脚本和 AI 会话都拿不到密钥和它的路径。生成的密钥没有密码，以你的身份运行的别的程序读得到它，设置里写明了。
+
 在界面上选密钥：选私钥文件（`选择文件…` 从 `~/.ssh` 开始，也可以直接写路径）。客户端**不读私钥**，只确认文件在，读它旁边的 `<路径>.pub`（也可以直接选 `.pub`，这时私钥是去掉 `.pub` 的那个），显示公钥的类型和最后几位，在审批人名单里找这把公钥：登记过的显示是谁，点“用这把密钥签名”；没登记的填名字，“登记并用它签名”运行 `aipm config approver add --name <名字> --public-key <公钥那一行> --can all`，做成之后再存路径。存的只有私钥的路径，写命令运行时作为 `AIPM_SIGNING_KEY=<路径>` 交给引擎；只读命令和定时任务都不带。
 
 签名能不能用由 `aipm doctor signing` 判断（只读：用这把密钥签一段不记录的内容，再按 `aipm.yaml` 的审批人名单核对是谁，什么都不写）。签名不了时引擎报错，卡片上显示它的原话。
@@ -88,7 +108,7 @@ pnpm tauri dev
 
 `src-tauri/core/src/engine.rs` 里有两张，别的子命令、别的选项、格式不对的编号一律拒绝，引擎不会被启动。参数直接交给进程，不经过 shell，最后都加 `--json`。
 
-**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`。后三条是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。
+**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`。后三条是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。
 
 **写**（`WRITE`，Tauri 命令 `engine_act`）：每条命令只有下面这几种写法，顺序固定。`CHG-n` 这样的编号按种类核对格式；自由文字（理由、回答）只能出现在 `--reason`、`--text` 后面，去掉首尾空白后不能是空的，最多 4000 字，不能有换行和制表以外的控制字符，交给引擎时写成一个参数 `--reason=<文字>`，以 `-` 开头也不会被当成选项。
 
@@ -115,6 +135,17 @@ pnpm tauri dev
 | 丢弃草稿 | `draft discard D-n` |
 | 创建并批准（交给引擎） | `new --draft D-n`，或 `new --draft D-n --lane minor\|feature\|critical --reason <文字>` |
 | 加进 agents.env / 从 agents.env 去掉 | `config env add\|remove CLAUDE_CODE_OAUTH_TOKEN`（只放行这一个名字） |
+| 提交需求 | `submit --change CHG-n` |
+| 执行发布 | `deploy run --change CHG-n` |
+| 手动回滚 | `rollback run --change CHG-n --reason <文字>` |
+| 裁决测试争议 | `cr arbitrate CR-n --change CHG-n --verdict code_wrong\|test_wrong [--cite <文字>]… --reasoning <文字>`，或 `… --verdict spec_ambiguous --retarget tech-plan\|contract\|spec [--cite <文字>]… --reasoning <文字>` |
+| 记录评估的结论 | `outcome set SC-n met\|not_met --change CHG-n --note <文字>` |
+| 忽略提醒、误报的事故 | `signal dismiss SIG-n --reason <文字>` |
+| 批准新需求建议 | `candidate approve CAND-n…`，或一条加 `--lane minor\|feature\|critical --reason <文字>` |
+| 否决 / 合并新需求建议 | `candidate reject CAND-n --reason <文字>`、`candidate merge <留下的 CAND-n> <并进去的 CAND-n>` |
+| 回答新需求建议的待定问题 | `open-question resolve <编号> --candidate CAND-n --text <文字>`，或 `… --option <1–99>` |
+| 改审批人的名字 | `config approver rename --name <名字> --to <名字>` |
+| 测试证据 | `config set commands.test_report <一行文字>`、`config set test_evidence.mutation required\|off` |
 | 隔离的两个开关 | `config set isolation.mode required\|warn`、`config set isolation.session.replace_claude_sandbox true\|false` |
 
 第四批的只读加了两条，编号是子命令后面的一个位置参数（前缀固定）：`draft show D-n`、`draft check D-n [--lane minor|feature|critical]`（不能交时退出码 1，输出照样是 JSON，算答案）。草稿的标题一行、不空、最多 200 字、没有控制字符，交给引擎时写成一个参数 `--title=<标题>`。`new --draft` 做了一半时退出码是 2，但标准输出是带 `"partial": true` 的 JSON（停在哪一步、接下来的命令），这时按结果否定交回输出；别的退出码 2 照旧算出错。
@@ -185,7 +216,16 @@ macOS 上会话在隔离里刷新不了钥匙串里的 Claude 登录（[isolatio
 
 ### 时限
 
-只读命令 60 秒，写命令 5 分钟，超过就停掉进程，卡片上写明超时。讨论的一轮和空闲由引擎自己限时（`agents.discussion.turn_minutes` 默认 15、`idle_minutes` 默认 60），到了就打断或关闭；客户端另有一道保险：开讨论之后 2 分钟还没有任何输出，或者打开之后比引擎的两个时限都长出 5 分钟还没有输出，就当它卡住了，先发 `end` 请引擎收尾，20 秒内没退出才结束进程。“结束讨论”、换项目、关窗口也是先发 `end`（引擎打断进行中的一轮、记账、清标记），客户端退出时标准输入关上，引擎读到 EOF 一样结束。写命令本身不等 AI（批准后的重新审查由调度器另外启动审查者，`approve` 记下签名就返回，示例项目上一秒左右），但批准、恢复、自动检查会重新运行闸门（项目配置的检查命令可能要跑一阵），签名可能要等 ssh-agent 确认，所以留得长一些。命令在 Rust 的后台线程里运行，界面不会卡住：运行中的按钮写“正在……”，同一个需求的别的按钮先不可点，别的需求照常能看能点；切到别的标签页再回来，还看得到正在运行和上一次的结果。
+只读命令 60 秒，写命令 5 分钟，超过就停掉进程，卡片上写明超时。会重新运行闸门的写命令（`check`、`approve`、`submit`、`resume`、`new`、`candidate approve`）是 90 分钟：发布前的检查要跑全部测试和回滚演练，引擎给它们各 30 分钟。`deploy run`、`rollback run` 没有时限，见“发布和回滚”。讨论的一轮和空闲由引擎自己限时（`agents.discussion.turn_minutes` 默认 15、`idle_minutes` 默认 60），到了就打断或关闭；客户端另有一道保险：开讨论之后 2 分钟还没有任何输出，或者打开之后比引擎的两个时限都长出 5 分钟还没有输出，就当它卡住了，先发 `end` 请引擎收尾，20 秒内没退出才结束进程。“结束讨论”、换项目、关窗口也是先发 `end`（引擎打断进行中的一轮、记账、清标记），客户端退出时标准输入关上，引擎读到 EOF 一样结束。写命令本身不等 AI（批准后的重新审查由调度器另外启动审查者，`approve` 记下签名就返回，示例项目上一秒左右），但批准、恢复、自动检查会重新运行闸门（项目配置的检查命令可能要跑一阵），签名可能要等 ssh-agent 确认，所以留得长一些。命令在 Rust 的后台线程里运行，界面不会卡住：运行中的按钮写“正在……”，同一个需求的别的按钮先不可点，别的需求照常能看能点；切到别的标签页再回来，还看得到正在运行和上一次的结果。
+
+### 发布和回滚
+
+`deploy run` 和 `rollback run` 会动线上：
+
+- 只从各自的确认框里发出，写明提交、要运行的命令、失败会怎样。点确认时再读一次审核单，提交或命令变了就重新问。没有自动运行，没有自动重试。
+- 客户端不停掉它们：没有时限，引擎自成一个进程组，输出写进文件，切标签页、重新加载界面、关掉应用都不影响它。时限由引擎管：发布、发布后检查、回滚每一步最多 1 小时（`release.STEP_TIMEOUT`）。
+- 引擎运行期间在 `.aipm/` 里留一个标记，`status --json` 的 `release_run` 说正在发布、正在回滚，还是中断了（进程没了、也没有记下结果）。重新打开应用时按它显示。运行期间引擎拒绝再次发布、回滚，以及撤回、暂缓、退回阶段、废弃。
+- 电脑关机、断电会让它停在一半。重新打开后卡片写明“中断了”，线上是什么状态要人去确认，再决定重新执行还是回滚。
 
 ## 测试
 
@@ -213,6 +253,14 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_DISCUSS_TARGET=D-0001 WORK
   [WORKBENCH_DISCUSS_FRESH=1] [WORKBENCH_DISCUSS_INTERRUPT=1] cargo test -- --ignored --nocapture discuss_on_a_project
 ```
 
+一个人从接入走到发布成功（临时的 HOME、真的 `ssh-keygen`、假 agent、本地的发布脚本，大约一分钟；`E2E_KEEP=<新目录>` 留下项目）：
+
+```sh
+cargo test -- --ignored --nocapture one_person_from_connect
+```
+
+它照界面的写法接入、自动准备签名、写草稿、创建并批准，用定时任务那样的环境运行 `dispatch`，再处理出现的每一件待办，直到 `deploy run` 成功。全程 `aipm.yaml` 没有提交到主干。项目由 `client/scripts/e2e_seed.py` 准备。
+
 示例项目的讨论用假 agent（`make_fixtures.py` 写进 `agents.discussion.command`），不花钱。
 
 示例项目的签名密钥在 `<示例项目目录>-bin/approver-key`。也可以用 `WORKBENCH_SIGNING_KEY=<密钥>` 代替 `AIPM_SIGNING_KEY`，这时走的是“设置里选的密钥”那条路。`act_script` 里只读白名单里的命令（`init --check`、`config get`、`doctor signing`）照只读的方式运行，所以接入的整个流程可以写在一个文件里：在一个临时的 Git 仓库上依次 `["init","--check"]`、`["init"]`、`["config","approver","add",…]`、`["doctor","signing"]`、`["config","set",…]`……
@@ -227,7 +275,7 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_DISCUSS_TARGET=D-0001 WORK
 .venv/bin/python client/scripts/make_fixtures.py --dir "$TMPDIR/aipm-workbench-demo"
 ```
 
-它借用 `scripts/run_scenario.py` 的场景（示例库 textkit、假 agent、脚本扮演人）建一个示例项目，停在几个有事等人的位置：一个走完上线的需求、功能方案等批准、designer 上报的问题、AI 在写功能方案、需求等批准、暂缓、废弃、一条新需求建议、一份草稿。讨论用假的讨论 agent（`scripts/fake_discuss.py`）：草稿 D-0001 上聊一轮（它把简版需求文档写好，草稿可以交给引擎），CHG-0002 上聊一轮（只回话）；存下草稿的 `draft show`、三个通道的 `draft check`，和两次讨论的第一轮（`discuss-<对象>.json`）。然后运行客户端用到的只读命令（等批准的变更再加 `open-question list` 和 `check`），把输出和会读到的文档（`status` 的 `docs` 说在哪里）存进 `src/mock/fixtures/`（项目路径换成 `/demo/textkit`，本机的 Python 和仓库路径也换掉）。项目已经建好、只想重新存输出时加 `--capture-only`。
+它借用 `scripts/run_scenario.py` 的场景（示例库 textkit、假 agent、脚本扮演人）建一个示例项目，停在几个有事等人的位置：一个走完上线的需求、功能方案等批准、designer 上报的问题、AI 在写功能方案、需求等批准、暂缓、废弃、一条新需求建议、一份草稿。讨论用假的讨论 agent（`scripts/fake_discuss.py`）：草稿 D-0001 上聊一轮（它把简版需求文档写好，草稿可以交给引擎），CHG-0002 上聊一轮（只回话）；存下草稿的 `draft show`、三个通道的 `draft check`，和两次讨论的第一轮（`discuss-<对象>.json`）。然后运行客户端用到的只读命令（等批准的变更再加 `open-question list` 和 `check`，新需求建议加 `candidate show`，发布过的变更加 `deploy show`），把输出和会读到的文档（`status` 的 `docs` 说在哪里）存进 `src/mock/fixtures/`（项目路径换成 `/demo/textkit`，本机的 Python 和仓库路径也换掉）。项目已经建好、只想重新存输出时加 `--capture-only`。
 
 接入流程的样例（`connect-*.json`）另外做：在一个临时的新 Git 仓库（路径换成 `/demo/new-project`）和临时密钥上照工作台的写法走一遍接入，存下 `init --check`、`init`、`doctor signing`、`config get`、`doctor isolation` 的输出。只重做这几个时加 `--connect-only`。浏览器预览里“新建/接入项目”打开的就是这个目录，接入、改配置、选密钥、装定时任务都不执行，定时任务的状态是模拟的“还没装”。
 
@@ -248,6 +296,8 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_DISCUSS_TARGET=D-0001 WORK
 界面要的东西引擎没有直接给的，客户端没有自己推断规则，列在这里等引擎补：
 
 第二批补上了两项：`status --json` 的每个变更现在带 `lane_stages`（通道走哪些阶段，读 `lanes.yaml`）和 `docs`（`dir` 是文档所在的目录，相对项目根目录，工作区收掉之后是 null；`files` 是每个阶段的文档文件名，照引擎的 `gates.STAGE_ARTIFACTS`）；`check --json` 带 `approve_after_review`（只差重新审查、批准会请审查者再看一遍时是 `spec`/`plan`，否则 null）。客户端里照抄的规则（`STAGE_DOCS`、两个位置、读 `lanes.yaml`）都删掉了。
+
+第五批给引擎加了：只读的 `aipm deploy show`；`status --json` 的 `release_run` 和发布期间的互斥（`src/aipm/release.py`，测试在 `tests/test_release.py`）；`aipm config approver rename`；`config set/get` 的 `commands.test_report`、`test_evidence.mutation`，和只读的 `commands.mutation`（测试在 `tests/test_config_cmd.py`）。
 
 第四批给 `aipm config set/get` 加了隔离的两个键 `isolation.mode`（required、warn）和 `isolation.session.replace_claude_sandbox`（true、false），只改那一行、保留注释，缺的层级照缩进补上（`src/aipm/configedit.py`，测试在 `tests/test_config_cmd.py`）。别的引擎命令没改。
 

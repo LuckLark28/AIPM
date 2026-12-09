@@ -112,6 +112,76 @@ export interface ChangeStatus {
   /** 通道走哪些阶段（lanes.yaml）；读不到通道定义时 null。旧版引擎没有这一项。 */
   lane_stages?: string[] | null;
   docs?: ChangeDocs;
+  /** 正在执行（或没做完就中断了）的发布、回滚；没有时 null。旧版引擎没有这一项 */
+  release_run?: ReleaseRun | null;
+}
+
+/** 引擎的 release.progress：running 为 true 正在执行；false 没有进程在跑、也没有记下结果（中断了）；null 在另一台机器上，这里判断不了。 */
+export interface ReleaseRun {
+  action: "deploy" | "rollback";
+  running: boolean | null;
+  at: string | null;
+  by: string | null;
+  commit: string | null;
+  host: string | null;
+  pid: number | null;
+}
+
+/** aipm deploy show --change --json：发布审核单（只读，不运行检查）。 */
+export interface ReleaseSheet {
+  change_id: string;
+  stage: string;
+  state: string;
+  commit: string | null;
+  confirmation: { by: string | null; at: string | null; via: string | null; commit: string | null } | null;
+  plan: {
+    summary?: string;
+    deploy?: { command?: string; steps?: string[] };
+    verify?: { command?: string };
+    rollback?: { command?: string; steps?: string[]; data_loss?: string | boolean | null; rehearsal_command?: string | null };
+    [k: string]: unknown;
+  } | null;
+  problem: string | null;
+  size: { files: number; insertions: number; deletions: number } | null;
+  /** 在线上的这一次发布（成功、没被回滚） */
+  live: { commit?: string | null; at?: string | null; by?: string | null; [k: string]: unknown } | null;
+  step_timeout_seconds: number;
+  release_run: ReleaseRun | null;
+}
+
+/** 新需求建议的需求文档（aipm candidate show 的 doc）。 */
+export interface CandidateDoc {
+  state: string;
+  lane: string | null;
+  lane_reason?: string | null;
+  ready: boolean;
+  why_not: string | null;
+  intent?: string | null;
+  check?: DraftCheck | null;
+  success_criteria?: unknown[];
+}
+
+export interface CandidateShow {
+  id: string;
+  title: string;
+  created_at: string;
+  status: string;
+  problem: string | null;
+  proposal: string | null;
+  suggested_lane: string | null;
+  sources: { signal: string; type: string; summary: string }[];
+  related?: { changes?: unknown[]; candidates?: unknown[]; previously_rejected?: unknown[] };
+  decision: { by?: string; at?: string; reason?: string; [k: string]: unknown } | null;
+  doc: CandidateDoc | null;
+}
+
+/** 准备签名身份的结果（src-tauri/core/src/identity.rs 的 Identity）。 */
+export interface SigningIdentity {
+  registration: "added" | "already" | "needs_you" | "off";
+  name: string | null;
+  key_path: string | null;
+  /** 这次新生成的密钥 */
+  generated: boolean;
 }
 
 export interface StatusAll {
@@ -198,11 +268,11 @@ export interface OpenQuestion {
   why_not: string | null;
 }
 
-/** aipm open-question list --change --json */
+/** aipm open-question list --change|--candidate --json */
 export interface OpenQuestionList {
-  change_id: string;
-  stage: string;
-  state: string;
+  change_id?: string;
+  stage?: string;
+  state?: string;
   can_resolve: boolean;
   why_not: string | null;
   questions: OpenQuestion[];
@@ -269,6 +339,10 @@ export interface ConfigGet {
     "approvals.approvers": ConfigItem<Approver[]>;
     "agents.command": ConfigItem<string>;
     "commands.test": ConfigItem<string>;
+    /** 逐个用例的测试命令、变异检查；旧版引擎没有。off 在 YAML 里会读成 false */
+    "commands.test_report"?: ConfigItem<string | null>;
+    "commands.mutation"?: ConfigItem<string | null>;
+    "test_evidence.mutation"?: ConfigItem<string | boolean | null>;
     /** 第四批加的两个开关；旧版引擎没有 */
     "isolation.mode"?: ConfigItem<string | null>;
     "isolation.session.replace_claude_sandbox"?: ConfigItem<boolean | null>;

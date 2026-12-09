@@ -6,10 +6,12 @@ import { useActions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
 import { say, useDiscussion } from "../hooks/useDiscussion";
 import { useProjectData } from "../hooks/useProjectData";
+import { useSigning } from "../hooks/useSigning";
 import { dispatcherView } from "../model/dispatcher";
 import { buildGroups } from "../model/groups";
 import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, type Tab, type TabRef, type TabsState } from "../model/tabs";
-import CandidatesView from "./CandidatesView";
+import CandidatesView, { isCandidate } from "./CandidatesView";
+import CandidateView from "./CandidateView";
 import ChangeView from "./ChangeView";
 import DiscussionPane from "./DiscussionPane";
 import DraftView from "./DraftView";
@@ -18,6 +20,7 @@ import LeftColumn from "./LeftColumn";
 import NewDraftDialog, { type NewDraft } from "./NewDraftDialog";
 import RightColumn from "./RightColumn";
 import SettingsView from "./SettingsView";
+import SigningNotice from "./SigningNotice";
 import TabBar from "./TabBar";
 
 const RIGHT_KEY = "aipm.workbench.rightCollapsed"; // 窗口状态：右栏收起没有
@@ -49,7 +52,11 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
   const changeId = tab?.ref.kind === "change" ? tab.ref.id : null;
   const draftId = tab?.ref.kind === "draft" ? tab.ref.id : null;
   const activeChange = changeId ? data.changes.find((c) => c.change_id === changeId) ?? null : null;
-  const discussion = useDiscussion(engine, project, changeId ?? draftId);
+  const candidateId = tab?.ref.kind === "candidate" ? tab.ref.id : null;
+  const discussion = useDiscussion(engine, project, changeId ?? draftId ?? candidateId);
+  const [settingsChanged, setSettingsChanged] = useState(0);
+  const signing = useSigning(engine, project, true, data.version, settingsChanged + actions.failures, () => void data.refresh());
+  const [focusItem, setFocusItem] = useState<{ item: string; n: number } | null>(null);
   const [focus, setFocus] = useState(0);
   const [newDraft, setNewDraft] = useState(false);
 
@@ -88,6 +95,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
     if (r.kind === "change") return data.changes.find((c) => c.change_id === r.id)?.title ?? r.id;
     if (r.kind === "draft") return data.drafts.find((d) => d.id === r.id)?.title ?? r.id;
     if (r.kind === "candidates") return "新需求建议";
+    if (r.kind === "candidate") return items.find((i) => i.detail?.candidate_id === r.id)?.title ?? r.id;
     if (r.kind === "settings") return "设置";
     return items.find((i) => i.key === r.key)?.title ?? "事项";
   }
@@ -112,6 +120,8 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
           onReview={(s) => setTabs((x) => setReview(x, t.key, s))}
           discussion={discussion}
           onDiscuss={openDiscussion}
+          onSettings={() => setTabs((x) => openTab(x, { kind: "settings" }))}
+          focus={focusItem}
         />
       );
     }
@@ -136,9 +146,29 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         <div className="placeholder">草稿 {r.id} 已经不在了（交给了引擎，或者丢弃了）。</div>
       );
     }
-    if (r.kind === "candidates") return <CandidatesView items={items} />;
-    if (r.kind === "settings") return <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} />;
-    return <ItemView item={items.find((i) => i.key === r.key) ?? null} actions={actions} />;
+    if (r.kind === "candidates") return <CandidatesView items={items} actions={actions} onOpen={(id) => setTabs((x) => openTab(x, { kind: "candidate", id }))} />;
+    if (r.kind === "candidate")
+      return (
+        <CandidateView
+          key={t.key}
+          engine={engine}
+          project={project}
+          id={r.id}
+          items={items}
+          version={data.version}
+          actions={actions}
+          discussion={discussion}
+          onDiscuss={openDiscussion}
+          onBack={() => setTabs((x) => openTab(x, { kind: "candidates" }))}
+          onOpen={(id) => setTabs((x) => openTab(x, { kind: "candidate", id }))}
+          onApproved={(cid) => void data.refresh().then(() => setTabs((x) => openTab(closeTab(x, t.key), { kind: "change", id: cid })))}
+        />
+      );
+    if (r.kind === "settings")
+      return (
+        <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} identity={signing.identity} onChanged={() => setSettingsChanged((n) => n + 1)} />
+      );
+    return <ItemView key={r.key} itemKey={r.key} item={items.find((i) => i.key === r.key) ?? null} actions={actions} />;
   }
 
   const errors = data.errors.map(errorText);
@@ -150,7 +180,10 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         groups={groups}
         activeKey={tabs.active}
         dispatcher={dispatcher}
-        onOpen={(ref) => setTabs((t) => openTab(t, ref))}
+        onOpen={(ref, item) => {
+          setTabs((t) => openTab(t, ref));
+          if (item) setFocusItem((f) => ({ item, n: (f?.n ?? 0) + 1 }));
+        }}
         onSwitchProject={onSwitchProject}
         onNew={() => setNewDraft(true)}
       />
@@ -178,6 +211,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
             )}
           </div>
         )}
+        <SigningNotice signing={signing} onSettings={() => setTabs((t) => openTab(t, { kind: "settings" }))} />
         <TabBar tabs={tabs.tabs} active={tabs.active} title={title} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))} />
         {data.loaded ? body(tab) : <div className="placeholder">正在读取项目……</div>}
       </main>
@@ -186,14 +220,16 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         onToggle={() => setCollapsed(!collapsed)}
         events={history.value}
         hasChange={!!changeId}
-        isDraft={!!draftId}
+        isDraft={!!draftId || !!candidateId}
         error={history.error ? errorText(history.error) : null}
         discussion={
-          (draftId && data.drafts.some((d) => d.id === draftId)) || (activeChange && (activeChange.discuss || discussion.state.entries.length > 0)) ? (
+          (draftId && data.drafts.some((d) => d.id === draftId)) ||
+          (candidateId && (items.some((i) => isCandidate(i) && i.detail?.candidate_id === candidateId) || discussion.state.entries.length > 0)) ||
+          (activeChange && (activeChange.discuss || discussion.state.entries.length > 0)) ? (
             <DiscussionPane
-              key={draftId ?? changeId}
-              kind={draftId ? "draft" : "change"}
-              target={(draftId ?? changeId) as string}
+              key={draftId ?? candidateId ?? changeId}
+              kind={draftId ? "draft" : candidateId ? "candidate" : "change"}
+              target={(draftId ?? candidateId ?? changeId) as string}
               discussion={discussion}
               offer={activeChange?.discuss ?? null}
               focus={focus}

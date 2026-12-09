@@ -352,3 +352,84 @@ def test_scripts_run_through_an_interpreter_must_exist_and_be_committed(deployin
     write_release_plan(deploying, **bash)
     (deploying.work / "scripts/release/rollback.sh").write_text("#!/bin/sh\necho 改过但没提交\n", encoding="utf-8")
     assert "回滚脚本还没有提交：scripts/release/rollback.sh" in r5(deploying)
+
+
+# ---------- 发布正在执行、中断（aipm status --json 的 release_run，aipm deploy show） ----------
+
+def _change(ws):
+    from aipm.repo import Project
+    return Project(ws.root).change(CHG)
+
+
+def _row(ws) -> dict:
+    code, out = ws.run("status", "--change", CHG, "--json")
+    assert code == 0, out
+    found = json.loads(out)
+    return found["changes"][0] if "changes" in found else found[0] if isinstance(found, list) else found
+
+
+def test_only_one_release_runs_at_a_time_and_nothing_else_moves_the_change(deploying):
+    """发布可能要几小时，期间状态一直是 awaiting_release：再运行一次、撤回、暂缓、退回、取消、回滚都被拒绝，什么都不改。"""
+    from aipm import release as rel
+    release(deploying)
+    change = _change(deploying)
+    with rel.executing(change, "bob"):
+        row = _row(deploying)["release_run"]
+        assert (row["action"], row["running"], row["by"]) == ("deploy", True, "bob") and row["commit"]
+        before = deploying.status()
+        for args in (("deploy", "run"), ("reject", "--reason", "x"), ("suspend", "--reason", "x"), ("cancel", "--reason", "x"),
+                     ("regress", "--to", "design", "--reason", "x"), ("rollback", "run", "--reason", "x")):
+            code, out = deploying.run(*args, "--by", "alice")
+            assert code == 2 and "正在发布（bob" in out, (args, out)
+        assert deploying.status() == before and log(deploying) == []
+    assert _row(deploying)["release_run"] is None
+    assert deploying.run("deploy", "run", "--by", "alice")[0] == 0 and log(deploying) == ["deployed"]
+    assert _row(deploying)["release_run"] is None
+
+
+def test_an_interrupted_release_is_reported_until_the_change_moves_on(deploying):
+    from aipm import release as rel
+    release(deploying)
+    change = _change(deploying)
+    with pytest.raises(RuntimeError):
+        with rel.executing(change, "bob"):
+            raise RuntimeError("进程没了")
+    row = _row(deploying)["release_run"]
+    assert (row["action"], row["running"], row["by"]) == ("deploy", False, "bob")
+    assert deploying.run("reject", "--reason", "先查清楚", "--by", "alice")[0] == 0  # 中断了不挡人：撤回、再发布都由人决定
+    assert _row(deploying)["release_run"] is None
+
+
+def test_a_release_that_finished_while_waiting_for_the_lock_is_not_run_again(deploying):
+    from aipm import release as rel
+    from aipm.repo import AipmError
+    release(deploying)
+    change = _change(deploying)
+    assert deploying.run("deploy", "run", "--by", "alice")[0] == 0
+    with pytest.raises(AipmError, match="没有执行发布命令"):
+        with rel.executing(change, "bob"):
+            pytest.fail("不该执行")
+
+
+def test_deploy_show_gives_the_plan_that_will_run_without_changing_anything(deploying):
+    def show():
+        code, out = deploying.run("deploy", "show", "--json")
+        assert code == 0, out
+        return json.loads(out)
+
+    assert deploying.run("submit")[0] == 0
+    before = deploying.status()
+    found = show()
+    assert found["confirmation"] is None and found["live"] is None and found["plan"]["deploy"]["command"]
+    assert found["commit"] == git(deploying.work, "rev-parse", "HEAD").strip() and found["size"]["files"] > 0
+    assert deploying.status() == before
+    assert deploying.run("approve", "--by", "alice")[0] == 0
+    confirmed = show()["plan"]
+    write_release_plan(deploying, deploy={"command": "echo hacked", "steps": ["x"]})  # 确认之后再改：执行的、显示的都还是被确认的
+    found = show()
+    assert found["plan"] == confirmed and found["confirmation"]["by"] == "alice"
+    git(deploying.work, "reset", "--hard", found["commit"])
+    assert deploying.run("deploy", "run", "--by", "alice")[0] == 0
+    assert show()["live"]["commit"] == found["commit"] and show()["size"] is None
+    assert deploying.run("rollback", "run", "--reason", "不对", "--by", "alice")[0] == 0
+    assert show()["live"] is None

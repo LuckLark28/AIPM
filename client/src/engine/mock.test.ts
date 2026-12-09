@@ -12,6 +12,16 @@ describe("mock 引擎", () => {
     expect(mockRun(["open-question", "list", "--change", "CHG-0002"])).toHaveProperty("questions");
   });
 
+  it("新需求建议和发布审核单有存下的结果；批准、发布、准备签名都不执行", async () => {
+    expect(mockRun(["candidate", "show", "CAND-0001"])).toMatchObject({ id: "CAND-0001", doc: { ready: true } });
+    expect(mockRun(["open-question", "list", "--candidate", "CAND-0001"])).toHaveProperty("questions");
+    expect(mockRun(["deploy", "show", "--change", "CHG-0001"])).toMatchObject({ change_id: "CHG-0001", live: { ok: true } });
+    for (const args of [["deploy", "run", "--change", "CHG-0001"], ["rollback", "run", "--change", "CHG-0001", "--reason", "x"], ["candidate", "approve", "CAND-0001"], ["signal", "dismiss", "SIG-0001", "--reason", "x"]])
+      expect(() => mockAct(args)).toThrow(MOCK_WRITE);
+    const { mockEngine, MOCK_PROJECT } = await import("./mock");
+    await expect(mockEngine.prepareSigning(MOCK_PROJECT, true)).rejects.toThrow(MOCK_WRITE);
+  });
+
   it("写命令不执行、不假装成功；自动检查返回存下的结果", () => {
     expect(() => mockAct(["approve", "--change", "CHG-0002"])).toThrow(MOCK_WRITE);
     expect(() => mockAct(["cancel", "--change", "CHG-0002", "--reason", "x"])).toThrow(MOCK_WRITE);

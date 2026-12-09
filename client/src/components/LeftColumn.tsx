@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { ChangeStatus } from "../engine/types";
 import type { DispatcherView } from "../model/dispatcher";
 import type { Groups, ListEntry } from "../model/groups";
-import { NEXT_BATCH, stageName } from "../model/labels";
+import { NOT_YET, stageName } from "../model/labels";
 import { tabKey, type TabRef } from "../model/tabs";
 
 interface Props {
@@ -11,16 +11,17 @@ interface Props {
   groups: Groups;
   activeKey: string | null;
   dispatcher: DispatcherView;
-  onOpen: (ref: TabRef) => void;
+  /** item：等你处理的哪一件事（打开需求之后滚到它的卡片） */
+  onOpen: (ref: TabRef, item?: string) => void;
   onSwitchProject: () => void;
   onNew: () => void;
 }
 
 const SETTINGS: TabRef = { kind: "settings" };
 
-function Entry({ e, active, tone, onOpen }: { e: ListEntry; active: boolean; tone?: string; onOpen: (r: TabRef) => void }) {
+function Entry({ e, active, tone, onOpen }: { e: ListEntry; active: boolean; tone?: string; onOpen: Props["onOpen"] }) {
   return (
-    <button className="entry" aria-current={active ? "page" : undefined} onClick={() => onOpen(e.ref)}>
+    <button className="entry" aria-current={active ? "page" : undefined} onClick={() => onOpen(e.ref, e.item)}>
       <span className="t">{e.title}</span>
       <span className={`s ${e.urgent ? "urgent" : tone ?? ""}`}>{e.subtitle}</span>
     </button>
@@ -92,7 +93,7 @@ export default function LeftColumn({ projectName, groups, activeKey, dispatcher,
         </span>
         {dispatcher.tone !== "ok" && dispatcher.detail && <span>{dispatcher.detail}</span>}
         <div className="foot-links">
-          <button disabled title={NEXT_BATCH}>
+          <button disabled title={NOT_YET}>
             系统健康
           </button>
           <button aria-current={activeKey === tabKey(SETTINGS) ? "page" : undefined} onClick={() => onOpen(SETTINGS)}>

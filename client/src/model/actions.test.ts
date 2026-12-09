@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ActOutcome } from "../engine/types";
-import { argv, CR_ACCEPT_REASON, dialogArgs, dialogFor, draftArgv, NEEDS_PLAN_CHANGE, regressTargets, RESUME_REASON, resultView } from "./actions";
-import { change } from "./fixtures";
+import { argv, candidateArgv, CR_ACCEPT_REASON, dialogArgs, dialogFor, draftArgv, isRelease, NEEDS_PLAN_CHANGE, regressTargets, RESUME_REASON, resultView } from "./actions";
+import { change, liveSheet } from "./fixtures";
 
 // 参数的写法要和命令层的写命令白名单（src-tauri/core/src/engine.rs 的 WRITE）一致：那边的测试用的是同样的几种
 describe("写命令的参数", () => {
@@ -116,5 +116,71 @@ describe("新建需求、草稿、交给引擎（第四批）", () => {
     expect(half.text).toContain("CHG-0009 建了");
     expect(half.lines).toContain("接下来：aipm approve --change CHG-0009");
     expect(resultView(["draft", "new", "--title", "x", "--lane", "minor"], { exit_code: 0, ok: true, unpushed: false, output: { draft: { id: "D-0002" } }, stderr: "" }).text).toBe("已新建草稿 D-0002");
+  });
+});
+
+describe("发布、回滚、裁决、忽略、新需求建议", () => {
+  const c = change("CHG-0001");
+  const out = (o: Partial<ActOutcome>): ActOutcome => ({ exit_code: 0, ok: true, unpushed: false, output: {}, stderr: "", ...o });
+
+  it("执行发布：确认框写明提交、命令、失败会怎样、运行中关掉应用会怎样", () => {
+    const spec = dialogFor("deploy", c, { sheet: liveSheet })!;
+    expect(spec.danger).toBe(true);
+    expect(spec.facts!.map((f) => f.text)).toEqual([liveSheet.commit, liveSheet.plan!.deploy!.command, liveSheet.plan!.verify!.command, liveSheet.plan!.rollback!.command]);
+    expect(spec.lines.join("")).toContain("马上运行上面的回滚命令");
+    expect(spec.lines.join("")).toContain("每一步最多 1 小时");
+    expect(spec.lines.join("")).toContain("关掉这个应用不会打断它");
+    expect(dialogArgs(spec, c, "", null)).toEqual(["deploy", "run", "--change", "CHG-0001"]);
+  });
+
+  it("没有审核单就没有发布、回滚、批准发布的确认框", () => {
+    for (const a of ["deploy", "rollback", "approve-release"] as const) {
+      expect(dialogFor(a, c)).toBeNull();
+      expect(dialogFor(a, c, { sheet: null })).toBeNull();
+    }
+    expect(dialogFor("rollback", c, { sheet: { ...liveSheet, live: null } })).toBeNull();
+  });
+
+  it("手动回滚：理由必填", () => {
+    const spec = dialogFor("rollback", c, { sheet: liveSheet })!;
+    expect(spec.facts!.map((f) => f.text)).toContain(liveSheet.plan!.rollback!.command);
+    expect(dialogArgs(spec, c, " ", null)).toBeNull();
+    expect(dialogArgs(spec, c, "首页打不开", null)).toEqual(["rollback", "run", "--change", "CHG-0001", "--reason", "首页打不开"]);
+  });
+
+  it("再发布一次只是恢复，不发布", () => {
+    const spec = dialogFor("retry-release", c)!;
+    expect(dialogArgs(spec, c, "地址写错了", null)).toEqual(["resume", "--change", "CHG-0001", "--reason", "地址写错了"]);
+    expect(isRelease(dialogArgs(spec, c, "地址写错了", null)!)).toBe(false);
+  });
+
+  it("测试争议：条款一行一条；方案没写清楚要选改哪一层", () => {
+    const x = { cr: "CR-001", list: "spec.md#AC-1\n\n spec.md#AC-2 " };
+    expect(dialogArgs(dialogFor("code-wrong", c)!, c, "断言对", null, x)).toEqual(["cr", "arbitrate", "CR-001", "--change", "CHG-0001", "--verdict", "code_wrong", "--cite", "spec.md#AC-1", "--cite", "spec.md#AC-2", "--reasoning", "断言对"]);
+    const vague = dialogFor("spec-ambiguous", c)!;
+    expect(dialogArgs(vague, c, "没写", null, x)).toBeNull();
+    expect(dialogArgs(vague, c, "没写", "spec", { cr: "CR-001" })).toEqual(["cr", "arbitrate", "CR-001", "--change", "CHG-0001", "--verdict", "spec_ambiguous", "--retarget", "spec", "--reasoning", "没写"]);
+    expect(resultView(["cr", "arbitrate", "CR-001", "--verdict", "spec_ambiguous"], out({})).text).toContain("接着等你决定");
+  });
+
+  it("忽略提醒、评估、新需求建议的参数", () => {
+    expect(dialogArgs(dialogFor("dismiss", c)!, c, "看过了", null, { signal: "SIG-0002" })).toEqual(["signal", "dismiss", "SIG-0002", "--reason", "看过了"]);
+    expect(argv.outcome("CHG-0001", "SC-1", false, "没人用")).toEqual(["outcome", "set", "SC-1", "not_met", "--change", "CHG-0001", "--note", "没人用"]);
+    expect(candidateArgv.approve(["CAND-0001", "CAND-0002"])).toEqual(["candidate", "approve", "CAND-0001", "CAND-0002"]);
+    expect(candidateArgv.reject("CAND-0001", " ")).toBeNull();
+    expect(candidateArgv.merge("CAND-0001", "CAND-0002")).toEqual(["candidate", "merge", "CAND-0001", "CAND-0002"]);
+  });
+
+  it("发布的结果：成功、自动回滚了、回滚也失败", () => {
+    const args = argv.deploy("CHG-0001");
+    expect(resultView(args, out({ output: { deployed: true, notes: ["发布成功"] } }))).toMatchObject({ tone: "ok", lines: ["发布成功"] });
+    expect(resultView(args, out({ ok: false, exit_code: 1, output: { deployed: false, notes: ["CHG-0001 已回滚"], urgent: null } }))).toMatchObject({ tone: "danger", text: "发布没有成功", lines: ["CHG-0001 已回滚"] });
+    expect(resultView(args, out({ ok: false, exit_code: 1, output: { deployed: false, notes: [], urgent: { signal: "SIG-0003", hotfix: "CHG-0009" } } })).text).toContain("线上的状态不确定");
+  });
+
+  it("批量批准：部分做成时逐条说明", () => {
+    const r = resultView(candidateArgv.approve(["CAND-0001", "CAND-0002"]), out({ ok: false, exit_code: 1, output: { approved: 1, failed: 1, results: [{ ok: true, candidate: "CAND-0001", change_id: "CHG-0008", stage: "design" }, { ok: false, candidate: "CAND-0002", error: "AI 正在起草需求文档" }] } }));
+    expect(r).toMatchObject({ tone: "warn", text: "批准了 1 条，1 条没有批准" });
+    expect(r.lines).toEqual(["CAND-0001 → CHG-0008，进入功能方案", "CAND-0002 没有批准：AI 正在起草需求文档"]);
   });
 });

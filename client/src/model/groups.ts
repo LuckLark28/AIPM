@@ -14,6 +14,8 @@ export interface ListEntry {
   subtitle: string;
   /** 第二行用警示色（事故、回滚）。 */
   urgent?: boolean;
+  /** 等你处理的哪一件事（inbox 的 key）：打开需求之后滚到它的卡片 */
+  item?: string;
 }
 
 export interface Groups {
@@ -34,7 +36,12 @@ function waitingEntry(item: InboxItem, byId: Map<string, ChangeStatus>): ListEnt
   const sub = itemSubtitle(item.type, item.stage);
   return {
     id: item.key,
-    ref: item.change_id ? { kind: "change", id: item.change_id } : { kind: "item", key: item.key },
+    item: item.key,
+    ref: item.change_id
+      ? { kind: "change", id: item.change_id }
+      : item.type === "postmortem_overdue"
+        ? { kind: "candidate", id: String(item.detail?.candidate_id) } // 逾期的复盘也是一条新需求建议，开它的评审页
+        : { kind: "item", key: item.key },
     title: change?.title ?? item.title,
     subtitle: wait ? `${sub} · ${wait}` : sub,
     urgent: URGENT.has(item.type),

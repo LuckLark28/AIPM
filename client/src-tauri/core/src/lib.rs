@@ -4,6 +4,7 @@ pub mod claude;
 pub mod discuss;
 pub mod engine;
 pub mod files;
+pub mod identity;
 pub mod keychain;
 pub mod keys;
 pub mod recent;

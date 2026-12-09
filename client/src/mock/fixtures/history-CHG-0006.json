@@ -7,7 +7,7 @@
   "unrecorded_before": {},
   "events": [
     {
-      "at": "2026-12-09T15:17:45Z",
+      "at": "2026-12-09T16:47:05Z",
       "type": "created",
       "change": "CHG-0006",
       "actor": {
@@ -22,11 +22,11 @@
       "title": "给 textkit 加取首字母的函数和命令行入口",
       "origin": "human",
       "cmd": "aipm new",
-      "op": "76325171",
+      "op": "d3d28037",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:45Z",
+      "at": "2026-12-09T16:47:05Z",
       "type": "gates",
       "change": "CHG-0006",
       "actor": {
@@ -35,12 +35,12 @@
       "stage": "plan",
       "purpose": "submit",
       "passed": true,
-      "commit": "0c70e2fe03f85d27604a5253cd49dd28b77e5828",
+      "commit": "42da497c718009b1dfcb271a4b9348de355717e0",
       "results": [
         {
           "id": "G0",
           "status": "pass",
-          "seconds": 0.003
+          "seconds": 0.002
         },
         {
           "id": "G1",
@@ -55,7 +55,7 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.106
+          "seconds": 0.1
         },
         {
           "id": "P1",
@@ -75,15 +75,15 @@
       ],
       "refs": {
         "commits": [
-          "0c70e2fe03f85d27604a5253cd49dd28b77e5828"
+          "42da497c718009b1dfcb271a4b9348de355717e0"
         ]
       },
       "cmd": "aipm submit",
-      "op": "b7f60433",
+      "op": "2ce9cfe3",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:45Z",
+      "at": "2026-12-09T16:47:05Z",
       "type": "transition",
       "change": "CHG-0006",
       "actor": {
@@ -101,11 +101,11 @@
         "state": "awaiting_approval"
       },
       "cmd": "aipm submit",
-      "op": "b7f60433",
+      "op": "2ce9cfe3",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "human",
       "change": "CHG-0006",
       "actor": {
@@ -113,15 +113,15 @@
         "name": "scenario-approver"
       },
       "action": "approve",
-      "audit": "e06c0ba9d0d8cb34",
+      "audit": "3f4759eaa847838b",
       "stage": "plan",
       "decision": "approved",
       "cmd": "aipm approve",
-      "op": "3fd5db50",
+      "op": "a3c4ac89",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "gates",
       "change": "CHG-0006",
       "actor": {
@@ -131,7 +131,7 @@
       "stage": "plan",
       "purpose": "approve",
       "passed": true,
-      "commit": "0c70e2fe03f85d27604a5253cd49dd28b77e5828",
+      "commit": "42da497c718009b1dfcb271a4b9348de355717e0",
       "results": [
         {
           "id": "G0",
@@ -151,12 +151,12 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.092
+          "seconds": 0.104
         },
         {
           "id": "P1",
           "status": "pass",
-          "seconds": 0.0
+          "seconds": 0.001
         },
         {
           "id": "P2",
@@ -171,15 +171,15 @@
       ],
       "refs": {
         "commits": [
-          "0c70e2fe03f85d27604a5253cd49dd28b77e5828"
+          "42da497c718009b1dfcb271a4b9348de355717e0"
         ]
       },
       "cmd": "aipm approve",
-      "op": "3fd5db50",
+      "op": "a3c4ac89",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "approval",
       "change": "CHG-0006",
       "actor": {
@@ -192,13 +192,13 @@
       "artifacts": [
         "intent.md"
       ],
-      "audit": "e06c0ba9d0d8cb34",
+      "audit": "3f4759eaa847838b",
       "cmd": "aipm approve",
-      "op": "3fd5db50",
+      "op": "a3c4ac89",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "transition",
       "change": "CHG-0006",
       "actor": {
@@ -217,11 +217,11 @@
         "state": "in_progress"
       },
       "cmd": "aipm approve",
-      "op": "3fd5db50",
+      "op": "a3c4ac89",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "human",
       "change": "CHG-0006",
       "actor": {
@@ -230,13 +230,13 @@
       },
       "why": "先把命令行改名做完再做这个",
       "action": "suspend",
-      "audit": "092bac140333ffdd",
+      "audit": "06637df29be54108",
       "cmd": "aipm suspend",
-      "op": "9bf23816",
+      "op": "5043b10b",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "suspend",
       "change": "CHG-0006",
       "actor": {
@@ -246,11 +246,11 @@
       "why": "scenario-approver 暂缓：先把命令行改名做完再做这个",
       "before": "in_progress",
       "cmd": "aipm suspend",
-      "op": "9bf23816",
+      "op": "5043b10b",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "transition",
       "change": "CHG-0006",
       "actor": {
@@ -269,11 +269,11 @@
         "state": "blocked"
       },
       "cmd": "aipm suspend",
-      "op": "9bf23816",
+      "op": "5043b10b",
       "v": 2
     },
     {
-      "at": "2026-12-09T15:17:46Z",
+      "at": "2026-12-09T16:47:06Z",
       "type": "update",
       "change": "CHG-0006",
       "actor": {
@@ -293,14 +293,14 @@
               "aipm cancel --change CHG-0006 --reason \"<理由>\""
             ],
             "signal": null,
-            "at": "2026-12-09T15:17:46Z",
+            "at": "2026-12-09T16:47:06Z",
             "from": "in_progress",
             "by": "scenario-approver"
           }
         }
       },
       "cmd": "aipm suspend",
-      "op": "9bf23816",
+      "op": "5043b10b",
       "v": 2
     }
   ]

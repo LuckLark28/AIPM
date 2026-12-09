@@ -2,7 +2,6 @@
 // 回答由引擎写回文档的“待定问题”一节并单独提交（aipm open-question resolve，要签名），不算编辑方案。
 import { useState } from "react";
 import type { OpenQuestion, OpenQuestionList } from "../engine/types";
-import { NEXT_BATCH } from "../model/labels";
 
 interface Props {
   list: OpenQuestionList;
@@ -71,8 +70,8 @@ export default function OpenQuestions({ list, docs, busy, onResolve }: Props) {
           <Question key={q.id} q={q} canResolve={list.can_resolve} busy={busy} onResolve={onResolve} />
         ))}
       </ul>
-      <p className="small muted" title={NEXT_BATCH}>
-        答案要求正文跟着改的，在讨论里让 AI 改（讨论是下一批）；回答只写进“待定问题”这一节。
+      <p className="small muted">
+        答案要求正文跟着改的，在右栏的讨论里让 AI 改；回答只写进“待定问题”这一节。
       </p>
     </section>
   );

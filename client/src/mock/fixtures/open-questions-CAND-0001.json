@@ -1,0 +1,20 @@
+{
+  "candidate": "CAND-0001",
+  "doc_state": "drafted",
+  "can_resolve": true,
+  "why_not": null,
+  "questions": [
+    {
+      "id": "intent.md:24867ab1",
+      "doc": "intent.md",
+      "text": "这和 CHG-0001 里“空字符串返回空字符串”的约定冲突怎么办？以这次为准，旧的测试跟着改",
+      "answered": true,
+      "answer": null,
+      "options": [],
+      "suggestion": null,
+      "in_section": true,
+      "resolvable": false,
+      "why_not": "已经回答过了"
+    }
+  ]
+}

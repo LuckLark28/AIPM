@@ -5,6 +5,7 @@
 //! - `open_project`、`recent_projects`、`forget_project`、`pick_project_folder`：项目选择（core/src/recent.rs）
 //! - `watch_project`、`unwatch_project`：监听引擎状态的变化，发 `project-changed` 事件（watch.rs，规则在 core/src/watch.rs）
 //! - `signing_key_info`、`set_signing_key`、`inspect_signing_key`、`pick_key_file`：签名用的密钥（core/src/keys.rs、settings.rs）
+//! - `prepare_signing`：准备签名身份，没有密钥时生成工作台自己的、项目没有审批人时登记（core/src/identity.rs）
 //! - `schedule_plan`、`schedule_status`、`schedule_install`、`schedule_remove`：调度器的定时任务（core/src/schedule.rs）
 //! - `discuss_start`、`discuss_send`、`discuss_interrupt`、`discuss_end`、`discuss_list`、`discuss_history`：和 AI 讨论
 //!   （`aipm discuss` 一直开着，输出一行一行地作为 `discuss-event` 事件发给界面；core/src/discuss.rs）
@@ -25,7 +26,7 @@ mod watch;
 
 use aipm_workbench_core::engine::{self, EngineCommand, EngineError};
 use aipm_workbench_core::discuss::{self, DiscussEvent, Discussion};
-use aipm_workbench_core::{claude, files, keychain, keys, recent, schedule, settings};
+use aipm_workbench_core::{claude, files, identity, keychain, keys, recent, schedule, settings};
 use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -76,12 +77,13 @@ async fn engine_run(app: AppHandle, project: String, args: Vec<String>) -> Resul
     run_blocking(&app, project, args).await
 }
 
-/// 写命令：参数按 WRITE 里的写法核对，时限 5 分钟（engine::WRITE_TIMEOUT）。在后台线程里等，界面不卡。
+/// 写命令：参数按 WRITE 里的写法核对，时限见 engine::write_timeout；发布和回滚没有时限、和客户端脱开（engine::is_release）。
+/// 在后台线程里等，界面不卡。
 #[tauri::command]
 async fn engine_act(app: AppHandle, project: String, args: Vec<String>) -> Result<engine::ActOutcome, EngineError> {
     let cmd = engine_for(&app)?;
     let dir = engine::check_project(&project)?;
-    tauri::async_runtime::spawn_blocking(move || engine::act(&cmd, &dir, &args, engine::WRITE_TIMEOUT))
+    tauri::async_runtime::spawn_blocking(move || engine::act(&cmd, &dir, &args, engine::write_timeout(&args)))
         .await
         .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
@@ -191,6 +193,21 @@ fn set_signing_key(app: AppHandle, path: Option<String>) -> Result<SigningKeyInf
     };
     settings::save(&dir, &s).map_err(|e| EngineError::new("config", e))?;
     signing_key_info(app)
+}
+
+/// 准备签名身份（接入之后、打开还没有审批人的项目时自动运行；join：人点了“把我加为审批人”）。只准备，不签任何东西。
+#[tauri::command]
+async fn prepare_signing(app: AppHandle, project: String, join: bool) -> Result<identity::Identity, EngineError> {
+    let cmd = engine_command()?;
+    let dir = engine::check_project(&project)?;
+    let config = config_dir(&app)?;
+    let home = home(&app).ok_or_else(|| EngineError::new("identity", "找不到家目录"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let env_key = signing_env();
+        identity::prepare(&cmd, &dir, &identity::Places { home: &home, config: &config, env_key: env_key.as_deref() }, join)
+    })
+    .await
+    .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
 
 #[tauri::command]
@@ -521,6 +538,7 @@ pub fn run() {
             signing_key_info,
             inspect_signing_key,
             set_signing_key,
+            prepare_signing,
             pick_key_file,
             schedule_plan,
             schedule_status,

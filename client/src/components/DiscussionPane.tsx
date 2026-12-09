@@ -7,7 +7,7 @@ import type { DiscussionHandle } from "../hooks/useDiscussion";
 import { isLive, money, roleName } from "../model/discussion";
 
 interface Props {
-  kind: "change" | "draft";
+  kind: "change" | "draft" | "candidate";
   target: string;
   discussion: DiscussionHandle;
   /** 变更的 discuss（引擎给的）；草稿没有 */
@@ -40,10 +40,12 @@ export default function DiscussionPane({ kind, target, discussion, offer, focus,
   const sub =
     kind === "draft"
       ? "聊的过程中 AI 会把结论写进左边的需求文档。"
+      : kind === "candidate"
+        ? "AI 会直接改左边这份需求文档，改过的地方标出来。"
       : readOnly
         ? "AI 只能看、解释、建议，不能改文件。恢复、退回、取消由你在讨论之外做。"
         : "AI 会直接改方案，改过的地方在左边标出来。";
-  const placeholder = kind === "draft" ? "接着说，或者粘贴一段已有的需求" : readOnly ? "比如：为什么停在这里？两条路各有什么后果？" : "比如：把上限改成 2 万条";
+  const placeholder = kind === "draft" ? "接着说，或者粘贴一段已有的需求" : kind === "candidate" ? "比如：这个先只做命令行" : readOnly ? "比如：为什么停在这里？两条路各有什么后果？" : "比如：把上限改成 2 万条";
 
   async function send() {
     const t = text.trim();
@@ -145,7 +147,7 @@ export default function DiscussionPane({ kind, target, discussion, offer, focus,
           <p className="small muted">
             {live
               ? "讨论开着时，批准、回答、交给引擎等要先结束讨论（引擎会拒绝）。⌘↩ 发送。"
-              : `第一次发送时开讨论（${target}）。每条消息是一轮 AI 会话，按用量计费，记在${kind === "draft" ? "项目上，交给引擎后转到变更" : "这个需求"}上。`}
+              : `第一次发送时开讨论（${target}）。每条消息是一轮 AI 会话，按用量计费，记在${kind === "draft" ? "项目上，交给引擎后转到变更" : kind === "candidate" ? "项目" : "这个需求"}上。`}
           </p>
         </>
       )}

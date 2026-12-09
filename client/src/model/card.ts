@@ -2,9 +2,9 @@
 // 没有事项时写明“现在不需要你”，再按 status 说一句现在在干什么。
 // 审批卡片另外用批准前的自动检查（aipm check --json）：通过了写“可以批准”；只差重新审查（approve_after_review）时写明
 // “批准后审查者会再看一遍”；别的没通过时批准不可点。能不能批准仍由引擎在批准时判断。
-import type { ChangeStatus, CheckOutput, HistoryEvent, InboxItem } from "../engine/types";
+import type { ChangeStatus, CheckOutput, HistoryEvent, InboxItem, ReleaseRun, ReleaseSheet } from "../engine/types";
 import type { ActionId } from "./actions";
-import { DOC_TITLES, itemSubtitle, NEXT_BATCH, stageName, STAGE_DOING } from "./labels";
+import { DOC_TITLES, itemSubtitle, stageName, STAGE_DOING } from "./labels";
 import { clock } from "./time";
 
 export interface Checks {
@@ -14,15 +14,29 @@ export interface Checks {
 }
 
 export interface CardAction {
-  /** null：这一批还没做的按钮（不可点，提示下一批） */
-  id: ActionId | null;
+  id: ActionId;
   label: string;
   primary: boolean;
   /** 不可点的原因；null 是可以点 */
   disabled: string | null;
 }
 
-export type CardKind = "approval" | "question" | "change_request" | "paused" | "rereview" | "suspended" | "other";
+export type CardKind =
+  | "approval"
+  | "release_approval"
+  | "awaiting_release"
+  | "rolled_back"
+  | "release_run"
+  | "plan_discussion"
+  | "test_dispute"
+  | "evaluation"
+  | "signal"
+  | "question"
+  | "change_request"
+  | "paused"
+  | "rereview"
+  | "suspended"
+  | "other";
 
 export interface CardModel {
   kind: CardKind;
@@ -48,6 +62,8 @@ export interface CardModel {
   openQuestions: number;
   /** 上一次签名因为重新审查没通过而作废：可以看审查意见（spec 或 plan） */
   reviewKind: string | null;
+  /** 停下的原因是 aipm.yaml 里的配置：带一个“去设置”的链接 */
+  settings: boolean;
 }
 
 /** 批准前的自动检查：还在跑、结果、运行不了的原因。 */
@@ -64,6 +80,35 @@ export function lastChecks(events: HistoryEvent[] | null | undefined, stage: str
   if (!e) return null;
   const results: { id: string; status: string }[] = Array.isArray(e.results) ? e.results : [];
   return { passed: !!e.passed, failed: results.filter((r) => r.status === "fail").map((r) => r.id), at: e.at };
+}
+
+/** 发布前检查的名字（引擎 gates.py 里 R1–R5 的标题；流转记录里只有编号） */
+const RELEASE_GATES: Record<string, string> = {
+  R1: "回归测试",
+  R2: "实现和契约一致",
+  R3: "AI 配置的回归",
+  R4: "高风险改动的回滚和灰度方案",
+  R5: "发布方案和回滚命令",
+};
+
+export interface GateRow {
+  id: string;
+  name: string;
+  ok: boolean;
+  note: string | null;
+}
+
+/** 最近一次发布前检查里的 R1–R5，按编号排。回滚演练是 R5 的一部分：方案里写了演练命令才运行。 */
+export function releaseGates(events: HistoryEvent[] | null | undefined, rehearsal: string | null | undefined): GateRow[] {
+  const gates = (events ?? []).filter((e) => e.type === "gates" && e.stage === "deploy");
+  const results: { id: string; status: string; note?: string }[] = gates[gates.length - 1]?.results ?? [];
+  return results
+    .filter((r) => r.id in RELEASE_GATES)
+    .sort((x, y) => x.id.localeCompare(y.id))
+    .map((r) => {
+      const drill = rehearsal ? (r.status === "fail" ? `含回滚演练：${rehearsal}` : `回滚演练通过：${rehearsal}`) : "方案里没有写回滚演练命令，没有演练过";
+      return { id: r.id, name: RELEASE_GATES[r.id], ok: r.status !== "fail", note: [r.note, r.id === "R5" ? drill : null].filter(Boolean).join("；") || null };
+    });
 }
 
 export function checksText(c: Checks): string {
@@ -83,31 +128,31 @@ function discussEntry(item: InboxItem): CardModel["discuss"] {
 }
 
 const act = (id: ActionId, label: string, primary = false, disabled: string | null = null): CardAction => ({ id, label, primary, disabled });
-const later = (label: string, primary = false): CardAction => ({ id: null, label, primary, disabled: NEXT_BATCH });
 
-/** 还没做的事项（发布、测试争议、评估、候选……）的按钮，照第一批的样子显示，不可点。 */
-function laterActions(type: string): CardAction[] {
-  switch (type) {
-    case "release_approval":
-      return [later("退回修改"), later("批准发布", true)];
-    case "awaiting_release":
-      return [later("撤回确认"), later("执行发布", true)];
-    case "rolled_back":
-      return [later("退回开发"), later("再发布一次", true)];
-    case "plan_discussion":
-      return [later("提交并批准", true)];
-    case "test_dispute":
-      return [later("给出裁决", true)];
-    case "evaluation":
-      return [later("记录评估", true)];
-    case "candidate":
-    case "postmortem_overdue":
-      return [later("否决"), later("合并"), later("批准", true)];
-    case "reminder":
-      return [later("忽略", true)];
-    default:
-      return [];
+/** 卡片要用的、不在 inbox 和 status 里的东西。 */
+export interface CardContext {
+  events?: HistoryEvent[] | null;
+  check?: CheckState;
+  /** 发布审核单（aipm deploy show）；还没读到时 undefined，读不了时 null */
+  sheet?: ReleaseSheet | null;
+}
+
+/** 发布、回滚的按钮为什么不可点：正在运行；确认框要写明的提交和命令还没读到。 */
+function releaseBlocked(c: ChangeStatus | null, sheet: ReleaseSheet | null | undefined, what: "deploy" | "rollback" | "approve"): string | null {
+  const run = c?.release_run;
+  if (run && run.running !== false) return run.action === "deploy" ? "正在发布" : "正在回滚";
+  if (sheet === undefined) return "正在读取发布方案";
+  if (!sheet) return "读不了发布方案";
+  if (what === "rollback") {
+    if (!sheet.live) return "没有在线上的发布可以回滚";
+    return sheet.plan?.rollback?.command ? null : sheet.problem ?? "发布方案里没有回滚命令";
   }
+  return sheet.commit && sheet.plan?.deploy?.command ? null : sheet.problem ?? "还没有发布方案";
+}
+
+/** “更多操作”里的手动回滚能不能点；null 可以点。 */
+export function rollbackBlocked(c: ChangeStatus, sheet: ReleaseSheet | null | undefined): string | null {
+  return releaseBlocked(c, sheet, "rollback");
 }
 
 function fromChecks(check: CheckState | undefined, events: HistoryEvent[] | null | undefined, stage: string): Checks | null {
@@ -171,33 +216,108 @@ function approvalCard(item: InboxItem, base: CardModel, check: CheckState | unde
   };
 }
 
-function forItem(item: InboxItem, events: HistoryEvent[] | null | undefined, more: InboxItem[], check?: CheckState): CardModel {
+function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): CardModel {
+  const { events, check, sheet } = ctx;
   const detail = item.detail ?? {};
   const base: CardModel = {
-    kind: "other",
+    ...EMPTY_CARD,
     needsYou: true,
     headline: itemSubtitle(item.type, item.stage),
-    lines: more.length ? [`这个需求还有 ${more.length} 件事等你：${more.map((m) => itemSubtitle(m.type, m.stage)).join("、")}`] : [],
     quote: item.text,
-    details: [],
-    checks: null,
-    checkFailures: [],
-    checking: false,
-    actions: laterActions(item.type),
     discuss: discussEntry(item),
     urgent: item.type === "incident" || item.type === "rolled_back",
     item,
-    openQuestions: 0,
-    reviewKind: null,
   };
 
   switch (item.type) {
     case "approval":
       return approvalCard(item, base, check, events);
-    case "release_approval":
-      return { ...base, checks: item.stage ? lastChecks(events, item.stage) : null };
-    case "plan_discussion":
-      return { ...base, checks: item.stage ? lastChecks(events, item.stage) : null };
+    case "release_approval": {
+      const r = check?.result ?? null;
+      const failures = r ? r.checks.filter((x) => x.status === "fail") : [];
+      const lines = ["批准之前引擎会把发布前检查再运行一遍。批准只是确认，发布由你在下一步执行。"];
+      if (check?.error) lines.push(`发布前检查运行不了：${check.error}`);
+      return {
+        ...base,
+        kind: "release_approval",
+        headline: failures.length ? `现在批准不了：发布前检查有 ${failures.length} 项没通过` : "AI 做完了，看完发布审核单，决定能不能发布",
+        lines,
+        checks: item.stage ? fromChecks(check, events, item.stage) : null,
+        checkFailures: failures.map((x) => `${x.id} ${x.title}${x.messages.length ? `：${x.messages.join("；")}` : ""}`),
+        checking: !!check?.running,
+        actions: [
+          act("reject", "退回修改"),
+          act("approve-release", "批准发布", true, check?.running ? "正在运行发布前检查" : failures.length ? "发布前检查没通过" : releaseBlocked(c, sheet, "approve")),
+        ],
+      };
+    }
+    case "awaiting_release": {
+      const interrupted = c?.release_run?.running === false;
+      const running = c?.release_run && c.release_run.running !== false ? "正在发布" : null;
+      return {
+        ...base,
+        kind: "awaiting_release",
+        headline: "发布已经确认，等你点“执行发布”",
+        lines: [`${detail.confirmed_by ?? "你"} 在 ${detail.confirmed_at ? clock(detail.confirmed_at) : "之前"} 确认的，只对提交 ${String(detail.commit ?? "").slice(0, 8)} 有效。`],
+        actions: [act("withdraw-release", "撤回确认", false, running), act("deploy", interrupted ? "重新执行发布" : "执行发布", true, releaseBlocked(c, sheet, "deploy"))],
+      };
+    }
+    case "rolled_back":
+      return {
+        ...base,
+        kind: "rolled_back",
+        headline: "已经回滚，等你决定",
+        lines: ["线上是这次发布之前的版本。查明原因之后再发布一次，或者退回更早的阶段重做。"],
+        actions: [act("regress", "退回……"), act("retry-release", "再发布一次", true)],
+      };
+    case "plan_discussion": {
+      const r = check?.result ?? null;
+      const failures = r ? r.checks.filter((x) => x.status === "fail") : [];
+      const back = detail.returned;
+      return {
+        ...base,
+        kind: "plan_discussion",
+        headline: back ? "需求退回来了，和 AI 聊清楚再交一次" : "先和 AI 把需求聊清楚，再提交",
+        lines: [
+          ...(back ? [`${back.by ?? "引擎"} 在 ${back.at ? clock(back.at) : "之前"} ${back.decision === "superseded" ? "作废了之前的批准" : "退回的"}。`] : []),
+          "在右栏和 AI 讨论，它把结论写进需求文档。聊好了先结束讨论，再提交并批准。",
+          ...(check?.error ? [`自动检查运行不了：${check.error}`] : []),
+        ],
+        checks: item.stage ? fromChecks(check, events, item.stage) : null,
+        checkFailures: failures.map((x) => `${x.id} ${x.title}${x.messages.length ? `：${x.messages.join("；")}` : ""}`),
+        checking: !!check?.running,
+        actions: [act("submit-approve", "提交并批准", true, check?.running ? "正在运行自动检查" : failures.length ? "自动检查没通过" : null)],
+      };
+    }
+    case "test_dispute": {
+      const arb = detail.arbitration;
+      const details: CardModel["details"] = [{ label: "争议的测试", text: String(detail.disputed_test ?? "—") }];
+      for (const ev of detail.evidence ?? []) details.push({ label: "证据", text: `${ev.ref}：${ev.quote}` });
+      if (arb) {
+        details.push({ label: "仲裁的 AI", text: `${VERDICT_TEXT[arb.verdict] ?? arb.verdict ?? "没有结论"}${arb.reasoning ? `。${arb.reasoning}` : ""}` });
+        if (arb.cited_clauses?.length) details.push({ label: "它引用的条款", text: arb.cited_clauses.join("；") });
+      }
+      const tasks: string[] = detail.blocking_tasks ?? [];
+      return {
+        ...base,
+        kind: "test_dispute",
+        headline: "测试和代码对不上，等你裁决",
+        lines: [`争议 ${detail.cr_id} · 提出的角色：${detail.raised_by ?? "—"}${tasks.length ? ` · 卡住了 ${tasks.length} 个任务：${tasks.join("、")}` : ""}`],
+        details,
+        actions: [act("spec-ambiguous", "方案没写清楚"), act("test-wrong", "测试错了"), act("code-wrong", "代码错了")],
+      };
+    }
+    case "evaluation": {
+      const n = (detail.criteria ?? []).length;
+      return {
+        ...base,
+        kind: "evaluation",
+        headline: `观察期结束了，还有 ${n} 条成功标准等你评估`,
+        lines: [`这几条没有线上指标，要人来看。每条都写结论和依据，全部有结论之后这个需求就关闭。${detail.evaluate_by ? `约定在 ${clock(detail.evaluate_by)} 之前评估${detail.overdue ? "，已经过了" : ""}。` : ""}`],
+      };
+    }
+    case "reminder":
+      return { ...base, kind: "signal", headline: "引擎的提醒", lines: [`${detail.signal}${detail.severity ? ` · ${SEVERITY[detail.severity] ?? detail.severity}` : ""}`], actions: [act("dismiss", "处理好了，忽略", true)] };
     case "question":
       return {
         ...base,
@@ -233,35 +353,49 @@ function forItem(item: InboxItem, events: HistoryEvent[] | null | undefined, mor
       };
     }
     case "paused":
-      return { ...base, kind: "paused", headline: item.title, actions: [act("regress", "退回……"), act("resume", "恢复", true)] };
+      return { ...base, kind: "paused", headline: item.title, settings: (item.text ?? "").includes("aipm.yaml"), actions: [act("regress", "退回……"), act("resume", "恢复", true)] };
     case "approved_doc_edited":
       return { ...base, kind: "paused", headline: item.title, actions: [act("regress", "退回……"), act("resume", "恢复文档后继续", true)] };
-    case "rolled_back":
     case "incident":
-      return { ...base, headline: item.title };
+      return {
+        ...base,
+        kind: "signal",
+        headline: "线上出了事故，引擎没有自动处理好",
+        lines: [
+          `${detail.signal}${detail.severity ? ` · ${SEVERITY[detail.severity] ?? detail.severity}` : ""}${detail.monitor ? ` · 监控 ${detail.monitor}` : ""}`,
+          c ? "和这个需求的发布有关。确认是它引起的就回滚；是误报就忽略。" : "没有对应到哪个需求的发布。确认是真的问题就提一个修复的需求；是误报就忽略。",
+        ],
+        actions: [act("dismiss", "这是误报，忽略"), ...(c ? [act("rollback", "手动回滚", true, releaseBlocked(c, sheet, "rollback"))] : [])],
+      };
     default:
       return base;
   }
 }
 
+const VERDICT_TEXT: Record<string, string> = { code_wrong: "代码错了", test_wrong: "测试错了", spec_ambiguous: "方案没写清楚", undecided: "判断不了" };
+const SEVERITY: Record<string, string> = { low: "轻微", medium: "一般", high: "严重", critical: "紧急" };
+
+const EMPTY_CARD: CardModel = {
+  kind: "other",
+  needsYou: false,
+  headline: "现在不需要你",
+  lines: [],
+  quote: null,
+  details: [],
+  checks: null,
+  checkFailures: [],
+  checking: false,
+  actions: [],
+  discuss: null,
+  urgent: false,
+  item: null,
+  openQuestions: 0,
+  reviewKind: null,
+  settings: false,
+};
+
 function idle(c: ChangeStatus): CardModel {
-  const base: CardModel = {
-    kind: "other",
-    needsYou: false,
-    headline: "现在不需要你",
-    lines: [],
-    quote: null,
-    details: [],
-    checks: null,
-    checkFailures: [],
-    checking: false,
-    actions: [],
-    discuss: null,
-    urgent: false,
-    item: null,
-    openQuestions: 0,
-    reviewKind: null,
-  };
+  const base = EMPTY_CARD;
   if (c.state === "cancelled") return { ...base, lines: [`已废弃。${c.blocked_reason ?? ""}`.trim()] };
   if (c.suspended) {
     const lines = [`已暂缓：${c.paused?.quote ?? c.blocked_reason ?? ""}。恢复之前 AI 不会接着做。`];
@@ -293,19 +427,52 @@ function idle(c: ChangeStatus): CardModel {
   return { ...base, lines: [c.blocked_reason ?? `${stageName(c.stage)}：${c.state}`] };
 }
 
+/** 正在执行、或者没做完就中断了的发布和回滚。状态是引擎记的，重新打开应用也看得到。 */
+function releaseRunCard(run: ReleaseRun): CardModel {
+  const what = run.action === "deploy" ? "发布" : "回滚";
+  const facts = [`${run.by ?? "—"} 在 ${run.at ? clock(run.at) : "之前"} 开始的${run.commit ? `，提交 ${run.commit.slice(0, 8)}` : ""}${run.host ? `，在 ${run.host} 上` : ""}。`];
+  const base: CardModel = { ...EMPTY_CARD, kind: "release_run" };
+  if (run.running === true)
+    return { ...base, needsYou: false, headline: `正在${what}`, lines: [`正在${what}。${facts[0]}`, "关掉这个应用不会打断它，做完之后这里显示结果。不要同时在别处对同一个环境发布。"] };
+  if (run.running === null)
+    return { ...base, needsYou: false, headline: `另一台电脑在${what}`, lines: [`另一台电脑在${what}，这里看不到它做到哪一步。${facts[0]}`, "以那台电脑上的结果为准。"] };
+  return {
+    ...base,
+    needsYou: true,
+    urgent: true,
+    headline: `上一次${what}没有做完就停了，线上可能停在一半`,
+    lines: [
+      facts[0],
+      run.action === "deploy"
+        ? "引擎不知道它做到了哪一步（电脑关机、进程被结束都会这样）。先到线上确认现在是哪个版本，再决定重新执行发布，或者撤回确认。工作台不会自己重来。"
+        : "引擎不知道它做到了哪一步（电脑关机、进程被结束都会这样）。先到线上确认现在是哪个版本，要再回滚一次的，在“更多操作”里点“手动回滚”。工作台不会自己重来。",
+    ],
+  };
+}
+
+/** 一个变更的全部卡片：引擎列出的每一件事各一张，顺序照引擎的；没有事要你做时一张“现在不需要你”。正在跑的发布放在最前面。 */
+export function buildCards(c: ChangeStatus, items: InboxItem[], ctx: CardContext = {}): CardModel[] {
+  const mine = items.filter((i) => i.change_id === c.change_id).map((i) => forItem(i, c, ctx));
+  if (c.release_run) return [releaseRunCard(c.release_run), ...mine];
+  return mine.length ? mine : [idle(c)];
+}
+
+/** 最前面的那一张。 */
 export function buildCard(c: ChangeStatus, items: InboxItem[], events?: HistoryEvent[] | null, check?: CheckState): CardModel {
-  const mine = items.filter((i) => i.change_id === c.change_id);
-  if (mine.length) return forItem(mine[0], events, mine.slice(1), check);
-  return idle(c);
+  return buildCards(c, items, { events, check })[0];
 }
 
 /** 项目级的事项（没有所属的变更，例如项目级的问题、提醒）单独一页时的卡片。 */
 export function buildItemCard(item: InboxItem): CardModel {
-  return forItem(item, null, []);
+  return forItem(item, null, {});
 }
 
-/** 这张卡片要不要先运行批准前的自动检查：等人批准的需求、功能方案、技术方案（发布确认是后面的批次）。 */
+/** 要不要自动运行批准前的检查：等人批准的需求、功能方案、技术方案，和等人聊的需求。发布前检查会跑全部测试和回滚演练，由人点了才运行。 */
 export function needsCheck(items: InboxItem[], c: ChangeStatus): boolean {
-  const first = items.find((i) => i.change_id === c.change_id);
-  return first?.type === "approval";
+  return items.some((i) => i.change_id === c.change_id && (i.type === "approval" || i.type === "plan_discussion"));
+}
+
+/** 要不要读发布审核单：在发布阶段，或者已经上线（手动回滚要用）。 */
+export function needsSheet(items: InboxItem[], c: ChangeStatus): boolean {
+  return c.state !== "cancelled" && (c.stage === "deploy" || c.stage === "maintain" || c.state === "done" || items.some((i) => i.change_id === c.change_id && i.type === "incident"));
 }

@@ -34,7 +34,7 @@ const GATE_TEXT: Record<string, string> = {
   P3: "有“AI 做的假设”和“待定问题”两节",
 };
 
-function CheckList({ check, lane, reason }: { check: DraftCheck; lane: string | null; reason: string | null | undefined }) {
+export function CheckList({ check, lane, reason }: { check: DraftCheck; lane: string | null; reason: string | null | undefined }) {
   const q = check.open_questions?.count ?? 0;
   const l = check.lane;
   return (
@@ -47,7 +47,7 @@ function CheckList({ check, lane, reason }: { check: DraftCheck; lane: string | 
       {l && (
         <CheckRow
           tone={l.holds ? "ok" : "warn"}
-          text={`通道：${l.lane ?? lane ?? "—"}${lane && l.lane === lane ? "（草稿里写的）" : ""}`}
+          text={`通道：${l.lane ?? lane ?? "—"}${lane && l.lane === lane ? "（起草时写的）" : ""}`}
           detail={l.holds ? reason ?? null : `按现在的文档不成立${l.why ? `：${l.why}` : ""}${l.would_become ? `，会是 ${l.would_become}` : ""}`}
         />
       )}

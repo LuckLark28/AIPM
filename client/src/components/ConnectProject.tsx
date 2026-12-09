@@ -6,12 +6,14 @@ import { errorText, type EngineApi } from "../engine/api";
 import type { DoctorIsolation } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useSetupData } from "../hooks/useSetupData";
+import { useSigning } from "../hooks/useSigning";
 import { configStep, envStep, folderView, gitLine, isolationLine, pendingView, RELEASE_LINE, scheduleTone, setupArgv, signingLine } from "../model/setup";
 import ClaudeCommand from "./setup/ClaudeCommand";
-import ConfigRows from "./setup/ConfigRows";
+import ConfigRows, { MutationRow } from "./setup/ConfigRows";
 import EnvChecks from "./setup/EnvChecks";
 import IsolationSwitches from "./setup/IsolationSwitches";
 import MyKey from "./setup/MyKey";
+import SigningNotice from "./SigningNotice";
 import { ErrorLine, ResultBox, StepCard } from "./setup/parts";
 import Schedule from "./setup/Schedule";
 
@@ -33,8 +35,15 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
   useEffect(() => {
     if (data.check?.initialized) setInitializedSeen(true);
   }, [data.check?.initialized]);
-  const reload = data.reload;
+  const reloadData = data.reload;
+  const [changes, setChanges] = useState(0);
+  const reload = useCallback(() => {
+    reloadData();
+    setChanges((n) => n + 1); // 选了密钥、改了审批人：重新看签名能不能用
+  }, [reloadData]);
   const refresh = useCallback(async () => reload(), [reload]);
+  // 接入之后马上准备签名密钥、登记审批人（core/src/identity.rs）
+  const signing = useSigning(engine, path, initialized, 0, changes, reloadData);
   const actions = useActions(engine, path, refresh);
   const [isolation, setIsolation] = useState<DoctorIsolation | null>(null);
   const [opening, setOpening] = useState(false);
@@ -137,16 +146,18 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
           ) : (
             <>
               <ErrorLine text={data.errors.cfg} />
-              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["base_branch"]} />}
+              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch"]} />}
               <div className="config-row">
                 <span className="config-label">审批身份和 SSH 公钥</span>
                 <div className="config-value">
-                  <MyKey engine={engine} cfg={data.cfg} signing={data.signing} keyInfo={data.key} actions={actions} onChanged={data.reload} connect />
+                  <SigningNotice signing={signing} onSettings={() => document.getElementById("my-key")?.scrollIntoView({ behavior: "smooth", block: "center" })} />
+                  <MyKey engine={engine} cfg={data.cfg} signing={data.signing} keyInfo={data.key} actions={actions} onChanged={reload} connect />
                 </div>
               </div>
-              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["agents.command"]} />}
-              {data.cfg && <ClaudeCommand engine={engine} cfg={data.cfg} schedule={data.schedule} actions={actions} onChanged={data.reload} />}
-              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["commands.test"]} />}
+              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["agents.command"]} />}
+              {data.cfg && <ClaudeCommand engine={engine} cfg={data.cfg} schedule={data.schedule} actions={actions} onChanged={reload} />}
+              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["commands.test", "commands.test_report"]} />}
+              {data.cfg && <MutationRow cfg={data.cfg} actions={actions} onChanged={reload} />}
               {pending && <p className="small tone-warn">{pending.text}</p>}
             </>
           )}
@@ -159,7 +170,7 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
                 <div className="config-row">
                   <span className="config-label">隔离</span>
                   <div className="config-value">
-                    <IsolationSwitches cfg={data.cfg} actions={actions} onChanged={data.reload} />
+                    <IsolationSwitches cfg={data.cfg} actions={actions} onChanged={reload} />
                   </div>
                 </div>
               )}
@@ -171,7 +182,7 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
                 isolationScope={actions.state("doctor:isolation")}
                 onIsolation={() => void runIsolation()}
                 onDismissIsolation={() => actions.dismiss("doctor:isolation")}
-                onRecheck={data.reload}
+                onRecheck={reload}
               />
             </>
           ) : (
@@ -181,7 +192,7 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
 
         <StepCard title="4. 定时任务" status={showLater ? data.schedule?.text ?? "…" : "接入之后安装"} tone={showLater ? scheduleTone(data.schedule) : "muted"}>
           {showLater ? (
-            <Schedule engine={engine} project={path} status={data.schedule} error={data.errors.schedule} onChanged={data.reload} />
+            <Schedule engine={engine} project={path} status={data.schedule} error={data.errors.schedule} onChanged={reload} />
           ) : (
             <p className="small muted">AI 靠一个每分钟运行一次的定时任务往前走。装好以后，关掉这个应用 AI 也照常干活。</p>
           )}

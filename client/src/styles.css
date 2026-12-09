@@ -1531,3 +1531,125 @@ pre.plist {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---------- 发布审核单、评估、新需求建议、签名的提示 ---------- */
+.release-sheet,
+.criteria {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.release-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.release-steps .done {
+  color: var(--ok);
+}
+
+.release-steps .now {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.release-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+.release-facts > div {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.release-facts dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.release-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.release-facts dd > p {
+  margin: 2px 0 0;
+}
+
+.release-facts code {
+  overflow-wrap: anywhere;
+}
+
+.criteria {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.criterion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.criterion p {
+  margin: 0;
+}
+
+.cand-batch,
+.cand-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.signing-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.signing-notice > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.signing-notice p {
+  margin: 0;
+}
+
+.signing-notice.ok {
+  background: #eef8f2;
+  border-color: var(--ok-line);
+}
+
+.signing-notice.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+}
+
+.signing-notice.danger {
+  background: var(--danger-bg);
+  border-color: #f1c4c4;
+}

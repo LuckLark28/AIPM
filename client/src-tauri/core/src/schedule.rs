@@ -62,7 +62,9 @@ fn shim_text(cmd: &EngineCommand, security: Option<&str>) -> String {
     let cmd = cmd.clone().for_files();
     let mut line = String::new();
     for (k, v) in &cmd.env {
-        line.push_str(&format!("{k}={} ", sh_quote(v)));
+        // 引擎命令里写了 PATH 的：脚本自己所在的目录仍然放在最前面，不然引擎启动的 AI 会话找不到 aipm
+        let own = if k == "PATH" { "\"${0%/*}\":" } else { "" };
+        line.push_str(&format!("{k}={own}{} ", sh_quote(v)));
     }
     line.push_str("exec ");
     for a in std::iter::once(&cmd.program).chain(cmd.args.iter()) {
@@ -493,6 +495,18 @@ mod tests {
         assert!(!text.contains("sk-ant"));
         assert!(!shim_text(&cmd, None).contains("find-generic-password"));
         assert_eq!(shim_script(&cmd).contains("/usr/bin/security"), cfg!(target_os = "macos"));
+    }
+
+    /// 引擎命令里写了 PATH：脚本所在的目录仍然在最前面，引擎启动的 AI 会话找得到 aipm（端到端检查里碰到的）。
+    #[test]
+    fn the_shim_stays_first_on_a_path_given_with_the_engine_command() {
+        let dir = std::env::temp_dir().join(format!("aipm shim path-{}", std::process::id()));
+        let cmd = EngineCommand { program: "/bin/sh".into(), args: vec!["-c".into(), "printf %s \"$PATH\"".into()], env: vec![("PATH".into(), "/x y:/usr/bin:/bin".into())], source: "test" };
+        let path = dir.join("aipm");
+        write_executable(&path, &shim_text(&cmd, None)).unwrap();
+        let out = std::process::Command::new(&path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}:/x y:/usr/bin:/bin", dir.display()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// hook 经过启动脚本运行引擎（agents.guard_command）：钥匙串读不了时，标准输入里的 JSON、参数和退出码照样原样传到。

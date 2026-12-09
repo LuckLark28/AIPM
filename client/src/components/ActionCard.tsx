@@ -4,10 +4,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ScopeState } from "../hooks/useActions";
 import type { ActionId } from "../model/actions";
 import { checksLine, type CardAction, type CardModel } from "../model/card";
-import { NEXT_BATCH } from "../model/labels";
 
 interface Props {
+  /** 卡片在页面里的 id：左栏点哪一件事就滚到哪一张 */
+  id?: string;
   card: CardModel;
+  /** 同一页有几张卡片：不吸顶，免得叠在一起 */
+  several?: boolean;
   commands?: string[];
   scope: ScopeState;
   /** text：回答问题时写的回答 */
@@ -16,6 +19,7 @@ interface Props {
   onJumpToQuestions?: () => void;
   onRecheck?: () => void;
   onShowReview?: () => void;
+  onSettings?: () => void;
   /** 点了“先和 AI 讨论”：打开右栏的讨论 */
   onDiscuss?: () => void;
   /** 引擎说这个需求的讨论开着 */
@@ -29,20 +33,20 @@ const Check = () => (
   </svg>
 );
 
-export default function ActionCard({ card, commands, scope, onAction, onDismiss, onJumpToQuestions, onRecheck, onShowReview, onDiscuss, discussing, children }: Props) {
+export default function ActionCard({ id, card, several, commands, scope, onAction, onDismiss, onJumpToQuestions, onRecheck, onShowReview, onSettings, onDiscuss, discussing, children }: Props) {
   const [answer, setAnswer] = useState("");
   useEffect(() => {
     if (scope.result?.tone === "ok") setAnswer(""); // 发出去了，清掉
   }, [scope.result]);
   const busy = scope.running != null;
-  const tall = card.kind === "question" || card.kind === "change_request" || card.checkFailures.length > 0 || card.details.length > 0;
+  const tall = several || card.kind === "question" || card.kind === "change_request" || card.checkFailures.length > 0 || card.details.length > 0 || children != null;
   let cls = card.urgent ? "card urgent" : card.needsYou ? "card" : "card calm";
   if (tall) cls += " tall";
 
   function button(a: CardAction) {
     const running = scope.running === a.label;
     const needsText = a.id === "answer" && !answer.trim();
-    const why = a.id == null ? NEXT_BATCH : a.disabled ?? (needsText ? "先写回答" : busy && !running ? `正在${scope.running}` : null);
+    const why = a.disabled ?? (needsText ? "先写回答" : busy && !running ? `正在${scope.running}` : null);
     return (
       <button
         key={a.label}
@@ -51,7 +55,6 @@ export default function ActionCard({ card, commands, scope, onAction, onDismiss,
         title={why ?? undefined}
         aria-busy={running || undefined}
         onClick={() => {
-          if (!a.id) return;
           if (a.id === "answer") onAction("answer", answer.trim());
           else onAction(a.id);
         }}
@@ -62,7 +65,7 @@ export default function ActionCard({ card, commands, scope, onAction, onDismiss,
   }
 
   return (
-    <section className={cls} aria-label="现在要你做的事">
+    <section className={cls} id={id} aria-label="现在要你做的事">
       <span className="eyebrow">{card.needsYou ? "现在要你做的事" : "现在不需要你"}</span>
       {card.needsYou && <h2>{card.headline}</h2>}
       {card.quote && <p className="quote">{card.quote}</p>}
@@ -146,6 +149,11 @@ export default function ActionCard({ card, commands, scope, onAction, onDismiss,
             {card.reviewKind && onShowReview && (
               <button className="link" onClick={onShowReview}>
                 看审查意见
+              </button>
+            )}
+            {card.settings && onSettings && (
+              <button className="link" onClick={onSettings}>
+                去设置改配置
               </button>
             )}
             {card.discuss?.note && <span className="muted">讨论暂时开不了：{card.discuss.note}</span>}

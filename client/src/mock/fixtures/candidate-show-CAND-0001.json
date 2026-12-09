@@ -1,0 +1,111 @@
+{
+  "id": "CAND-0001",
+  "created_at": "2026-12-09T16:47:09Z",
+  "created_by": "triager",
+  "title": "slugify 结果为空时给出占位值",
+  "sources": [
+    {
+      "signal": "SIG-0003",
+      "type": "feedback",
+      "summary": "标题全是中文或符号时，slugify 返回空字符串，文章地址变成 /posts/，几篇文章撞在同一个地址上。希望这种情况能得到一个可用的占位结果。"
+    }
+  ],
+  "related": {
+    "changes": [],
+    "candidates": [],
+    "previously_rejected": []
+  },
+  "problem": "标题里没有 ASCII 字母和数字时 slugify 返回空字符串，调用方拼出的地址相同，文章互相覆盖。来源是一条用户反馈。",
+  "proposal": "结果为空时返回一个固定的占位值。这会改变 CHG-0001 里“空字符串返回空字符串”的约定。",
+  "suggested_lane": "feature",
+  "priority": {
+    "score": 30,
+    "users_affected": "some",
+    "severity": "medium",
+    "confidence": "medium"
+  },
+  "due_at": null,
+  "status": "pending",
+  "decision": null,
+  "doc": {
+    "state": "drafted",
+    "lane": "feature",
+    "lane_reason": "改变已有的约定，要完整的功能方案",
+    "by": "planner",
+    "at": "2026-12-09T16:47:10Z",
+    "since": "2026-12-09T16:47:10Z",
+    "reason": null,
+    "intent_sha256": "5403bd6655f8fe21a37eaf3701255ffb998e4d72cd070d5a0932fafb1084a09a",
+    "trace_sha256": "c81e2ab3e476de2f4165e5cb087e344cc7637068d727d1ea9486ca8f126f2f82",
+    "gates": {
+      "P1": "pass",
+      "P2": "pass",
+      "P3": "pass"
+    },
+    "open_questions": 0,
+    "ready": true,
+    "why_not": null,
+    "check": {
+      "ready": true,
+      "gates": [
+        {
+          "id": "P1",
+          "title": "intent.md 四个必答问题有内容",
+          "status": "pass",
+          "messages": []
+        },
+        {
+          "id": "P2",
+          "title": "每条成功标准可度量，或说明了为何不可度量",
+          "status": "pass",
+          "messages": []
+        },
+        {
+          "id": "P3",
+          "title": "intent.md 有“假设”和“待定问题”两节",
+          "status": "pass",
+          "messages": []
+        }
+      ],
+      "structure": [],
+      "lane": {
+        "lane": "feature",
+        "holds": true,
+        "would_become": null,
+        "unconfirmed": [],
+        "why": null
+      },
+      "open_questions": {
+        "count": 0,
+        "items": [
+          {
+            "id": "intent.md:24867ab1",
+            "doc": "intent.md",
+            "text": "这和 CHG-0001 里“空字符串返回空字符串”的约定冲突怎么办？以这次为准，旧的测试跟着改",
+            "answered": true,
+            "answer": null,
+            "options": [],
+            "suggestion": null,
+            "in_section": true,
+            "resolvable": false,
+            "why_not": "已经回答过了"
+          }
+        ]
+      },
+      "problems": []
+    },
+    "intent": "---\nchange_id: CHG-0000\ntitle: slugify 结果为空时给出占位值\norigin: feedback\norigin_refs: []          # 来源信号或候选的 ID\n---\n\n# Intent：slugify 结果为空时给出占位值\n\n## 1. 解决谁的问题\n\n用 slugify 生成文章地址的开发者：标题全是中文或符号时结果是空字符串，拼出的地址相同，几篇文章撞在一起。\n\n## 2. 核心价值\n\n任何标题都能得到一个非空、可用的片段。\n\n## 3. 最小场景\n\n1. 开发者调用 `textkit.slugify(\"你好\")`\n2. 得到占位值 `n-a`\n3. 把它拼进 URL，地址不再是空的\n\n## 4. 成功标准\n\n### SC-1 空结果有占位值\n\n- 表述：结果为空时返回固定的占位值，规则在文档字符串里写清楚\n- 是否可度量：否\n- 原因：库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断\n- 评估人：textkit 的维护者\n- 评估时间：发布后一周内\n\n## 5. 不做什么\n\n- 不做中文音译\n- 不保证不同标题的占位值互不相同\n\n## 6. AI 做的假设\n\n| # | 假设 | 如果不成立会影响什么 |\n|---|---|---|\n| 1 | 占位值固定为 `n-a`，分隔符随 `separator` | 需要重新定义占位值 |\n\n## 7. 待定问题\n\n- [x] 这和 CHG-0001 里“空字符串返回空字符串”的约定冲突怎么办？以这次为准，旧的测试跟着改\n",
+    "success_criteria": [
+      {
+        "id": "SC-1",
+        "statement": "结果为空时返回固定的占位值，规则在文档字符串里写清楚",
+        "measurable": false,
+        "reason": "库函数，没有线上指标，以规则是否写清、测试是否覆盖来判断",
+        "evaluation": {
+          "by": "textkit 的维护者",
+          "when": "发布后一周内"
+        }
+      }
+    ]
+  }
+}

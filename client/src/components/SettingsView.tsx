@@ -1,17 +1,16 @@
 // 设置（画布 Settings.dc.html；docs/design/03-workbench.md 9.12）：中栏的一个标签页。
 // 项目配置（主干分支、测试命令、Agent 启动命令）和审批人用 aipm config 读写，文件里改了、主干上还不是这样的写明“还没提交到主干”；
 // 这台电脑：定时任务（装没装、安装、移除）、签名密钥（客户端自己的设置，只存路径）、环境检查（Git、签名、隔离自检、发布凭据）。
-// 系统健康是下一批。
-import { useCallback, useEffect, useState } from "react";
+// 系统健康、系统通知还没做。
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineApi } from "../engine/api";
-import type { DoctorIsolation } from "../engine/types";
+import type { DoctorIsolation, SigningIdentity } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useSetupData } from "../hooks/useSetupData";
-import { NEXT_BATCH } from "../model/labels";
 import { pendingView, setupArgv } from "../model/setup";
 import Approvers from "./setup/Approvers";
 import ClaudeCommand from "./setup/ClaudeCommand";
-import ConfigRows from "./setup/ConfigRows";
+import ConfigRows, { MutationRow } from "./setup/ConfigRows";
 import EnvChecks from "./setup/EnvChecks";
 import IsolationSwitches from "./setup/IsolationSwitches";
 import MyKey from "./setup/MyKey";
@@ -23,11 +22,25 @@ interface Props {
   project: string;
   projectName: string;
   version: number;
+  /** 工作台这次自动准备的签名身份 */
+  identity: SigningIdentity | null;
+  /** 设置改了：主窗口重新看签名能不能用 */
+  onChanged: () => void;
 }
 
-export default function SettingsView({ engine, project, projectName, version }: Props) {
+export default function SettingsView({ engine, project, projectName, version, identity, onChanged }: Props) {
   const data = useSetupData(engine, project, true, version);
-  const reload = data.reload;
+  const reloadOwn = data.reload;
+  const tell = useRef(onChanged);
+  tell.current = onChanged;
+  const reload = useCallback(() => {
+    reloadOwn();
+    tell.current();
+  }, [reloadOwn]);
+  // 主窗口刚自动准备好密钥：这里跟着重新读
+  useEffect(() => {
+    if (identity) reloadOwn();
+  }, [identity, reloadOwn]);
   const refresh = useCallback(async () => reload(), [reload]);
   const actions = useActions(engine, project, refresh);
   const [isolation, setIsolation] = useState<DoctorIsolation | null>(null);
@@ -68,7 +81,8 @@ export default function SettingsView({ engine, project, projectName, version }: 
         <h2>项目配置</h2>
         {data.cfg ? (
           <>
-            <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch", "commands.test", "agents.command"]} />
+            <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch", "commands.test", "commands.test_report", "agents.command"]} />
+            <MutationRow cfg={data.cfg} actions={actions} onChanged={reload} />
             <ClaudeCommand engine={engine} cfg={data.cfg} schedule={data.schedule} actions={actions} onChanged={reload} />
           </>
         ) : (
@@ -123,7 +137,7 @@ export default function SettingsView({ engine, project, projectName, version }: 
           </div>
           <div className="machine-card">
             <h3>系统通知</h3>
-            <p className="small muted">事项进入“等你处理”时发系统通知，由定时任务发（设计 9.8）：{NEXT_BATCH}。</p>
+            <p className="small muted">事项进入“等你处理”时发系统通知，由定时任务发。这个功能还没做。</p>
           </div>
           <div className="machine-card">
             <h3>引擎</h3>

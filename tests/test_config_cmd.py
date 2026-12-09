@@ -55,7 +55,8 @@ def state_commits(ws) -> str:
 
 def test_get_shows_the_file_and_the_trunk_values(dev):
     data = get(dev)
-    assert set(data["items"]) == {"base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
+    assert set(data["items"]) == {"base_branch", "approvals.approvers", "agents.command", "commands.test",
+                                  "commands.test_report", "commands.mutation", "test_evidence.mutation", "isolation.mode",
                                   "isolation.session.replace_claude_sandbox", "agents.env"}
     assert data["items"]["agents.env"]["value"] == [] and data["items"]["agents.env"]["same"] is True
     assert data["base_branch"] == "main" and data["trunk_problem"] is None and data["pending"] == []
@@ -219,6 +220,19 @@ def test_isolation_switches_change_only_their_line_and_are_read_back(ws):
     assert code == 0 and json.loads(out)["changed"] is False
 
 
+def test_test_evidence_settings_can_be_set(ws):
+    """接入之后工作台要能填的两项：不填的话，每个新增函数的变更都停在 V7。"""
+    report = "pytest -q -x --junitxml={report} {tests}"
+    assert ws.run("config", "set", "commands.test_report", report)[0] == 0
+    for value in ("required", "off"):
+        assert ws.run("config", "set", "test_evidence.mutation", value)[0] == 0
+        assert get(ws)["items"]["test_evidence.mutation"]["value"] == value
+    config = Project(ws.root).config
+    assert config["commands"]["test_report"] == report and config["test_evidence"]["mutation"] == "off"
+    code, out = ws.run("config", "set", "test_evidence.mutation", "maybe")
+    assert code == 2 and "只能是" in out
+
+
 @pytest.mark.parametrize("key, value", [("isolation.mode", "off"), ("isolation.mode", ""), ("isolation.session.replace_claude_sandbox", "yes"),
                                         ("isolation.session.replace_claude_sandbox", "True")])
 def test_isolation_switches_take_only_their_values(ws, key, value):
@@ -369,6 +383,21 @@ def test_update_replaces_a_block_style_list_and_keeps_comments(ws):
 def test_update_needs_something_to_change_and_a_known_name(ws):
     assert "没有要改的" in ws.run("config", "approver", "update", "--name", "bob")[1]
     assert "没有 zed" in ws.run("config", "approver", "update", "--name", "zed", "--can", "all")[1]
+
+
+def test_rename_works_until_the_name_has_signed_something(ws):
+    assert ws.run("config", "approver", "rename", "--name", "bob", "--to", "robert")[0] == 0
+    assert [(a["name"], a["key"], a["can"]) for a in approvers(ws)] == [("alice", pub("key"), ["all"]), ("robert", pub("key"), ["all"])]
+    before = text(ws)
+    for to, why in [("alice", "已经登记过"), ("no spaces", "名字"), ("robert", "已经登记过")]:
+        code, out = ws.run("config", "approver", "rename", "--name", "robert", "--to", to)
+        assert code == 2 and why in out, out
+    log = Project(ws.root).state_root / "audit" / "human.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"by": "robert", "payload": "x", "signature": "y"}) + "\n")
+    code, out = ws.run("config", "approver", "rename", "--name", "robert", "--to", "bob")
+    assert code == 2 and "签过 1 次" in out and text(ws) == before
 
 
 def test_remove_one_approver_and_refuse_to_remove_the_last_one_who_can_approve(ws):

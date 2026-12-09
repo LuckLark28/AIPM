@@ -4,6 +4,7 @@ export type TabRef =
   | { kind: "change"; id: string }
   | { kind: "draft"; id: string }
   | { kind: "candidates" }
+  | { kind: "candidate"; id: string }
   | { kind: "settings" }
   | { kind: "item"; key: string };
 
@@ -29,6 +30,8 @@ export function tabKey(ref: TabRef): string {
       return `draft:${ref.id}`;
     case "candidates":
       return "candidates";
+    case "candidate":
+      return `candidate:${ref.id}`;
     case "settings":
       return "settings";
     case "item":

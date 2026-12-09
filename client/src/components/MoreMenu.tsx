@@ -1,6 +1,6 @@
 // “更多操作”菜单（画布“更多操作和确认框”）：不常用的操作收在这里。会改变进度的（暂缓、退回、废弃）点了先出确认框。
 import { useEffect, useRef, useState } from "react";
-import { NEXT_BATCH } from "../model/labels";
+import { NOT_YET } from "../model/labels";
 
 export interface MenuItem {
   key: string;
@@ -13,7 +13,7 @@ export interface MenuItem {
 }
 
 export function laterItem(key: string, label: string, note: string): MenuItem {
-  return { key, label, note, disabled: NEXT_BATCH, onSelect: () => undefined };
+  return { key, label, note, disabled: NOT_YET, onSelect: () => undefined };
 }
 
 export default function MoreMenu({ items, disabled }: { items: MenuItem[]; disabled?: string | null }) {
@@ -50,7 +50,7 @@ export default function MoreMenu({ items, disabled }: { items: MenuItem[]; disab
                 }}
               >
                 <span className="t">{it.label}</span>
-                <span className="s">{it.disabled && it.disabled !== NEXT_BATCH ? it.disabled : it.note}</span>
+                <span className="s">{it.disabled && it.disabled !== NOT_YET ? it.disabled : it.note}</span>
               </button>
             </li>
           ))}
