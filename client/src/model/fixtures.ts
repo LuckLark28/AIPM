@@ -1,0 +1,18 @@
+// 测试用：真实引擎在示例项目上的输出（src/mock/fixtures，client/scripts/make_fixtures.py 生成）
+import inboxJson from "../mock/fixtures/inbox.json";
+import statusJson from "../mock/fixtures/status-all.json";
+import draftsJson from "../mock/fixtures/draft-list.json";
+import filesJson from "../mock/fixtures/files.json";
+import history2 from "../mock/fixtures/history-CHG-0002.json";
+import history1 from "../mock/fixtures/history-CHG-0001.json";
+import type { ChangeStatus, Draft, History, Inbox } from "../engine/types";
+
+export const inbox = inboxJson as unknown as Inbox;
+export const changes = (statusJson as unknown as { changes: ChangeStatus[] }).changes;
+export const drafts = (draftsJson as unknown as { drafts: Draft[] }).drafts;
+export const files = filesJson as Record<string, string>;
+export const historyOf: Record<string, History> = {
+  "CHG-0001": history1 as unknown as History,
+  "CHG-0002": history2 as unknown as History,
+};
+export const change = (id: string) => changes.find((c) => c.change_id === id)!;

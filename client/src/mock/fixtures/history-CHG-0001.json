@@ -1,0 +1,3268 @@
+{
+  "change": "CHG-0001",
+  "changes": [
+    "CHG-0001"
+  ],
+  "objects": [
+    "SIG-0001"
+  ],
+  "unrecorded_before": {},
+  "events": [
+    {
+      "at": "2026-12-09T10:55:05Z",
+      "type": "created",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "创建时指定",
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "title": "给 textkit 加 slugify 函数",
+      "origin": "human",
+      "cmd": "aipm new",
+      "op": "95deec32",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:05Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "stage": "plan",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "3181b41bb5418d14260a233a2b377ac39d4bef62",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.108
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "3181b41bb5418d14260a233a2b377ac39d4bef62"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "9beaa02c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:05Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "9beaa02c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:06Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "6b7abf3005019786",
+      "stage": "plan",
+      "decision": "approved",
+      "cmd": "aipm approve",
+      "op": "dcaee02b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:06Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "3181b41bb5418d14260a233a2b377ac39d4bef62",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.096
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "3181b41bb5418d14260a233a2b377ac39d4bef62"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "dcaee02b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:06Z",
+      "type": "approval",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "decision": "approved",
+      "by": "scenario-approver",
+      "artifacts": [
+        "intent.md"
+      ],
+      "audit": "6b7abf3005019786",
+      "cmd": "aipm approve",
+      "op": "dcaee02b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:06Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 批准 plan",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "in_progress"
+      },
+      "cmd": "aipm approve",
+      "op": "dcaee02b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:06Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "fields": {
+        "rework": {
+          "from": null,
+          "to": {
+            "designer": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "D1：没有被任何验收标准覆盖的成功标准：SC-1",
+                "D2：spec.md 里有、trace.yaml 里没有的验收标准：AC-1, AC-2",
+                "D2：AC-1 没有名称",
+                "D2：AC-1 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）",
+                "D2：AC-2 没有名称",
+                "D2：AC-2 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）"
+              ]
+            }
+          }
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "5e8b822a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:07Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "designer"
+      },
+      "stage": "design",
+      "purpose": "submit",
+      "passed": false,
+      "commit": "07da0d94bc9f18d2188f0980da4f880a10ffc84a",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.015
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.092
+        },
+        {
+          "id": "D1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D2",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "D3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "D4",
+          "status": "fail",
+          "note": "审查尚未完成（spec 对照 intent，审查状态：未开始）。引擎会请独立的 reviewer 审查",
+          "seconds": 0.001
+        }
+      ],
+      "refs": {
+        "commits": [
+          "07da0d94bc9f18d2188f0980da4f880a10ffc84a"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "4bfa7cf3",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:07Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:designer:draft",
+      "role": "designer",
+      "reason": "根据 intent 编写 spec",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "design",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_designer_draft-2026-12-09T105506Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:06Z",
+      "ended_at": "2026-12-09T10:55:07Z",
+      "stage_after": "design",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "5e8b822a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:08Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：design 阶段只差独立审查：请 reviewer 审查spec 对照 intent",
+      "stage": "design",
+      "purpose": "review_request",
+      "passed": false,
+      "commit": "07da0d94bc9f18d2188f0980da4f880a10ffc84a",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.004
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.088
+        },
+        {
+          "id": "D1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "D4",
+          "status": "fail",
+          "note": "审查尚未完成（spec 对照 intent，审查状态：未开始）。引擎会请独立的 reviewer 审查",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "07da0d94bc9f18d2188f0980da4f880a10ffc84a"
+        ]
+      },
+      "cmd": "aipm dispatch",
+      "op": "7f0a6f4c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:08Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：design 阶段只差独立审查：请 reviewer 审查spec 对照 intent",
+      "created": true,
+      "fields": {
+        "status": "待审查",
+        "requested": {
+          "by": "engine",
+          "at": "2026-12-09T10:55:08Z",
+          "fingerprint": "32f62cf483213bd5d496857e181b80771822f14970a3ff79edbff666c725615e"
+        },
+        "rounds": [],
+        "counted_from": 0,
+        "comments": [],
+        "pending": {}
+      },
+      "cmd": "aipm dispatch",
+      "op": "7f0a6f4c",
+      "v": 2,
+      "review": "spec",
+      "digest": "8ad9395061bd87cb5fa108c5773d6686a4d6860f199613c73c42ccaeb52d5fd2"
+    },
+    {
+      "at": "2026-12-09T10:55:08Z",
+      "type": "engine",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:engine:review-spec",
+      "reason": "design 阶段只差独立审查：请 reviewer 审查spec 对照 intent",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "lane": "feature",
+      "log": "",
+      "started_at": "2026-12-09T10:55:08Z",
+      "stage_after": "design",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "7f0a6f4c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:09Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "pending": {
+          "SC-1": {
+            "from": null,
+            "to": {
+              "verdict": "pass",
+              "evidence": "AC-1 AC-2 changes/CHG-0001/spec.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:09Z"
+            }
+          }
+        }
+      },
+      "cmd": "aipm review verdict",
+      "op": "73387ed3",
+      "v": 2,
+      "review": "spec",
+      "digest": "ac0ddc52eec8ccbf68023910a38ad07eb61b41061b92caa5cc8edefd0dc7c0a6"
+    },
+    {
+      "at": "2026-12-09T10:55:09Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "status": {
+          "from": "待审查",
+          "to": "已完成"
+        },
+        "rounds": {
+          "added": [
+            {
+              "round": 1,
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:09Z",
+              "fingerprint": "32f62cf483213bd5d496857e181b80771822f14970a3ff79edbff666c725615e",
+              "items": [
+                "SC-1"
+              ],
+              "verdicts": {
+                "SC-1": {
+                  "verdict": "pass",
+                  "evidence": "AC-1 AC-2 changes/CHG-0001/spec.md",
+                  "note": "",
+                  "by": "reviewer",
+                  "at": "2026-12-09T10:55:09Z"
+                }
+              },
+              "fingerprint_answers": "28bcf7e2de9787f0577c2bfb28c55e0f4d4d7aec8252538a0bfcce20608eeef3"
+            }
+          ]
+        },
+        "pending": {
+          "SC-1": {
+            "from": {
+              "verdict": "pass",
+              "evidence": "AC-1 AC-2 changes/CHG-0001/spec.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:09Z"
+            },
+            "to": null
+          }
+        }
+      },
+      "cmd": "aipm review done",
+      "op": "aa99896f",
+      "v": 2,
+      "review": "spec",
+      "digest": "070aa01cb8fa4683785c0069eaa57c34033cee7ecd513ca0a1e00d93574fa303"
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "stage": "design",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "07da0d94bc9f18d2188f0980da4f880a10ffc84a",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.014
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.088
+        },
+        {
+          "id": "D1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D2",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "D3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "D4",
+          "status": "pass",
+          "seconds": 0.006
+        }
+      ],
+      "refs": {
+        "commits": [
+          "07da0d94bc9f18d2188f0980da4f880a10ffc84a"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "19f6f6b0",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "19f6f6b0",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:reviewer:review-spec",
+      "role": "reviewer",
+      "reason": "独立审查：spec 对照 intent",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 2,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "high",
+      "lane": "feature",
+      "stage": "design",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_reviewer_review-spec-2026-12-09T105508Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:08Z",
+      "ended_at": "2026-12-09T10:55:10Z",
+      "stage_after": "design",
+      "review": "未开始",
+      "blockers_open": 0,
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "b1e77e2d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "3ee1a803f8a0701a",
+      "stage": "design",
+      "decision": "approved",
+      "cmd": "aipm approve",
+      "op": "95729bfc",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "design",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "07da0d94bc9f18d2188f0980da4f880a10ffc84a",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.014
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.087
+        },
+        {
+          "id": "D1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "D3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "D4",
+          "status": "pass",
+          "seconds": 0.003
+        }
+      ],
+      "refs": {
+        "commits": [
+          "07da0d94bc9f18d2188f0980da4f880a10ffc84a"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "95729bfc",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "approval",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "design",
+      "decision": "approved",
+      "by": "scenario-approver",
+      "artifacts": [
+        "spec.md"
+      ],
+      "audit": "3ee1a803f8a0701a",
+      "cmd": "aipm approve",
+      "op": "95729bfc",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 批准 design",
+      "from": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "awaiting_approval"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "architect",
+        "state": "in_progress"
+      },
+      "cmd": "aipm approve",
+      "op": "95729bfc",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:10Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "rework": {
+          "from": {
+            "designer": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "D1：没有被任何验收标准覆盖的成功标准：SC-1",
+                "D2：spec.md 里有、trace.yaml 里没有的验收标准：AC-1, AC-2",
+                "D2：AC-1 没有名称",
+                "D2：AC-1 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）",
+                "D2：AC-2 没有名称",
+                "D2：AC-2 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）"
+              ]
+            }
+          },
+          "to": null
+        }
+      },
+      "cmd": "aipm approve",
+      "op": "95729bfc",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:11Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "fields": {
+        "rework": {
+          "from": null,
+          "to": {
+            "architect": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "A1：没有 dev 任务覆盖的验收标准：AC-1, AC-2（实现类单元的任务都没有覆盖它们）",
+                "A1：没有测试验证的验收标准：AC-1, AC-2",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的任务：T-01, T-02, T-03",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的测试：TS-01, TS-02",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的监控项：M-1",
+                "A6：tech-plan.md “契约改动”（@contract-changes）一节没有填写新增外部依赖或服务（@new-dependencies）（没有就写“无”）"
+              ]
+            }
+          }
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "dc897101",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:12Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "architect"
+      },
+      "created": true,
+      "fields": {
+        "status": "待审查",
+        "requested": {
+          "by": "architect",
+          "at": "2026-12-09T10:55:12Z",
+          "fingerprint": "d2eb8113e2a227b112973cb781730e3f735a40f21f4f832c3e0d452e35c9dae8"
+        },
+        "rounds": [],
+        "counted_from": 0,
+        "comments": [],
+        "pending": {}
+      },
+      "cmd": "aipm review request",
+      "op": "b2dbb254",
+      "v": 2,
+      "review": "plan",
+      "digest": "4eae482f7f77a2e0e793f5753570b03d51613e129cbe44fdda56de546db1eda8"
+    },
+    {
+      "at": "2026-12-09T10:55:12Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:architect:draft",
+      "role": "architect",
+      "reason": "编写技术方案、契约和追溯链",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "first",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "high",
+      "lane": "feature",
+      "stage": "architect",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_architect_draft-2026-12-09T105511Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:11Z",
+      "ended_at": "2026-12-09T10:55:12Z",
+      "stage_after": "architect",
+      "review": "待审查",
+      "blockers_open": 0,
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "dc897101",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:13Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "pending": {
+          "AC-1": {
+            "from": null,
+            "to": {
+              "verdict": "pass",
+              "evidence": "T-01 T-02 TS-01 changes/CHG-0001/tech-plan.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:13Z"
+            }
+          }
+        }
+      },
+      "cmd": "aipm review verdict",
+      "op": "b9800dcb",
+      "v": 2,
+      "review": "plan",
+      "digest": "ea057934cb6cfb8ceb6f3bbec28544ff92b683026daec22fcb94f12a1d4f9a24"
+    },
+    {
+      "at": "2026-12-09T10:55:13Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "pending": {
+          "AC-2": {
+            "from": null,
+            "to": {
+              "verdict": "pass",
+              "evidence": "T-01 T-02 TS-02 changes/CHG-0001/tech-plan.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:13Z"
+            }
+          }
+        }
+      },
+      "cmd": "aipm review verdict",
+      "op": "7b042f7c",
+      "v": 2,
+      "review": "plan",
+      "digest": "90c82389c6516fed64d4478c0b40e62f239f7abbb1cd0f46645db6c8a03e530c"
+    },
+    {
+      "at": "2026-12-09T10:55:14Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "status": {
+          "from": "待审查",
+          "to": "已完成"
+        },
+        "rounds": {
+          "added": [
+            {
+              "round": 1,
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:14Z",
+              "fingerprint": "d2eb8113e2a227b112973cb781730e3f735a40f21f4f832c3e0d452e35c9dae8",
+              "items": [
+                "AC-1",
+                "AC-2"
+              ],
+              "verdicts": {
+                "AC-1": {
+                  "verdict": "pass",
+                  "evidence": "T-01 T-02 TS-01 changes/CHG-0001/tech-plan.md",
+                  "note": "",
+                  "by": "reviewer",
+                  "at": "2026-12-09T10:55:13Z"
+                },
+                "AC-2": {
+                  "verdict": "pass",
+                  "evidence": "T-01 T-02 TS-02 changes/CHG-0001/tech-plan.md",
+                  "note": "",
+                  "by": "reviewer",
+                  "at": "2026-12-09T10:55:13Z"
+                }
+              }
+            }
+          ]
+        },
+        "pending": {
+          "AC-1": {
+            "from": {
+              "verdict": "pass",
+              "evidence": "T-01 T-02 TS-01 changes/CHG-0001/tech-plan.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:13Z"
+            },
+            "to": null
+          },
+          "AC-2": {
+            "from": {
+              "verdict": "pass",
+              "evidence": "T-01 T-02 TS-02 changes/CHG-0001/tech-plan.md",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:13Z"
+            },
+            "to": null
+          }
+        }
+      },
+      "cmd": "aipm review done",
+      "op": "c87d8f63",
+      "v": 2,
+      "review": "plan",
+      "digest": "22622c1468baba2aafc80c3135108ec2edfae44f69f4f22a2418a89c4e7e8197"
+    },
+    {
+      "at": "2026-12-09T10:55:14Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "stage": "architect",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.004
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.027
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.108
+        },
+        {
+          "id": "A1",
+          "status": "pass",
+          "seconds": 0.008
+        },
+        {
+          "id": "A2",
+          "status": "pass",
+          "note": "contracts/api.openapi.yaml 不存在，跳过；contracts/ui-manifest.yaml 不存在，跳过；contracts/schema.sql 不存在，跳过",
+          "seconds": 0.0
+        },
+        {
+          "id": "A3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "A4",
+          "status": "pass",
+          "seconds": 0.006
+        },
+        {
+          "id": "A5",
+          "status": "pass",
+          "note": "未声明破坏性变更，通道不是 critical，无需迁移方案",
+          "seconds": 0.001
+        },
+        {
+          "id": "A6",
+          "status": "pass",
+          "seconds": 0.001
+        }
+      ],
+      "refs": {
+        "commits": [
+          "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "de6902d3",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:14Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "why": "architect 阶段闸门通过，提交",
+      "from": {
+        "lane": "feature",
+        "stage": "architect",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "develop",
+        "state": "in_progress"
+      },
+      "cmd": "aipm submit",
+      "op": "de6902d3",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:14Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "why": "architect 阶段闸门通过，提交",
+      "fields": {
+        "baseline_commit": {
+          "from": null,
+          "to": "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833"
+        },
+        "tasks": {
+          "T-01": {
+            "from": null,
+            "to": {
+              "status": "pending",
+              "blocked_by": null
+            }
+          },
+          "T-02": {
+            "from": null,
+            "to": {
+              "status": "pending",
+              "blocked_by": null
+            }
+          }
+        },
+        "tests": {
+          "TS-01": {
+            "from": null,
+            "to": {
+              "status": "pending",
+              "fix_attempts": 0,
+              "disputes": 0
+            }
+          },
+          "TS-02": {
+            "from": null,
+            "to": {
+              "status": "pending",
+              "fix_attempts": 0,
+              "disputes": 0
+            }
+          }
+        },
+        "origin_commit": {
+          "from": null,
+          "to": "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833"
+        },
+        "rework": {
+          "from": {
+            "architect": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "A1：没有 dev 任务覆盖的验收标准：AC-1, AC-2（实现类单元的任务都没有覆盖它们）",
+                "A1：没有测试验证的验收标准：AC-1, AC-2",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的任务：T-01, T-02, T-03",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的测试：TS-01, TS-02",
+                "A1：tech-plan.md 里有、trace.yaml 里没有的监控项：M-1",
+                "A6：tech-plan.md “契约改动”（@contract-changes）一节没有填写新增外部依赖或服务（@new-dependencies）（没有就写“无”）"
+              ]
+            }
+          },
+          "to": null
+        }
+      },
+      "refs": {
+        "commits": [
+          "9b3fd2b9a0d914541bf5ac5b7ebfa13ab7ae9833"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "de6902d3",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:14Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:reviewer:review",
+      "role": "reviewer",
+      "reason": "审查技术方案",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 2,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "high",
+      "lane": "feature",
+      "stage": "architect",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_reviewer_review-2026-12-09T105512Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:12Z",
+      "ended_at": "2026-12-09T10:55:14Z",
+      "stage_after": "develop",
+      "review": "已完成",
+      "blockers_open": 0,
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "c746fd78",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:15Z",
+      "type": "engine",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:engine:start",
+      "reason": "为各角色创建工作区",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "lane": "feature",
+      "log": "",
+      "started_at": "2026-12-09T10:55:15Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "5a62156a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:16Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "test"
+      },
+      "fields": {
+        "tasks": {
+          "T-02": {
+            "from": {
+              "status": "pending",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "in_progress",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task start",
+      "op": "1f4ed05c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:16Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "dev"
+      },
+      "fields": {
+        "tasks": {
+          "T-01": {
+            "from": {
+              "status": "pending",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "in_progress",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task start",
+      "op": "6f540cc9",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:16Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "dev"
+      },
+      "fields": {
+        "tasks": {
+          "T-01": {
+            "from": {
+              "status": "in_progress",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "done",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task done",
+      "op": "88559980",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:16Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "test"
+      },
+      "fields": {
+        "tasks": {
+          "T-02": {
+            "from": {
+              "status": "in_progress",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "done",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task done",
+      "op": "1ff8446e",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:17Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:dev:tasks",
+      "role": "dev",
+      "reason": "完成任务 T-01",
+      "unit": "dev",
+      "batch": [
+        "T-01"
+      ],
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "develop",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_dev_tasks-2026-12-09T105515Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:15Z",
+      "ended_at": "2026-12-09T10:55:16Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "d8fa6348",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:17Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:test:tasks",
+      "role": "test",
+      "reason": "完成任务 T-02",
+      "unit": "test",
+      "batch": [
+        "T-02"
+      ],
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "develop",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_test_tasks-2026-12-09T105515Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:15Z",
+      "ended_at": "2026-12-09T10:55:17Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "d8fa6348",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:17Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "fields": {
+        "tasks": {
+          "T-01": {
+            "from": {
+              "status": "done",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "pending",
+              "blocked_by": null
+            }
+          }
+        },
+        "rework": {
+          "from": null,
+          "to": {
+            "dev": {
+              "attempts": 1,
+              "kind": "merge",
+              "reasons": [
+                "[dev] 提交 69339491（T-01）改了任务范围之外的文件：tests/unit/test_added_by_dev.py"
+              ]
+            }
+          }
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "d4bb3944",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:17Z",
+      "type": "engine",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:engine:merge",
+      "reason": "全部任务完成：合并各角色的产出并提交出阶段",
+      "ok": true,
+      "exit": 1,
+      "timed_out": false,
+      "progressed": true,
+      "lane": "feature",
+      "log": "",
+      "started_at": "2026-12-09T10:55:17Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "d4bb3944",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:18Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "dev"
+      },
+      "fields": {
+        "tasks": {
+          "T-01": {
+            "from": {
+              "status": "pending",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "in_progress",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task start",
+      "op": "62ef5d7f",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:18Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "dev"
+      },
+      "fields": {
+        "tasks": {
+          "T-01": {
+            "from": {
+              "status": "in_progress",
+              "blocked_by": null
+            },
+            "to": {
+              "status": "done",
+              "blocked_by": null
+            }
+          }
+        }
+      },
+      "cmd": "aipm task done",
+      "op": "67ba0714",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:19Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:dev:tasks",
+      "role": "dev",
+      "reason": "完成任务 T-01",
+      "unit": "dev",
+      "batch": [
+        "T-01"
+      ],
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "develop",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_dev_tasks-2026-12-09T105518Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:18Z",
+      "ended_at": "2026-12-09T10:55:19Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "ae0e5931",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:19Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "fields": {
+        "merged": {
+          "from": null,
+          "to": {
+            "dev": "414fdbf2acb8fb6f4c71f7f0f4b0ce73342eecab"
+          }
+        },
+        "merges": {
+          "from": null,
+          "to": [
+            {
+              "unit": "dev",
+              "commit": "8acda534fdf92d053227577e9542539d5cb49244"
+            }
+          ]
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "e386d018",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:19Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "fields": {
+        "merged": {
+          "test": {
+            "from": null,
+            "to": "bbd437410b4c7ecb028be09e5dd63272de8294ba"
+          }
+        },
+        "merges": {
+          "added": [
+            {
+              "unit": "test",
+              "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb"
+            }
+          ]
+        }
+      },
+      "refs": {
+        "commits": [
+          "bbd437410b4c7ecb028be09e5dd63272de8294ba"
+        ]
+      },
+      "cmd": "aipm dispatch",
+      "op": "e386d018",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:24Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "stage": "develop",
+      "purpose": "submit",
+      "passed": false,
+      "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.087
+        },
+        {
+          "id": "V1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "V3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "V4",
+          "status": "pass",
+          "seconds": 0.11
+        },
+        {
+          "id": "V5",
+          "status": "pass",
+          "seconds": 0.017
+        },
+        {
+          "id": "V6",
+          "status": "pass",
+          "seconds": 0.019
+        },
+        {
+          "id": "V2",
+          "status": "pass",
+          "note": "测试命令通过：PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+          "seconds": 0.497
+        },
+        {
+          "id": "V7",
+          "status": "pass",
+          "note": "2 个登记的测试都有通过的用例，并且验证到了这次改动",
+          "seconds": 3.399
+        },
+        {
+          "id": "V8",
+          "status": "pass",
+          "note": "以前的变更没有登记过测试",
+          "seconds": 0.001
+        },
+        {
+          "id": "V9",
+          "status": "pass",
+          "note": "不是引擎为事故自动建立的修复，不适用",
+          "seconds": 0.0
+        },
+        {
+          "id": "Q1",
+          "status": "pass",
+          "note": "python3 -m compileall -q src：通过",
+          "seconds": 0.11
+        },
+        {
+          "id": "Q2",
+          "status": "pass",
+          "note": "python3 scripts/check_deps.py src：通过",
+          "seconds": 0.105
+        },
+        {
+          "id": "V10",
+          "status": "fail",
+          "note": "审查尚未完成（实现对照 spec 的验收标准，审查状态：未开始）。引擎会请独立的 reviewer 审查",
+          "seconds": 0.001
+        }
+      ],
+      "refs": {
+        "commits": [
+          "8512bad44eb377c00a9c5b887b13959da964a8fb"
+        ]
+      },
+      "cmd": "aipm dispatch",
+      "op": "e386d018",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:24Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "created": true,
+      "fields": {
+        "status": "待审查",
+        "requested": {
+          "by": "engine",
+          "at": "2026-12-09T10:55:24Z",
+          "fingerprint": "tree:19c832eee6106594dd598337e6b4021032c50d19",
+          "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb",
+          "context": [
+            "G0 status.yaml 和 trace.yaml 结构合法：通过",
+            "G1 已批准的文档未被改动：通过",
+            "G3 审批记录有审批人的有效签名，要人批准的阶段都批准过：通过",
+            "G2 变更符合当前通道的规则：通过",
+            "V1 全部任务已完成：通过",
+            "V3 没有未关闭的变更请求：通过",
+            "V4 每个提交都在所属任务的文件范围内，每个单元只提交了自己的任务：通过",
+            "V5 develop 期间上游文档和契约未被改动：通过",
+            "V6 依赖清单的改动与方案声明一致：通过",
+            "V2 全部测试通过：通过（测试命令通过：PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests）",
+            "V7 登记的测试都有通过的用例，且验证到了这次改动：通过（2 个登记的测试都有通过的用例，并且验证到了这次改动）",
+            "V8 以前的变更交付的测试都还在：通过（以前的变更没有登记过测试）",
+            "V9 事故修复的复现测试在出问题的提交上失败、修复后通过：通过（不是引擎为事故自动建立的修复，不适用）",
+            "Q1 构建（字节码编译）（可配置的检查）：通过（python3 -m compileall -q src：通过）",
+            "Q2 依赖检查（不引入第三方包）（可配置的检查）：通过（python3 scripts/check_deps.py src：通过）"
+          ]
+        },
+        "rounds": [],
+        "counted_from": 0,
+        "comments": [],
+        "pending": {}
+      },
+      "cmd": "aipm dispatch",
+      "op": "e386d018",
+      "v": 2,
+      "review": "code",
+      "digest": "52ff48b1fbe3840e2d06dfa519c6a6b1b823ca9bb7245d2bfcaaaed8a2bf2244"
+    },
+    {
+      "at": "2026-12-09T10:55:24Z",
+      "type": "engine",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:engine:merge",
+      "reason": "全部任务完成：合并各角色的产出并提交出阶段",
+      "ok": true,
+      "exit": 1,
+      "timed_out": false,
+      "progressed": true,
+      "lane": "feature",
+      "log": "",
+      "started_at": "2026-12-09T10:55:24Z",
+      "stage_after": "develop",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "e386d018",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:25Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "pending": {
+          "AC-1": {
+            "from": null,
+            "to": {
+              "verdict": "pass",
+              "evidence": "TS-01 tests/unit/test_slugify.py",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:25Z"
+            }
+          }
+        }
+      },
+      "cmd": "aipm review verdict",
+      "op": "0dd064d2",
+      "v": 2,
+      "review": "code",
+      "digest": "7eedea67d7cd08b5df0646d36616da8aad4a857c502496690db89565e9b114b7"
+    },
+    {
+      "at": "2026-12-09T10:55:25Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "pending": {
+          "AC-2": {
+            "from": null,
+            "to": {
+              "verdict": "pass",
+              "evidence": "TS-02 tests/unit/test_slugify.py",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:25Z"
+            }
+          }
+        }
+      },
+      "cmd": "aipm review verdict",
+      "op": "9f7411c4",
+      "v": 2,
+      "review": "code",
+      "digest": "0e9688b3d3a4fa246d57be19a78c2672342fecc9ed785f08a73339313de0524f"
+    },
+    {
+      "at": "2026-12-09T10:55:26Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "reviewer"
+      },
+      "fields": {
+        "status": {
+          "from": "待审查",
+          "to": "已完成"
+        },
+        "rounds": {
+          "added": [
+            {
+              "round": 1,
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:26Z",
+              "fingerprint": "tree:19c832eee6106594dd598337e6b4021032c50d19",
+              "items": [
+                "AC-1",
+                "AC-2"
+              ],
+              "verdicts": {
+                "AC-1": {
+                  "verdict": "pass",
+                  "evidence": "TS-01 tests/unit/test_slugify.py",
+                  "note": "",
+                  "by": "reviewer",
+                  "at": "2026-12-09T10:55:25Z"
+                },
+                "AC-2": {
+                  "verdict": "pass",
+                  "evidence": "TS-02 tests/unit/test_slugify.py",
+                  "note": "",
+                  "by": "reviewer",
+                  "at": "2026-12-09T10:55:25Z"
+                }
+              },
+              "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb"
+            }
+          ]
+        },
+        "pending": {
+          "AC-1": {
+            "from": {
+              "verdict": "pass",
+              "evidence": "TS-01 tests/unit/test_slugify.py",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:25Z"
+            },
+            "to": null
+          },
+          "AC-2": {
+            "from": {
+              "verdict": "pass",
+              "evidence": "TS-02 tests/unit/test_slugify.py",
+              "note": "",
+              "by": "reviewer",
+              "at": "2026-12-09T10:55:25Z"
+            },
+            "to": null
+          }
+        }
+      },
+      "cmd": "aipm review done",
+      "op": "80100995",
+      "v": 2,
+      "review": "code",
+      "digest": "bff65a4d73f1d66fcc19b8401138c6b20e159b2d7bef21965341d666fd377d4a"
+    },
+    {
+      "at": "2026-12-09T10:55:26Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:reviewer:review-code",
+      "role": "reviewer",
+      "reason": "独立审查：实现对照 spec 的验收标准",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 2,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "high",
+      "lane": "feature",
+      "stage": "develop",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_reviewer_review-code-2026-12-09T105524Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:24Z",
+      "ended_at": "2026-12-09T10:55:26Z",
+      "stage_after": "develop",
+      "review": "已完成",
+      "blockers_open": 0,
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "65046ef4",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:31Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "调度器：全部任务完成：合并各角色的产出并提交出阶段",
+      "stage": "develop",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "8512bad44eb377c00a9c5b887b13959da964a8fb",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.005
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.106
+        },
+        {
+          "id": "V1",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "V3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "V4",
+          "status": "pass",
+          "seconds": 0.138
+        },
+        {
+          "id": "V5",
+          "status": "pass",
+          "seconds": 0.023
+        },
+        {
+          "id": "V6",
+          "status": "pass",
+          "seconds": 0.022
+        },
+        {
+          "id": "V2",
+          "status": "pass",
+          "note": "测试命令通过：PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+          "seconds": 0.322
+        },
+        {
+          "id": "V7",
+          "status": "pass",
+          "note": "2 个登记的测试都有通过的用例，并且验证到了这次改动",
+          "seconds": 3.271
+        },
+        {
+          "id": "V8",
+          "status": "pass",
+          "note": "以前的变更没有登记过测试",
+          "seconds": 0.001
+        },
+        {
+          "id": "V9",
+          "status": "pass",
+          "note": "不是引擎为事故自动建立的修复，不适用",
+          "seconds": 0.0
+        },
+        {
+          "id": "Q1",
+          "status": "pass",
+          "note": "python3 -m compileall -q src：通过",
+          "seconds": 0.109
+        },
+        {
+          "id": "Q2",
+          "status": "pass",
+          "note": "python3 scripts/check_deps.py src：通过",
+          "seconds": 0.113
+        },
+        {
+          "id": "V10",
+          "status": "pass",
+          "seconds": 0.032
+        }
+      ],
+      "refs": {
+        "commits": [
+          "8512bad44eb377c00a9c5b887b13959da964a8fb"
+        ]
+      },
+      "cmd": "aipm dispatch",
+      "op": "c07b2cfe",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:31Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "develop 阶段闸门通过，提交",
+      "from": {
+        "lane": "feature",
+        "stage": "develop",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "in_progress"
+      },
+      "cmd": "aipm dispatch",
+      "op": "c07b2cfe",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:31Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "develop 阶段闸门通过，提交",
+      "fields": {
+        "tests": {
+          "TS-01": {
+            "from": {
+              "status": "pending",
+              "fix_attempts": 0,
+              "disputes": 0
+            },
+            "to": {
+              "status": "passing",
+              "fix_attempts": 0,
+              "disputes": 0
+            }
+          },
+          "TS-02": {
+            "from": {
+              "status": "pending",
+              "fix_attempts": 0,
+              "disputes": 0
+            },
+            "to": {
+              "status": "passing",
+              "fix_attempts": 0,
+              "disputes": 0
+            }
+          }
+        },
+        "rework": {
+          "from": {
+            "dev": {
+              "attempts": 1,
+              "kind": "merge",
+              "reasons": [
+                "[dev] 提交 69339491（T-01）改了任务范围之外的文件：tests/unit/test_added_by_dev.py"
+              ]
+            }
+          },
+          "to": null
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "c07b2cfe",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:31Z",
+      "type": "engine",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:engine:merge",
+      "reason": "全部任务完成：合并各角色的产出并提交出阶段",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "lane": "feature",
+      "log": "",
+      "started_at": "2026-12-09T10:55:31Z",
+      "stage_after": "deploy",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "c07b2cfe",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:32Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "fields": {
+        "rework": {
+          "from": null,
+          "to": {
+            "releaser": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "R5：deploy-plan.yaml deploy/steps/0: '' should be non-empty",
+                "R5：deploy-plan.yaml rollback/data_loss: '' should be non-empty",
+                "R5：deploy-plan.yaml rollback/steps/0: '' should be non-empty"
+              ]
+            }
+          }
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "cacd6aed",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:34Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "releaser"
+      },
+      "stage": "deploy",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.004
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.027
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.104
+        },
+        {
+          "id": "R5",
+          "status": "pass",
+          "seconds": 0.023
+        },
+        {
+          "id": "R2",
+          "status": "pass",
+          "note": "cli：一致性核对通过；已在配置中放弃核对：api；已在配置中放弃核对：schema；已在配置中放弃核对：ui",
+          "seconds": 0.231
+        },
+        {
+          "id": "R3",
+          "status": "pass",
+          "note": "AI 配置没有变化",
+          "seconds": 0.003
+        },
+        {
+          "id": "R4",
+          "status": "pass",
+          "note": "当前通道不要求",
+          "seconds": 0.001
+        },
+        {
+          "id": "R1",
+          "status": "pass",
+          "note": "测试命令通过：PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+          "seconds": 0.356
+        }
+      ],
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "88c8e58b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:34Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "role",
+        "name": "releaser"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "88c8e58b",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:34Z",
+      "type": "session",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0001:releaser:plan",
+      "role": "releaser",
+      "reason": "编写发布方案和发布、回滚脚本",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "deploy",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0001_releaser_plan-2026-12-09T105532Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T10:55:32Z",
+      "ended_at": "2026-12-09T10:55:34Z",
+      "stage_after": "deploy",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "cacd6aed",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "54ee8a1557dc4131",
+      "stage": "deploy",
+      "decision": "approved",
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "220ac675",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "gates",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "deploy",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.005
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.031
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.094
+        },
+        {
+          "id": "R5",
+          "status": "pass",
+          "seconds": 0.019
+        },
+        {
+          "id": "R2",
+          "status": "pass",
+          "note": "cli：一致性核对通过；已在配置中放弃核对：api；已在配置中放弃核对：schema；已在配置中放弃核对：ui",
+          "seconds": 0.226
+        },
+        {
+          "id": "R3",
+          "status": "pass",
+          "note": "AI 配置没有变化",
+          "seconds": 0.003
+        },
+        {
+          "id": "R4",
+          "status": "pass",
+          "note": "当前通道不要求",
+          "seconds": 0.001
+        },
+        {
+          "id": "R1",
+          "status": "pass",
+          "note": "测试命令通过：PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+          "seconds": 0.342
+        }
+      ],
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "220ac675",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "approval",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "deploy",
+      "decision": "approved",
+      "by": "scenario-approver",
+      "artifacts": [
+        "deploy-plan.yaml",
+        "release"
+      ],
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "audit": "54ee8a1557dc4131",
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "220ac675",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 批准 deploy",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_approval"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_release"
+      },
+      "cmd": "aipm approve",
+      "op": "220ac675",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "rework": {
+          "from": {
+            "releaser": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "R5：deploy-plan.yaml deploy/steps/0: '' should be non-empty",
+                "R5：deploy-plan.yaml rollback/data_loss: '' should be non-empty",
+                "R5：deploy-plan.yaml rollback/steps/0: '' should be non-empty"
+              ]
+            }
+          },
+          "to": null
+        }
+      },
+      "cmd": "aipm approve",
+      "op": "220ac675",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:35Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "deploy",
+      "audit": "7cafb0870e69967b",
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "releases": {
+          "from": null,
+          "to": [
+            {
+              "action": "deploy",
+              "ok": true,
+              "at": "2026-12-09T10:55:36Z",
+              "by": "scenario-approver",
+              "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+              "reason": "",
+              "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
+            }
+          ]
+        }
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "releases": {
+          "added": [
+            {
+              "action": "verify",
+              "ok": false,
+              "at": "2026-12-09T10:55:36Z",
+              "by": "scenario-approver",
+              "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+              "reason": "",
+              "detail": "sh scripts/release/verify.sh（退出码 1）\n发布后检查失败（场景脚本注入）"
+            }
+          ]
+        }
+      },
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "release",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "ok": false,
+      "by": "scenario-approver",
+      "via": "human",
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "rollback_pending": {
+          "from": null,
+          "to": {
+            "at": "2026-12-09T10:55:36Z",
+            "by": "scenario-approver",
+            "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+            "reason": "发布失败",
+            "signal": null,
+            "host": "wangyonggangdeMacBook-Pro.local",
+            "pid": 84300
+          }
+        }
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "releases": {
+          "added": [
+            {
+              "action": "rollback",
+              "ok": true,
+              "at": "2026-12-09T10:55:36Z",
+              "by": "scenario-approver",
+              "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+              "reason": "发布失败",
+              "detail": "sh scripts/release/rollback.sh CHG-0001（退出码 0）"
+            }
+          ]
+        },
+        "rollback_pending": {
+          "from": {
+            "at": "2026-12-09T10:55:36Z",
+            "by": "scenario-approver",
+            "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+            "reason": "发布失败",
+            "signal": null,
+            "host": "wangyonggangdeMacBook-Pro.local",
+            "pid": 84300
+          },
+          "to": null
+        }
+      },
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "signal",
+      "subject": "SIG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "created": true,
+      "fields": {
+        "id": "SIG-0001",
+        "type": "reminder",
+        "at": "2026-12-09T10:55:36Z",
+        "summary": "CHG-0001：已回滚：发布失败。线上已退回发布之前的版本，这个变更不再算已发布。下一步由人决定：查明原因后 aipm resume（人确认的发布确认仍然有效时回到等待发布，可以再次 aipm deploy run；按策略的确认只用于一次发布，恢复时作废，回到 deploy 重新确认），或 aipm regress / aipm cancel。原话：回滚的原因：发布失败；被回滚的提交 13ae897fbf。下一步：aipm resume --change CHG-0001 --reason \"<查明的原因>\"（发布确认仍然有效时回到等待发布）；aipm regress --change CH…（截断，原长 314 字）",
+        "source": "engine",
+        "change": "CHG-0001",
+        "monitor": null,
+        "severity": "high",
+        "status": "new",
+        "candidate": null
+      },
+      "refs": {
+        "changes": [
+          "CHG-0001"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "pause",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "已回滚：发布失败。线上已退回发布之前的版本，这个变更不再算已发布。下一步由人决定：查明原因后 aipm resume（人确认的发布确认仍然有效时回到等待发布，可以再次 aipm deploy run；按策略的确认只用于一次发布，恢复时作废，回到 deploy 重新确认），或 aipm regress / aipm cancel",
+      "gate": "回滚",
+      "signal": "SIG-0001",
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "已回滚：发布失败。线上已退回发布之前的版本，这个变更不再算已发布。下一步由人决定：查明原因后 aipm resume（人确认的发布确认仍然有效时回到等待发布，可以再次 aipm deploy run；按策略的确认只用于一次发布，恢复时作废，回到 deploy 重新确认），或 aipm regress / aipm cancel",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_release"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "blocked"
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "paused": {
+          "from": null,
+          "to": {
+            "gate": "回滚",
+            "quote": "回滚的原因：发布失败；被回滚的提交 13ae897fbf",
+            "commands": [
+              "aipm resume --change CHG-0001 --reason \"<查明的原因>\"（发布确认仍然有效时回到等待发布）",
+              "aipm regress --change CHG-0001 --to <plan|design|architect> --reason \"<理由>\"",
+              "aipm cancel --change CHG-0001 --reason \"<理由>\""
+            ],
+            "signal": "SIG-0001",
+            "at": "2026-12-09T10:55:36Z",
+            "from": "awaiting_release"
+          }
+        }
+      },
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:36Z",
+      "type": "rollback",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "发布失败",
+      "ok": true,
+      "by": "scenario-approver",
+      "cmd": "aipm deploy run",
+      "op": "b3ba438d",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "signal",
+      "subject": "SIG-0001",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "fields": {
+        "status": {
+          "from": "new",
+          "to": "dismissed"
+        },
+        "dismissed": {
+          "from": null,
+          "to": {
+            "by": "scenario-approver",
+            "at": "2026-12-09T10:55:37Z",
+            "reason": "场景脚本：发布后检查的故障已排除，重新发布"
+          }
+        }
+      },
+      "refs": {
+        "changes": [
+          "CHG-0001"
+        ]
+      },
+      "cmd": "aipm signal dismiss",
+      "op": "b80c7c54",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "action": "resume",
+      "audit": "240e0e249861ebe3",
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "blocked"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "in_progress"
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "fields": {
+        "paused": {
+          "from": {
+            "gate": "回滚",
+            "quote": "回滚的原因：发布失败；被回滚的提交 13ae897fbf",
+            "commands": [
+              "aipm resume --change CHG-0001 --reason \"<查明的原因>\"（发布确认仍然有效时回到等待发布）",
+              "aipm regress --change CHG-0001 --to <plan|design|architect> --reason \"<理由>\"",
+              "aipm cancel --change CHG-0001 --reason \"<理由>\""
+            ],
+            "signal": "SIG-0001",
+            "at": "2026-12-09T10:55:36Z",
+            "from": "awaiting_release"
+          },
+          "to": null
+        }
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "发布确认仍然有效，回到等待发布",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_release"
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "fields": {
+        "counted_from": {
+          "from": 0,
+          "to": 1
+        }
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2,
+      "review": "spec",
+      "digest": "f4393c9424f6e67ff425e2a6d0b592cbd30e169abb132501310246ef725f27a3"
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "fields": {
+        "counted_from": {
+          "from": 0,
+          "to": 1
+        }
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2,
+      "review": "plan",
+      "digest": "23f91e923ba9471d0d266c299f9d6e5e51e14a7790e9069ff33bf4ee3e76b85e"
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "review",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本：发布后检查的故障已排除，重新发布",
+      "fields": {
+        "counted_from": {
+          "from": 0,
+          "to": 1
+        }
+      },
+      "cmd": "aipm resume",
+      "op": "2b9be370",
+      "v": 2,
+      "review": "code",
+      "digest": "fb534aee989d6b07526301730492e19f64fc08c13a005f6bc48e744a50b7abd5"
+    },
+    {
+      "at": "2026-12-09T10:55:37Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "deploy",
+      "audit": "1e28fe8b31acd6bb",
+      "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "6c663200",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:38Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "releases": {
+          "added": [
+            {
+              "action": "deploy",
+              "ok": true,
+              "at": "2026-12-09T10:55:38Z",
+              "by": "scenario-approver",
+              "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+              "reason": "",
+              "detail": "sh scripts/release/deploy.sh CHG-0001（退出码 0）"
+            }
+          ]
+        }
+      },
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "6c663200",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:38Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "fields": {
+        "releases": {
+          "added": [
+            {
+              "action": "verify",
+              "ok": true,
+              "at": "2026-12-09T10:55:38Z",
+              "by": "scenario-approver",
+              "commit": "13ae897fbf3208ad22297c0717f255747951059f",
+              "reason": "",
+              "detail": "sh scripts/release/verify.sh（退出码 0）"
+            }
+          ]
+        }
+      },
+      "refs": {
+        "commits": [
+          "13ae897fbf3208ad22297c0717f255747951059f"
+        ]
+      },
+      "cmd": "aipm deploy run",
+      "op": "6c663200",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:38Z",
+      "type": "release",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "ok": true,
+      "by": "scenario-approver",
+      "via": "human",
+      "cmd": "aipm deploy run",
+      "op": "6c663200",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:38Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "发布命令成功、发布后检查通过",
+      "from": {
+        "lane": "feature",
+        "stage": "deploy",
+        "state": "awaiting_release"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "maintain",
+        "state": "in_progress"
+      },
+      "cmd": "aipm deploy run",
+      "op": "6c663200",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:39Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "from": {
+        "lane": "feature",
+        "stage": "maintain",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "maintain",
+        "state": "awaiting_evaluation"
+      },
+      "cmd": "aipm monitor run",
+      "op": "f42e1e65",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:39Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "engine"
+      },
+      "fields": {
+        "outcome": {
+          "from": null,
+          "to": {
+            "evaluated_at": "2028-01-13T10:55:39Z",
+            "criteria": {
+              "SC-1": "not_evaluated"
+            },
+            "evaluations": {},
+            "reminder_signal": null,
+            "evaluate_by": "2028-01-27T10:55:39Z"
+          }
+        }
+      },
+      "cmd": "aipm monitor run",
+      "op": "f42e1e65",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:39Z",
+      "type": "human",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本代替人评估",
+      "action": "outcome",
+      "audit": "f33a4095eb8503f4",
+      "criterion": "SC-1",
+      "verdict": "met",
+      "cmd": "aipm outcome set",
+      "op": "b014bc6f",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:39Z",
+      "type": "transition",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本代替人评估",
+      "from": {
+        "lane": "feature",
+        "stage": "maintain",
+        "state": "awaiting_evaluation"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "maintain",
+        "state": "done"
+      },
+      "cmd": "aipm outcome set",
+      "op": "b014bc6f",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:39Z",
+      "type": "update",
+      "change": "CHG-0001",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "场景脚本代替人评估",
+      "fields": {
+        "outcome": {
+          "criteria": {
+            "from": {
+              "SC-1": "not_evaluated"
+            },
+            "to": {
+              "SC-1": "met"
+            }
+          },
+          "evaluations": {
+            "from": {},
+            "to": {
+              "SC-1": {
+                "by": "scenario-approver",
+                "at": "2026-12-09T10:55:39Z",
+                "note": "场景脚本代替人评估"
+              }
+            }
+          }
+        }
+      },
+      "cmd": "aipm outcome set",
+      "op": "b014bc6f",
+      "v": 2
+    }
+  ]
+}

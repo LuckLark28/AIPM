@@ -1,0 +1,130 @@
+// 主窗口：左栏需求列表、中栏标签页和文档、右栏动态（docs/design/03-workbench.md 第 2 节）。
+import { useEffect, useMemo, useState } from "react";
+import { errorText, type EngineApi } from "../engine/api";
+import type { History } from "../engine/types";
+import { useAsync } from "../hooks/useAsync";
+import { useProjectData } from "../hooks/useProjectData";
+import { dispatcherView } from "../model/dispatcher";
+import { buildGroups } from "../model/groups";
+import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, type Tab, type TabRef, type TabsState } from "../model/tabs";
+import CandidatesView from "./CandidatesView";
+import ChangeView from "./ChangeView";
+import DraftView from "./DraftView";
+import ItemView from "./ItemView";
+import LeftColumn from "./LeftColumn";
+import RightColumn from "./RightColumn";
+import TabBar from "./TabBar";
+
+const RIGHT_KEY = "aipm.workbench.rightCollapsed"; // 窗口状态：右栏收起没有
+
+function projectName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+export default function Workbench({ engine, project, onSwitchProject }: { engine: EngineApi; project: string; onSwitchProject: () => void }) {
+  const data = useProjectData(engine, project);
+  const [tabs, setTabs] = useState<TabsState>(EMPTY_TABS);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(RIGHT_KEY) === "1");
+  const [engineCmd, setEngineCmd] = useState("");
+
+  useEffect(() => {
+    localStorage.setItem(RIGHT_KEY, collapsed ? "1" : "0");
+  }, [collapsed]);
+  useEffect(() => {
+    void engine.engineCommand().then(setEngineCmd, () => undefined);
+  }, [engine]);
+
+  const groups = useMemo(() => buildGroups(data.inbox, data.changes, data.drafts), [data.inbox, data.changes, data.drafts]);
+  const items = data.inbox?.items ?? [];
+  const dispatcher = dispatcherView(data.inbox?.dispatcher, data.inbox?.at ?? new Date().toISOString());
+  const tab = activeTab(tabs);
+  const changeId = tab?.ref.kind === "change" ? tab.ref.id : null;
+
+  // 打开第一件等你处理的事，省一次点击
+  useEffect(() => {
+    if (data.loaded && tabs.tabs.length === 0 && groups.waiting[0]) setTabs((t) => (t.tabs.length ? t : openTab(t, groups.waiting[0].ref)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.loaded]);
+
+  const history = useAsync(
+    async () => (changeId ? (await engine.run<History>(project, ["history", "--change", changeId])).events : null),
+    [engine, project, changeId, data.version],
+    changeId ?? "",
+  );
+
+  function title(t: Tab): string {
+    const r = t.ref;
+    if (r.kind === "change") return data.changes.find((c) => c.change_id === r.id)?.title ?? r.id;
+    if (r.kind === "draft") return data.drafts.find((d) => d.id === r.id)?.title ?? r.id;
+    if (r.kind === "candidates") return "新需求建议";
+    return items.find((i) => i.key === r.key)?.title ?? "事项";
+  }
+
+  function body(t: Tab | null) {
+    if (!t) return <div className="placeholder">从左边选一个需求。</div>;
+    const r: TabRef = t.ref;
+    if (r.kind === "change") {
+      const change = data.changes.find((c) => c.change_id === r.id);
+      if (!change) return <div className="placeholder">找不到 {r.id}。</div>;
+      return (
+        <ChangeView
+          key={t.key}
+          engine={engine}
+          project={project}
+          change={change}
+          items={items}
+          events={history.value}
+          stages={data.lanes?.[change.lane] ?? null}
+          reviewing={t.reviewStage}
+          version={data.version}
+          onReview={(s) => setTabs((x) => setReview(x, t.key, s))}
+        />
+      );
+    }
+    if (r.kind === "draft") {
+      const draft = data.drafts.find((d) => d.id === r.id);
+      return draft ? <DraftView engine={engine} project={project} draft={draft} version={data.version} /> : <div className="placeholder">草稿 {r.id} 已经不在了。</div>;
+    }
+    if (r.kind === "candidates") return <CandidatesView items={items} />;
+    return <ItemView item={items.find((i) => i.key === r.key) ?? null} />;
+  }
+
+  const errors = data.errors.map(errorText);
+
+  return (
+    <div className="workbench">
+      <LeftColumn
+        projectName={projectName(project)}
+        groups={groups}
+        activeKey={tabs.active}
+        dispatcher={dispatcher}
+        onOpen={(ref) => setTabs((t) => openTab(t, ref))}
+        onSwitchProject={onSwitchProject}
+      />
+      <main className="middle">
+        {engine.mode === "mock" && <p className="mock-note">浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。</p>}
+        {errors.length > 0 && (
+          <div className="global-alert danger">
+            读取引擎状态出错（显示的是上一次读到的）：{errors.join("\n")}
+            {engineCmd ? `\n引擎命令：${engineCmd}` : ""}
+          </div>
+        )}
+        {dispatcher.tone !== "ok" && data.loaded && (
+          <div className="global-alert warn">
+            {dispatcher.text}
+            {dispatcher.detail ? `。${dispatcher.detail}` : ""}
+          </div>
+        )}
+        <TabBar tabs={tabs.tabs} active={tabs.active} title={title} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))} />
+        {data.loaded ? body(tab) : <div className="placeholder">正在读取项目……</div>}
+      </main>
+      <RightColumn
+        collapsed={collapsed}
+        onToggle={() => setCollapsed(!collapsed)}
+        events={history.value}
+        hasChange={!!changeId}
+        error={history.error ? errorText(history.error) : null}
+      />
+    </div>
+  );
+}

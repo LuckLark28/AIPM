@@ -1,0 +1,10 @@
+[package]
+name = "aipm-workbench-core"
+version = "0.1.0"
+description = "AIPM 工作台的命令层里和界面框架无关的部分：调用引擎（只读白名单）、读项目文件、最近打开的项目、监听哪些目录。单独成一个包，不依赖 Tauri，测试编译得快"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

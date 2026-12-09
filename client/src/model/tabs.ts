@@ -1,0 +1,63 @@
+// 中栏的标签页：每个打开的需求一个，可以关。只是界面状态，不存到磁盘。
+
+export type TabRef =
+  | { kind: "change"; id: string }
+  | { kind: "draft"; id: string }
+  | { kind: "candidates" }
+  | { kind: "item"; key: string };
+
+export interface Tab {
+  key: string;
+  ref: TabRef;
+  /** 正在回看的阶段（点进度条上做完的阶段）；null 是当前阶段。 */
+  reviewStage: string | null;
+}
+
+export interface TabsState {
+  tabs: Tab[];
+  active: string | null;
+}
+
+export const EMPTY_TABS: TabsState = { tabs: [], active: null };
+
+export function tabKey(ref: TabRef): string {
+  switch (ref.kind) {
+    case "change":
+      return `change:${ref.id}`;
+    case "draft":
+      return `draft:${ref.id}`;
+    case "candidates":
+      return "candidates";
+    case "item":
+      return `item:${ref.key}`;
+  }
+}
+
+/** 打开：已经开着就切过去（保留它的回看状态），没开就加在最后。 */
+export function openTab(state: TabsState, ref: TabRef): TabsState {
+  const key = tabKey(ref);
+  if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
+  return { tabs: [...state.tabs, { key, ref, reviewStage: null }], active: key };
+}
+
+/** 关掉：关的是当前页时切到右边那一页，没有就左边那一页。 */
+export function closeTab(state: TabsState, key: string): TabsState {
+  const i = state.tabs.findIndex((t) => t.key === key);
+  if (i < 0) return state;
+  const tabs = state.tabs.filter((t) => t.key !== key);
+  if (state.active !== key) return { tabs, active: state.active };
+  const next = tabs[i] ?? tabs[i - 1] ?? null;
+  return { tabs, active: next ? next.key : null };
+}
+
+export function activateTab(state: TabsState, key: string): TabsState {
+  return state.tabs.some((t) => t.key === key) ? { ...state, active: key } : state;
+}
+
+export function setReview(state: TabsState, key: string, stage: string | null): TabsState {
+  return { ...state, tabs: state.tabs.map((t) => (t.key === key ? { ...t, reviewStage: stage } : t)) };
+}
+
+export function activeTab(state: TabsState): Tab | null {
+  return state.tabs.find((t) => t.key === state.active) ?? null;
+}

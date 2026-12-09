@@ -1,0 +1,55 @@
+// 客户端读写引擎的唯一入口。桌面应用里走 Rust 命令层（src-tauri/src/lib.rs）；浏览器里直接打开（pnpm dev）时用 mock，
+// 数据是从真实引擎的输出存下来的（src/mock/fixtures，生成方法见 client/README.md）。
+import type { EngineError } from "./types";
+
+export interface RecentProject {
+  path: string;
+  name: string;
+  opened_at: number;
+}
+
+export class EngineFailure extends Error {
+  readonly error: EngineError;
+  constructor(error: EngineError) {
+    super(error.message);
+    this.error = error;
+  }
+}
+
+export interface EngineApi {
+  mode: "tauri" | "mock";
+  /** 运行 aipm <args> --json（只读命令，命令层有白名单），返回解析好的 JSON。失败时抛 EngineFailure。 */
+  run<T>(project: string, args: string[]): Promise<T>;
+  /** 读项目里的一个文件（相对路径）。不存在时返回 null。 */
+  readFile(project: string, rel: string): Promise<string | null>;
+  /** 打开一个项目：规范化路径，用只读命令核对它是 AIPM 项目，记进最近打开的项目。返回规范化之后的路径。 */
+  openProject(path: string): Promise<string>;
+  recentProjects(): Promise<RecentProject[]>;
+  forgetProject(path: string): Promise<RecentProject[]>;
+  pickFolder(): Promise<string | null>;
+  /** 监听项目里引擎状态的变化，变了就回调（已经去抖）。返回取消监听的函数。 */
+  watch(project: string, onChange: () => void): Promise<() => void>;
+  /** 现在用的引擎命令（给出错时的提示用）。 */
+  engineCommand(): Promise<string>;
+}
+
+export function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+let api: Promise<EngineApi> | null = null;
+
+export function getEngine(): Promise<EngineApi> {
+  if (!api) api = inTauri() ? import("./tauri").then((m) => m.tauriEngine) : import("./mock").then((m) => m.mockEngine);
+  return api;
+}
+
+export function errorText(e: unknown): string {
+  if (e instanceof EngineFailure) {
+    const err = e.error;
+    const tail = err.stderr?.trim() ? `\n${err.stderr.trim()}` : "";
+    return `${err.message}${tail}`;
+  }
+  if (e instanceof Error) return e.message;
+  return String(e);
+}

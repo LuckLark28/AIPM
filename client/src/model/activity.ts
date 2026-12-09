@@ -1,0 +1,92 @@
+// 右栏的“最近动态”：aipm history --change <变更> --json 的流转记录，原样按时间倒序列出，每条翻成一句话。
+// 只做翻译，不汇总、不推断。
+import type { HistoryEvent } from "../engine/types";
+import { stageName, stateName } from "./labels";
+
+export interface ActivityLine {
+  at: string;
+  who: string;
+  text: string;
+  tone: "normal" | "good" | "bad";
+}
+
+const HUMAN_ACTIONS: Record<string, string> = {
+  approve: "批准",
+  reject: "退回修改",
+  suspend: "暂缓",
+  resume: "恢复",
+  cancel: "废弃",
+  regress: "退回到更早的阶段",
+  deploy: "执行发布",
+  rollback: "回滚",
+  answer: "回答了问题",
+  outcome: "记录了评估",
+};
+
+function who(e: HistoryEvent): string {
+  const a = e.actor;
+  if (!a) return "";
+  if (a.kind === "human") return a.name ?? "人";
+  if (a.kind === "engine") return "引擎";
+  if (a.kind === "role" || a.kind === "agent") return a.name ?? "AI";
+  return "";
+}
+
+function where(x: { stage?: string; state?: string } | undefined): string {
+  if (!x) return "";
+  return `${stageName(x.stage)}·${stateName(x.state)}`;
+}
+
+/** 一条流转记录翻成一句话；不值得单独列的（字段更新）返回 null。 */
+export function activityLine(e: HistoryEvent): ActivityLine | null {
+  const base = { at: e.at, who: who(e), tone: "normal" as ActivityLine["tone"] };
+  switch (e.type) {
+    case "created":
+      return { ...base, text: `建了这个需求（通道 ${e.to?.lane ?? "?"}）` };
+    case "transition":
+      return { ...base, text: `${where(e.from)} → ${where(e.to)}${e.why ? `：${e.why}` : ""}` };
+    case "gates": {
+      const failed = (Array.isArray(e.results) ? e.results : []).filter((r: { status: string }) => r.status === "fail").map((r: { id: string }) => r.id);
+      return {
+        ...base,
+        text: `${stageName(e.stage)}的自动检查${e.passed ? "通过" : `没通过${failed.length ? `：${failed.join("、")}` : ""}`}`,
+        tone: e.passed ? "good" : "bad",
+      };
+    }
+    case "human":
+      return { ...base, text: `${HUMAN_ACTIONS[e.action] ?? e.action}${e.stage ? `（${stageName(e.stage)}）` : ""}${e.why ? `：${e.why}` : ""}` };
+    case "approval":
+      return { ...base, text: `${e.decision === "approved" ? "批准了" : "没有批准"} ${(e.artifacts ?? []).join("、")}`, tone: e.decision === "approved" ? "good" : "bad" };
+    case "session":
+      return { ...base, who: e.role ?? "AI", text: `${e.reason ?? "会话"}（${e.ok ? "结束" : "失败"}${e.seconds != null ? `，${e.seconds} 秒` : ""}）`, tone: e.ok ? "normal" : "bad" };
+    case "engine":
+      return { ...base, text: e.reason ?? "引擎动作", tone: e.ok === false ? "bad" : "normal" };
+    case "review":
+      return e.why ? { ...base, text: String(e.why).replace(/^调度器：/, "") } : null;
+    case "pause":
+      return { ...base, text: `暂停：${e.why ?? e.gate ?? ""}`, tone: "bad" };
+    case "question":
+      return { ...base, text: e.why ?? "上报了问题" };
+    case "release":
+      return { ...base, text: e.ok ? "发布成功" : "发布失败", tone: e.ok ? "good" : "bad" };
+    case "rollback":
+      return { ...base, text: `回滚${e.ok ? "完成" : "失败"}${e.why ? `：${e.why}` : ""}`, tone: e.ok ? "normal" : "bad" };
+    case "signal":
+      return e.fields?.summary ? { ...base, text: `信号：${e.fields.summary}` } : null;
+    case "suspend":
+      return { ...base, text: "暂缓" };
+    case "update":
+      return null;
+    default:
+      return { ...base, text: e.why ?? e.type };
+  }
+}
+
+export function activity(events: HistoryEvent[] | null | undefined, limit = 50): ActivityLine[] {
+  const out: ActivityLine[] = [];
+  for (let i = (events ?? []).length - 1; i >= 0 && out.length < limit; i--) {
+    const line = activityLine(events![i]);
+    if (line) out.push(line);
+  }
+  return out;
+}

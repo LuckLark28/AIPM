@@ -1,0 +1,181 @@
+{
+  "at": "2026-12-09T10:55:56Z",
+  "items": [
+    {
+      "type": "approval",
+      "key": "approval:CHG-0002:design",
+      "change_id": "CHG-0002",
+      "title": "审批 design 阶段：slugify 支持长度上限",
+      "text": null,
+      "lane": "feature",
+      "stage": "design",
+      "state": "awaiting_approval",
+      "since": "2026-12-09T10:55:44Z",
+      "waiting_seconds": 12,
+      "commands": [
+        "aipm check --change CHG-0002",
+        "aipm approve --change CHG-0002（要签名）",
+        "aipm reject --change CHG-0002 --reason \"<理由>\"（要签名）"
+      ],
+      "incident_fix": false,
+      "rank": 3,
+      "detail": {
+        "stage": "design",
+        "approval_reasons": [],
+        "open_questions": {
+          "count": 0,
+          "ids": []
+        },
+        "rereview": null
+      },
+      "discussion": null,
+      "discuss": {
+        "allowed": false,
+        "role": "designer",
+        "stage": "design",
+        "read_only": false,
+        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      }
+    },
+    {
+      "type": "approval",
+      "key": "approval:CHG-0005:plan",
+      "change_id": "CHG-0005",
+      "title": "审批 plan 阶段：命令行的 count 子命令改名为 words",
+      "text": null,
+      "lane": "feature",
+      "stage": "plan",
+      "state": "awaiting_approval",
+      "since": "2026-12-09T10:55:49Z",
+      "waiting_seconds": 7,
+      "commands": [
+        "aipm check --change CHG-0005",
+        "aipm approve --change CHG-0005（要签名）",
+        "aipm reject --change CHG-0005 --reason \"<理由>\"（要签名）"
+      ],
+      "incident_fix": false,
+      "rank": 3,
+      "detail": {
+        "stage": "plan",
+        "approval_reasons": [],
+        "open_questions": {
+          "count": 0,
+          "ids": []
+        },
+        "rereview": null
+      },
+      "discussion": null,
+      "discuss": {
+        "allowed": false,
+        "role": "planner",
+        "stage": "plan",
+        "read_only": false,
+        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      }
+    },
+    {
+      "type": "question",
+      "key": "question:CHG-0003:Q-1",
+      "change_id": "CHG-0003",
+      "title": "designer 在 design 阶段上报的问题",
+      "text": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "lane": "feature",
+      "stage": "design",
+      "state": "blocked",
+      "since": "2026-12-09T10:55:47Z",
+      "waiting_seconds": 9,
+      "commands": [
+        "aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答不是批准。要改方案的，回答“这需要改方案”，让角色改提变更请求）"
+      ],
+      "incident_fix": false,
+      "rank": 4,
+      "detail": {
+        "question_id": "Q-1",
+        "role": "designer",
+        "stage": "design",
+        "signal": "SIG-0002"
+      },
+      "discussion": null,
+      "discuss": {
+        "allowed": false,
+        "role": "designer",
+        "stage": "design",
+        "read_only": false,
+        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+      }
+    },
+    {
+      "type": "candidate",
+      "key": "candidate:CAND-0001",
+      "change_id": null,
+      "title": "slugify 结果为空时给出占位值",
+      "text": "标题里没有 ASCII 字母和数字时 slugify 返回空字符串，调用方拼出的地址相同，文章互相覆盖。来源是一条用户反馈。",
+      "lane": null,
+      "stage": null,
+      "state": null,
+      "since": "2026-12-09T10:55:54Z",
+      "waiting_seconds": 2,
+      "commands": [
+        "aipm candidate show CAND-0001",
+        "aipm candidate approve CAND-0001（要签名）",
+        "aipm candidate reject CAND-0001 --reason \"<理由>\"（要签名）",
+        "aipm candidate merge <留下的候选> CAND-0001"
+      ],
+      "incident_fix": false,
+      "rank": 7,
+      "detail": {
+        "candidate_id": "CAND-0001",
+        "sources": [
+          {
+            "signal": "SIG-0003",
+            "type": "feedback",
+            "summary": "标题全是中文或符号时，slugify 返回空字符串，文章地址变成 /posts/，几篇文章撞在同一个地址上。希望这种情况能得到一个可用的占位结果。"
+          }
+        ],
+        "suggested_lane": "feature",
+        "priority": 30,
+        "related_changes": [],
+        "previously_rejected": [],
+        "due_at": null,
+        "postmortem": false,
+        "doc_state": "drafted",
+        "doc_lane": "feature",
+        "gates": {
+          "P1": "pass",
+          "P2": "pass",
+          "P3": "pass"
+        },
+        "open_questions": {
+          "count": 0,
+          "ids": []
+        },
+        "ready": true,
+        "why_not": null
+      },
+      "discussion": null,
+      "discuss": null
+    }
+  ],
+  "counts": {
+    "approval": 2,
+    "question": 1,
+    "candidate": 1
+  },
+  "dispatcher": {
+    "running": false,
+    "current": null,
+    "last": {
+      "pid": 85014,
+      "started_at": "2026-12-09T10:55:54Z",
+      "ended_at": "2026-12-09T10:55:55Z",
+      "exit_code": 0,
+      "ok": true,
+      "rounds": 1,
+      "jobs": 1,
+      "failed_jobs": 0,
+      "error": null,
+      "consecutive_failures": 0
+    }
+  },
+  "discussions": []
+}

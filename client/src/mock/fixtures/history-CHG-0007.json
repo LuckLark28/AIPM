@@ -1,0 +1,67 @@
+{
+  "change": "CHG-0007",
+  "changes": [
+    "CHG-0007"
+  ],
+  "objects": [],
+  "unrecorded_before": {},
+  "events": [
+    {
+      "at": "2026-12-09T10:55:52Z",
+      "type": "created",
+      "change": "CHG-0007",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "创建时指定",
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "title": "slugify 支持把中文转成拼音",
+      "origin": "human",
+      "cmd": "aipm new",
+      "op": "eff4b8ab",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:52Z",
+      "type": "human",
+      "change": "CHG-0007",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "要引入第三方拼音库，和不引入第三方包的约定冲突，不做了",
+      "action": "cancel",
+      "audit": "167a6418296c8074",
+      "cmd": "aipm cancel",
+      "op": "1ca00533",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:52Z",
+      "type": "transition",
+      "change": "CHG-0007",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 取消：要引入第三方拼音库，和不引入第三方包的约定冲突，不做了",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "cancelled"
+      },
+      "cmd": "aipm cancel",
+      "op": "1ca00533",
+      "v": 2
+    }
+  ]
+}

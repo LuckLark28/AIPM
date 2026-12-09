@@ -1,0 +1,108 @@
+{
+  "change": "CHG-0005",
+  "changes": [
+    "CHG-0005"
+  ],
+  "objects": [],
+  "unrecorded_before": {},
+  "events": [
+    {
+      "at": "2026-12-09T10:55:49Z",
+      "type": "created",
+      "change": "CHG-0005",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "创建时指定",
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "title": "命令行的 count 子命令改名为 words",
+      "origin": "human",
+      "cmd": "aipm new",
+      "op": "7490b769",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:49Z",
+      "type": "gates",
+      "change": "CHG-0005",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "stage": "plan",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "e1ed33f8a83b0ebc214251238b94fa13d5395c63",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.1
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "e1ed33f8a83b0ebc214251238b94fa13d5395c63"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "77699090",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T10:55:49Z",
+      "type": "transition",
+      "change": "CHG-0005",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "77699090",
+      "v": 2
+    }
+  ]
+}
