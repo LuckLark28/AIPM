@@ -14,6 +14,7 @@ import DraftView from "./DraftView";
 import ItemView from "./ItemView";
 import LeftColumn from "./LeftColumn";
 import RightColumn from "./RightColumn";
+import SettingsView from "./SettingsView";
 import TabBar from "./TabBar";
 
 const RIGHT_KEY = "aipm.workbench.rightCollapsed"; // 窗口状态：右栏收起没有
@@ -38,7 +39,9 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
 
   const groups = useMemo(() => buildGroups(data.inbox, data.changes, data.drafts), [data.inbox, data.changes, data.drafts]);
   const items = data.inbox?.items ?? [];
-  const dispatcher = dispatcherView(data.inbox?.dispatcher, data.inbox?.at ?? new Date().toISOString());
+  // 定时任务装没装、启用没有（第 7 节的第一个条件）：命令层向系统查询；浏览器预览里查不了，只看调度记录
+  const task = useAsync(async () => (engine.mode === "tauri" ? engine.scheduleStatus(project) : null), [engine, project, data.version]);
+  const dispatcher = dispatcherView(data.inbox?.dispatcher, data.inbox?.at ?? new Date().toISOString(), task.value);
   const tab = activeTab(tabs);
   const changeId = tab?.ref.kind === "change" ? tab.ref.id : null;
 
@@ -59,6 +62,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
     if (r.kind === "change") return data.changes.find((c) => c.change_id === r.id)?.title ?? r.id;
     if (r.kind === "draft") return data.drafts.find((d) => d.id === r.id)?.title ?? r.id;
     if (r.kind === "candidates") return "新需求建议";
+    if (r.kind === "settings") return "设置";
     return items.find((i) => i.key === r.key)?.title ?? "事项";
   }
 
@@ -88,6 +92,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
       return draft ? <DraftView engine={engine} project={project} draft={draft} version={data.version} /> : <div className="placeholder">草稿 {r.id} 已经不在了。</div>;
     }
     if (r.kind === "candidates") return <CandidatesView items={items} />;
+    if (r.kind === "settings") return <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} />;
     return <ItemView item={items.find((i) => i.key === r.key) ?? null} actions={actions} />;
   }
 
@@ -117,6 +122,14 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
           <div className="global-alert warn">
             {dispatcher.text}
             {dispatcher.detail ? `。${dispatcher.detail}` : ""}
+            {task.value && !task.value.active && task.value.state !== "unsupported" && tab?.ref.kind !== "settings" && (
+              <>
+                {" "}
+                <button className="link" onClick={() => setTabs((t) => openTab(t, { kind: "settings" }))}>
+                  去设置
+                </button>
+              </>
+            )}
           </div>
         )}
         <TabBar tabs={tabs.tabs} active={tabs.active} title={title} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))} />

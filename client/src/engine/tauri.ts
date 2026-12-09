@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { EngineFailure, type EngineApi, type RecentProject } from "./api";
-import type { ActOutcome, EngineError } from "./types";
+import type { ActOutcome, EngineError, KeyInfo, SchedulePlan, ScheduleStatus, SigningKeyInfo } from "./types";
 
 function isEngineError(x: unknown): x is EngineError {
   return typeof x === "object" && x !== null && "kind" in x && "message" in x;
@@ -24,7 +24,16 @@ export const tauriEngine: EngineApi = {
   openProject: (path) => call("open_project", { path }),
   recentProjects: () => call<RecentProject[]>("recent_projects"),
   forgetProject: (path) => call<RecentProject[]>("forget_project", { path }),
-  pickFolder: () => call<string | null>("pick_project_folder"),
+  pickFolder: (title) => call<string | null>("pick_project_folder", { title: title ?? null }),
+  canonicalPath: (path) => call<string>("canonical_path", { path }),
+  signingKey: () => call<SigningKeyInfo>("signing_key_info"),
+  inspectKey: (path) => call<KeyInfo>("inspect_signing_key", { path }),
+  setSigningKey: (path) => call<SigningKeyInfo>("set_signing_key", { path }),
+  pickKeyFile: () => call<string | null>("pick_key_file"),
+  schedulePlan: (project) => call<SchedulePlan>("schedule_plan", { project }),
+  scheduleStatus: (project) => call<ScheduleStatus>("schedule_status", { project }),
+  scheduleInstall: (project) => call<ScheduleStatus>("schedule_install", { project }),
+  scheduleRemove: (project) => call<ScheduleStatus>("schedule_remove", { project }),
   engineCommand: () => call<string>("engine_command_text"),
   async watch(project, onChange) {
     const unlisten = await listen<{ project: string }>("project-changed", (e) => {

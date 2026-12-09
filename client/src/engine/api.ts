@@ -1,6 +1,6 @@
 // 客户端读写引擎的唯一入口。桌面应用里走 Rust 命令层（src-tauri/src/lib.rs）；浏览器里直接打开（pnpm dev）时用 mock，
 // 数据是从真实引擎的输出存下来的（src/mock/fixtures，生成方法见 client/README.md）。
-import type { ActOutcome, EngineError } from "./types";
+import type { ActOutcome, EngineError, KeyInfo, SchedulePlan, ScheduleStatus, SigningKeyInfo } from "./types";
 
 export interface RecentProject {
   path: string;
@@ -31,12 +31,29 @@ export interface EngineApi {
   openProject(path: string): Promise<string>;
   recentProjects(): Promise<RecentProject[]>;
   forgetProject(path: string): Promise<RecentProject[]>;
-  pickFolder(): Promise<string | null>;
+  pickFolder(title?: string): Promise<string | null>;
+  /** 一个目录的规范路径（接入项目时用）。 */
+  canonicalPath(path: string): Promise<string>;
+  /** 写命令现在用哪把签名密钥（只是路径）和它从哪里来。 */
+  signingKey(): Promise<SigningKeyInfo>;
+  /** 读选中的密钥旁边的公钥（不读私钥）。 */
+  inspectKey(path: string): Promise<KeyInfo>;
+  /** 存下签名密钥的路径（客户端自己的设置）；null 清掉。 */
+  setSigningKey(path: string | null): Promise<SigningKeyInfo>;
+  pickKeyFile(): Promise<string | null>;
+  /** 调度器的定时任务：要装的内容、装没装、安装、移除（现在只支持 macOS 的 LaunchAgent）。 */
+  schedulePlan(project: string): Promise<SchedulePlan>;
+  scheduleStatus(project: string): Promise<ScheduleStatus>;
+  scheduleInstall(project: string): Promise<ScheduleStatus>;
+  scheduleRemove(project: string): Promise<ScheduleStatus>;
   /** 监听项目里引擎状态的变化，变了就回调（已经去抖）。返回取消监听的函数。 */
   watch(project: string, onChange: () => void): Promise<() => void>;
   /** 现在用的引擎命令（给出错时的提示用）。 */
   engineCommand(): Promise<string>;
 }
+
+/** 选目录的对话框标题：接入项目用这个（mock 据此给接入的示例目录）。 */
+export const CONNECT_PICK_TITLE = "选要接入的项目目录";
 
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

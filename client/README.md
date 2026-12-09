@@ -4,7 +4,7 @@
 
 第一批是只读：能看项目、需求列表、每个需求的阶段和文档、流转记录。
 
-第二批（现在）加上了不用讨论、一条命令就能做完的操作，都通过 `aipm` 命令做，做完马上刷新：
+第二批加上了不用讨论、一条命令就能做完的操作，都通过 `aipm` 命令做，做完马上刷新：
 
 - **阶段审批卡片**：批准、退回修改（写理由）。等审批时先运行 `aipm check` 显示自动检查的结果；只差重新审查时（引擎在 `check` 的 `approve_after_review` 里说）写明“批准后审查者会再看一遍”，批准后卡片变成“已批准，审查者正在看”，可以撤回签名或退回修改；重新审查不通过、签名作废时写原因，可以看审查意见（`aipm review show`）。
 - **待定问题**：批准前要答完。有候选答案的点一下（AI 建议的那个标出来），没有的写答案。
@@ -13,7 +13,13 @@
 - **交给人的暂停**：恢复，或退回到更早的阶段。
 - **更多操作**：暂缓、恢复、退回到更早的阶段、废弃，都先出确认框。
 
-讨论、草稿、新建需求（第三批），开发、上线、维护的面板和健康、完整的流转历史（第四批），接入项目、通知、打包（第五批）的按钮仍然显示但不可点（提示“下一批实现”）。引擎拒绝时（检查没通过、状态不对、签名不了）卡片上显示它的原话，客户端不自己判断能不能做。
+第三批（现在）是接入项目和设置：
+
+- **接入项目**（设计第 2 节，画布 Onboard）：打开的目录还不是 AIPM 项目时（只读的 `aipm init --check` 说没接入），不显示引擎的报错，进入接入的流程；项目选择页的“新建/接入项目”也进入它。四步：项目目录（识别 Git 仓库和主干；不是仓库、没有提交、不在仓库的顶层、在别的 AIPM 项目里面时说明要做什么，可以“改好了，重新识别”；然后“接入这个目录”运行 `aipm init`）、项目配置（主干分支、审批身份和 SSH 公钥、启动 AI 的命令、测试命令）、环境检查（Git、签名、隔离自检、发布凭据）、定时任务。每一步显示引擎的结果，没做成的可以再做；接入之后可以“完成，进入项目”，没做完的几步之后在设置里补。人不用自己在终端里运行 `aipm init`。
+- **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康是下一批。
+- **调度器在不在运行**（第 7 节）现在也看定时任务：没装、没加载、被停用时左栏写“调度器没有在运行”，横幅上有“去设置”。
+
+讨论、草稿、新建需求，开发、上线、维护的面板和系统健康、完整的流转历史，系统通知（9.8）、打包的按钮仍然显示但不可点（提示“下一批实现”）。引擎拒绝时（检查没通过、状态不对、签名不了）卡片上显示它的原话，客户端不自己判断能不能做。
 
 ## 目录
 
@@ -21,7 +27,7 @@
 |---|---|
 | `src/` | 界面（React）。`model/` 是数据到界面的对应（纯函数，有测试），`components/` 是界面，`engine/` 是调用引擎的入口 |
 | `src/mock/fixtures/` | 浏览器预览用的样例数据：真实引擎在示例项目上的输出（见下面“样例数据”） |
-| `src-tauri/core/` | 命令层的核心，不依赖 Tauri：调用引擎和只读、写两张白名单（`engine.rs`）、读项目文件（`files.rs`）、最近打开的项目（`recent.rs`）、监听哪些目录和去抖（`watch.rs`） |
+| `src-tauri/core/` | 命令层的核心，不依赖 Tauri：调用引擎和只读、写两张白名单、签名密钥从哪里来（`engine.rs`）、读项目文件（`files.rs`）、最近打开的项目（`recent.rs`）、监听哪些目录和去抖（`watch.rs`）、客户端自己的设置（`settings.rs`）、读签名密钥旁边的公钥（`keys.rs`）、定时任务（`schedule.rs`） |
 | `src-tauri/src/` | Tauri 那一层，只做转接：命令（`lib.rs`）、文件监听（`watch.rs`，用 notify） |
 | `scripts/make_fixtures.py` | 生成样例数据 |
 
@@ -53,17 +59,27 @@ pnpm tauri dev
 1. 环境变量 `AIPM_WORKBENCH_ENGINE`，例如 `AIPM_WORKBENCH_ENGINE="PYTHONPATH=/path/to/AIPM/src /path/to/AIPM/.venv/bin/python -m aipm" pnpm tauri dev`。开头的 `名字=值` 是环境变量，其余按空白分开（不支持引号，路径里不能有空格）。
 2. 没设时用这个仓库自己的引擎：`PYTHONPATH=<仓库>/src <仓库>/.venv/bin/python -m aipm`（仓库的位置在编译时确定）。
 
-把引擎打包进客户端是后面的事（设计 1.1）。从父进程继承的 `AIPM_` 开头的环境变量不会传给引擎（那些是给角色会话用的），只有 `AIPM_SIGNING_KEY` 例外。
+把引擎打包进客户端是后面的事（设计 1.1）。从父进程继承的 `AIPM_` 开头的环境变量不会传给引擎（那些是给角色会话用的），只有 `AIPM_SIGNING_KEY` 例外。定时任务运行的也是这一条引擎命令（见“定时任务”）。
 
 ### 签名
 
-批准、退回、回答、裁决、暂缓、恢复、退回阶段、废弃都要人签名（引擎用 SSH 密钥）。引擎从 `AIPM_SIGNING_KEY` 找密钥，所以要在启动工作台的环境里设好，例如 `AIPM_SIGNING_KEY=~/.ssh/id_ed25519 pnpm tauri dev`，或者写进 `AIPM_WORKBENCH_ENGINE` 开头的 `名字=值`。从 Finder 打开的应用读不到 shell 里的环境变量；在设置里选密钥是接入项目那一批的事。签名不了时引擎报错，卡片上显示它的原话。
+批准、退回、回答、裁决、暂缓、恢复、退回阶段、废弃都要人签名（引擎用 SSH 密钥，从 `AIPM_SIGNING_KEY` 找）。用哪把密钥，按这个顺序：
+
+1. 启动工作台的环境里的 `AIPM_SIGNING_KEY`，例如 `AIPM_SIGNING_KEY=~/.ssh/id_ed25519 pnpm tauri dev`；
+2. `AIPM_WORKBENCH_ENGINE` 开头写的 `AIPM_SIGNING_KEY=…`；
+3. 接入项目或设置里选的（存在客户端自己的设置里，见“客户端自己存什么”）。
+
+前两样在时，设置里选的不生效，界面上写明。从 Finder 打开的应用读不到 shell 里的环境变量，所以一般用第 3 样。
+
+在界面上选密钥：选私钥文件（`选择文件…` 从 `~/.ssh` 开始，也可以直接写路径）。客户端**不读私钥**，只确认文件在，读它旁边的 `<路径>.pub`（也可以直接选 `.pub`，这时私钥是去掉 `.pub` 的那个），显示公钥的类型和最后几位，在审批人名单里找这把公钥：登记过的显示是谁，点“用这把密钥签名”；没登记的填名字，“登记并用它签名”运行 `aipm config approver add --name <名字> --public-key <公钥那一行> --can all`，做成之后再存路径。存的只有私钥的路径，写命令运行时作为 `AIPM_SIGNING_KEY=<路径>` 交给引擎；只读命令和定时任务都不带。
+
+签名能不能用由 `aipm doctor signing` 判断（只读：用这把密钥签一段不记录的内容，再按 `aipm.yaml` 的审批人名单核对是谁，什么都不写）。签名不了时引擎报错，卡片上显示它的原话。
 
 ### 白名单
 
 `src-tauri/core/src/engine.rs` 里有两张，别的子命令、别的选项、格式不对的编号一律拒绝，引擎不会被启动。参数直接交给进程，不经过 shell，最后都加 `--json`。
 
-**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`。
+**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`。后三条是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。
 
 **写**（`WRITE`，Tauri 命令 `engine_act`）：每条命令只有下面这几种写法，顺序固定。`CHG-n` 这样的编号按种类核对格式；自由文字（理由、回答）只能出现在 `--reason`、`--text` 后面，去掉首尾空白后不能是空的，最多 4000 字，不能有换行和制表以外的控制字符，交给引擎时写成一个参数 `--reason=<文字>`，以 `-` 开头也不会被当成选项。
 
@@ -79,10 +95,34 @@ pnpm tauri dev
 | 裁决修改请求 | `cr resolve CR-n --change CHG-n --accept\|--reject --reason <文字>` |
 | 暂缓 / 恢复 / 废弃 | `suspend\|resume\|cancel --change CHG-n --reason <文字>` |
 | 退回到更早的阶段 | `regress --change CHG-n --to plan\|design\|architect --reason <文字>` |
+| 接入这个目录 | `init` |
+| 改主干分支 | `config set base_branch <分支名>` |
+| 改启动 AI 的命令 / 测试命令 | `config set agents.command\|commands.test <一行文字>` |
+| 登记审批人 | `config approver add --name <名字> --public-key <公钥> --can <权限>` |
+| 改审批人 | `config approver update --name <名字>` 再加 `--public-key <公钥>`、`--can <权限>` 之一或两样（按这个顺序） |
+| 删审批人 | `config approver remove --name <名字>` |
+| 隔离自检 | `doctor isolation`（真的在隔离里试一遍，会写 `.aipm/` 下的缓存，所以放在写的这张里） |
+
+第三批的这几条另有核对：分支名只用安全的字符（字母、数字和 `. _ / -`，以字母或数字开头，不含 `..`、`//`、`/.`，不以 `/`、`.`、`.lock` 结尾）；`agents.command`、`commands.test` 是一行、最多 1000 字、没有控制字符、不以 `-` 开头，交给引擎时是一个参数（引擎自己再按它的规则核对）；审批人的名字照引擎的 `signing.NAME`（字母或数字开头，字母、数字和 `. _ @ -`，最多 64 个字）；公钥是一行 `<类型> <base64> [注释]`，类型只能是 ssh-ed25519、ssh-rsa、ecdsa-sha2-nistp256/384/521、sk-ssh-ed25519@openssh.com、sk-ecdsa-sha2-nistp256@openssh.com；权限是 `all`，或者引擎的动作名（`approve`、`deploy`……），或者 `approve:<阶段>` 这样的，逗号隔开、不重复。名字、公钥、权限交给引擎时写成 `--name=…`、`--public-key=…`、`--can=…` 一个参数。分支存不存在、公钥对不对、是不是最后一个能批准的人，由引擎判断。
 
 `check` 不算只读（develop 阶段会跑测试），所以放在写的这张里；工作台只在需求、功能方案、技术方案等批准时运行它，这时它不提交状态。
 
 退出码 0、1（做完了但结果否定，例如批准时检查没通过，输出里有原因）、4、5（同 0、1，但状态还没推到远端）算命令跑完，交回输出；2 和别的算出错，交回标准错误。
+
+### 定时任务
+
+调度器靠定时任务每分钟运行一次（设计 1.1、第 7 节）。只支持 macOS（用户自己的 LaunchAgent，不要管理员权限）；别的系统上设置里写“现在只支持 macOS”，建议先自己用 cron 每分钟运行一次 `aipm dispatch`。逻辑在 `src-tauri/core/src/schedule.rs`，生成的内容和“装没装”的判断是纯函数，有测试。
+
+- **标签**：`dev.aipm.workbench.dispatch.<项目目录名>-<8 位十六进制>`（目录名转成小写，只留字母、数字和 `-`，最多 32 个字，没有剩下的就写 `project`；后面是规范路径的 FNV-1a 散列，不同目录下同名的项目不冲突）。
+- **文件**：`~/Library/LaunchAgents/<标签>.plist`。
+- **运行什么**：`<引擎命令> dispatch`，工作目录是项目目录。引擎命令和工作台用的同一条（`AIPM_WORKBENCH_ENGINE` 或仓库自己的），开头的 `名字=值` 放进 plist 的 `EnvironmentVariables`；另外设 `PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`（launchd 给的 PATH 很短，找不到 git）和 `LANG=en_US.UTF-8`。`AIPM_` 开头的变量不写进去，所以**调度器不带人的签名密钥**。
+- **多久一次**：`StartInterval` 60 秒，`RunAtLoad`。上一次还没跑完时 launchd 不会再起一个，引擎自己也有锁。
+- **日志**：标准输出和标准错误都写到 `~/Library/Logs/AIPM/<标签>.log`。
+- **安装**：先显示要装的东西（命令、间隔、文件、日志、plist 全文），人点了“安装”才装：写 plist，`launchctl bootout gui/<uid>/<标签>`（没装过时失败不管）、`launchctl enable gui/<uid>/<标签>`、`launchctl bootstrap gui/<uid> <plist>`。
+- **移除**：`launchctl bootout`，删掉 plist；日志留着。
+- **装没装**：plist 在不在、内容和现在会生成的一样不一样（不一样是“要重新安装”，例如换了引擎命令）、`launchctl print-disabled gui/<uid>` 里是不是被停用、`launchctl print gui/<uid>/<标签>` 能不能找到（找到时显示状态和上次的退出码）。
+
+项目在“文稿”“桌面”“下载”或 iCloud 云盘里时，确认框上提示：macOS 可能不让后台的定时任务读那里的文件（日志里会是 Operation not permitted），装好后看一眼日志；读不了的话把项目放到别处，或者在“系统设置 › 隐私与安全性 › 完全磁盘访问”里允许引擎用的程序。
 
 ### 时限
 
@@ -91,9 +131,10 @@ pnpm tauri dev
 ## 测试
 
 ```sh
-pnpm test                      # vitest：数据对应（左栏分组、阶段进度条和能不能点、卡片、按钮对应的命令和确认框、调度器状态、标签页、流转记录）
+pnpm test                      # vitest：数据对应（左栏分组、阶段进度条和能不能点、卡片、按钮对应的命令和确认框、调度器状态、标签页、流转记录、接入和设置的参数和说法）
 pnpm build                     # 类型检查 + 打包
-cd src-tauri/core && cargo test   # 命令层：两张白名单、参数、自由文字只占一个参数、运行引擎（用 /bin/sh 扮演）、读文件、最近的项目、监听哪些目录、去抖
+cd src-tauri/core && cargo test   # 命令层：两张白名单、参数、自由文字只占一个参数、运行引擎（用 /bin/sh 扮演）、签名密钥从哪里来、读文件、最近的项目、监听哪些目录、去抖、设置文件、读公钥不读私钥、定时任务的 plist 和装没装（用一个假的 launchctl）
+cd ../.. && .venv/bin/python -m pytest tests/test_connect.py -q   # 引擎：init --check、doctor signing
 ```
 
 `cargo test` 里有一条用仓库里真实的引擎（在不是项目的目录里运行，核对错误的样子）。再加一条要指定项目才跑的：
@@ -106,7 +147,9 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_ACT_SCRIPT=<文件> AIPM_S
   cargo test -- --ignored --nocapture act_script
 ```
 
-示例项目的签名密钥在 `<示例项目目录>-bin/approver-key`。
+示例项目的签名密钥在 `<示例项目目录>-bin/approver-key`。也可以用 `WORKBENCH_SIGNING_KEY=<密钥>` 代替 `AIPM_SIGNING_KEY`，这时走的是“设置里选的密钥”那条路。`act_script` 里只读白名单里的命令（`init --check`、`config get`、`doctor signing`）照只读的方式运行，所以接入的整个流程可以写在一个文件里：在一个临时的 Git 仓库上依次 `["init","--check"]`、`["init"]`、`["config","approver","add",…]`、`["doctor","signing"]`、`["config","set",…]`……
+
+定时任务的真正安装（`launchctl`、写 `~/Library`）测试里不做，在桌面应用里手动核对：装上之后 `launchctl print gui/$(id -u)/<标签>` 能看到，一分钟后日志里有 dispatch 的输出，移除之后都没了。
 
 ## 样例数据
 
@@ -118,9 +161,16 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_ACT_SCRIPT=<文件> AIPM_S
 
 它借用 `scripts/run_scenario.py` 的场景（示例库 textkit、假 agent、脚本扮演人）建一个示例项目，停在几个有事等人的位置：一个走完上线的需求、功能方案等批准、designer 上报的问题、AI 在写功能方案、需求等批准、暂缓、废弃、一条新需求建议、一份草稿。然后运行客户端用到的只读命令（等批准的变更再加 `open-question list` 和 `check`），把输出和会读到的文档（`status` 的 `docs` 说在哪里）存进 `src/mock/fixtures/`（项目路径换成 `/demo/textkit`，本机的 Python 和仓库路径也换掉）。项目已经建好、只想重新存输出时加 `--capture-only`。
 
+接入流程的样例（`connect-*.json`）另外做：在一个临时的新 Git 仓库（路径换成 `/demo/new-project`）和临时密钥上照工作台的写法走一遍接入，存下 `init --check`、`init`、`doctor signing`、`config get`、`doctor isolation` 的输出。只重做这几个时加 `--connect-only`。浏览器预览里“新建/接入项目”打开的就是这个目录，接入、改配置、选密钥、装定时任务都不执行，定时任务的状态是模拟的“还没装”。
+
 ## 客户端自己存什么
 
-只有最近打开的项目（应用配置目录下的 `recent-projects.json`）和窗口状态（窗口大小位置由 tauri-plugin-window-state 存；右栏收起没有存在 webview 的 localStorage）。别的都从 `aipm ... --json` 和项目里的文件读。
+- 最近打开的项目：应用配置目录下的 `recent-projects.json`；
+- 设置：应用配置目录下的 `settings.json`，现在只有 `signing_key`（签名私钥的路径，不是内容）；
+- 窗口状态：窗口大小位置由 tauri-plugin-window-state 存；右栏收起没有存在 webview 的 localStorage；
+- 每个项目的定时任务：`~/Library/LaunchAgents/<标签>.plist`，日志在 `~/Library/Logs/AIPM/`（见“定时任务”）。
+
+别的都从 `aipm ... --json` 和项目里的文件读，写都通过 `aipm` 命令。
 
 ## 引擎输出的缺口
 
@@ -128,7 +178,11 @@ WORKBENCH_TEST_PROJECT=<示例项目目录> WORKBENCH_ACT_SCRIPT=<文件> AIPM_S
 
 第二批补上了两项：`status --json` 的每个变更现在带 `lane_stages`（通道走哪些阶段，读 `lanes.yaml`）和 `docs`（`dir` 是文档所在的目录，相对项目根目录，工作区收掉之后是 null；`files` 是每个阶段的文档文件名，照引擎的 `gates.STAGE_ARTIFACTS`）；`check --json` 带 `approve_after_review`（只差重新审查、批准会请审查者再看一遍时是 `spec`/`plan`，否则 null）。客户端里照抄的规则（`STAGE_DOCS`、两个位置、读 `lanes.yaml`）都删掉了。
 
-1. **调度器的定时任务装没装**（第 7 节“在运行”的第一个条件）：要客户端向系统查询，接入项目那一批才装定时任务，这一批只看 inbox 的 `dispatcher`。“可能卡住了”的 60 分钟是设计里的起步值，引擎的输出里没有。
+第三批给引擎加了两条只读命令（`src/aipm/cli.py`，测试在 `tests/test_connect.py`）：`aipm init --check`（能不能接入：Git 在不在、是不是仓库的顶层、有没有提交、现在的分支、没提交的改动、是不是已经接入、在不在别的项目里面、接入会建什么；能接入时退出码 0，否则 1）和 `aipm doctor signing`（现在的签名密钥能不能用、登记的是谁、能做什么；能用时 0，否则 1；角色会话里拒绝）。`aipm init` 本身没改。
+
+1. **调度器在不在运行**（第 7 节）：定时任务装没装由客户端向系统查询（见“定时任务”），查不了（不是 macOS、浏览器预览）时只看 inbox 的 `dispatcher`。“可能卡住了”的 60 分钟是设计里的起步值，引擎的输出里没有。
 2. **批准前的闸门结果**：现在批准前运行 `aipm check`（在写命令的白名单里，见上）；检查还没跑完、跑不了时，卡片显示流转记录里这个阶段最近一次 `gates` 记录的结果。
 3. **“AI 改过 N 处”**：设计 3.2 写的是改过几处，引擎只给出“审查过的内容变了”（D4/A4 没通过），没有处数，卡片上不写数字。
-4. **签名密钥**：只能从环境变量 `AIPM_SIGNING_KEY` 来（见“签名”）。
+4. **发布凭据**：设计第 2 节的环境检查有“发布凭据是否配置”，但引擎不登记发布要用哪些凭据（发布命令写在每个需求的发布方案里），所以查不了，界面上写明“这里查不了”和原因。
+5. **AI 工具登录**：画布的环境检查有“claude 已登录”，引擎没有对应的检查，没做。`doctor isolation` 只核对隔离。
+6. **健康检查不在定时任务里**：定时任务只运行 `dispatch`；健康检查（`aipm health`）和系统通知（9.8）是下一批。

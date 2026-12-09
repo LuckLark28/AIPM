@@ -1,0 +1,41 @@
+{
+  "file": "/demo/new-project/aipm.yaml",
+  "base_branch": "main",
+  "trunk_problem": "主干 main 上没有提交过 aipm.yaml（或者没有分支 main）",
+  "items": {
+    "base_branch": {
+      "what": "主干分支",
+      "value": "main",
+      "trunk": null,
+      "same": null
+    },
+    "approvals.approvers": {
+      "what": "审批人",
+      "value": [
+        {
+          "name": "you",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIm3a9UlB1sYySvSKzCvvABqHMMTGPohuLEkSmn17akG you@laptop",
+          "can": [
+            "all"
+          ]
+        }
+      ],
+      "trunk": null,
+      "same": null
+    },
+    "agents.command": {
+      "what": "Agent 启动命令",
+      "value": "",
+      "trunk": null,
+      "same": null
+    },
+    "commands.test": {
+      "what": "项目的测试命令",
+      "value": "pytest -q",
+      "trunk": null,
+      "same": null
+    }
+  },
+  "pending": [],
+  "approver_problems": []
+}

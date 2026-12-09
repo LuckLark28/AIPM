@@ -4,6 +4,7 @@ export type TabRef =
   | { kind: "change"; id: string }
   | { kind: "draft"; id: string }
   | { kind: "candidates" }
+  | { kind: "settings" }
   | { kind: "item"; key: string };
 
 export interface Tab {
@@ -28,6 +29,8 @@ export function tabKey(ref: TabRef): string {
       return `draft:${ref.id}`;
     case "candidates":
       return "candidates";
+    case "settings":
+      return "settings";
     case "item":
       return `item:${ref.key}`;
   }

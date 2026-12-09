@@ -1185,3 +1185,206 @@ button.link:disabled {
   justify-content: flex-end;
   gap: 10px;
 }
+
+/* ---------- 接入项目、设置（画布 Onboard.dc.html、Settings.dc.html） ---------- */
+
+.picker.connect main {
+  max-width: 760px;
+}
+
+.connect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.step-card,
+.settings-section,
+.machine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+
+.step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.step-card h2,
+.settings-section h2 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.step-status {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.tone-ok {
+  color: var(--ok);
+}
+
+.row-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.check-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.check-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dot.idle {
+  background: transparent;
+  border: 1.5px solid #a0a6ad;
+}
+
+.check-text .dot {
+  margin: 0 3px;
+}
+
+.check-row > .small {
+  padding-left: 22px;
+}
+
+.iso-lines {
+  list-style: disc;
+  padding-left: 40px;
+  color: var(--soft);
+}
+
+.env-checks,
+.schedule,
+.my-key,
+.approvers,
+.config-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.config-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.config-rows .config-row:first-child {
+  border-top: none;
+}
+
+.config-label {
+  grid-column: 1 / -1;
+  font-weight: 600;
+}
+
+.config-value {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.config-value > code {
+  overflow-wrap: anywhere;
+}
+
+.config-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.text-input {
+  font: inherit;
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 0 12px;
+  background: #fff;
+}
+
+.text-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+.key-picker {
+  display: flex;
+  gap: 10px;
+}
+
+.key-picker .text-input {
+  flex: 1;
+}
+
+.key-found,
+.approver-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--left-bg);
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.machine-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.machine-card {
+  background: var(--left-bg);
+}
+
+.machine-card h3 {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.dialog.wide {
+  width: min(640px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+pre.plist {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--left-bg);
+  font-size: 11.5px;
+  white-space: pre;
+}

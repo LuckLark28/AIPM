@@ -226,3 +226,121 @@ export interface ReviewShow {
   comments: ReviewComment[];
   items: { id: string; text: string }[];
 }
+
+// ---------- 接入项目和设置（第三批；03-workbench.md 第 2 节、9.12） ----------
+
+/** aipm init --check --json：这个目录能不能接入（引擎的 init_check） */
+export interface InitCheck {
+  root: string;
+  initialized: boolean;
+  inside_project: string | null;
+  git: { available: boolean; version: string | null; repo: boolean; toplevel: string | null; branch: string | null; commits: boolean; dirty: number };
+  base_branch: string | null;
+  ok: boolean;
+  problems: string[];
+  notes: string[];
+  creates: string[];
+}
+
+export interface Approver {
+  name: string;
+  key: string;
+  can?: string[];
+  forge?: string | null;
+}
+
+export interface ConfigItem<T = unknown> {
+  what: string;
+  /** 文件里的值：本机的引擎现在就按它运行 */
+  value: T;
+  /** 主干上提交了的值：CI、发布作业和别的机器按它运行 */
+  trunk: T | null;
+  /** 两边一样；读不到主干时 null */
+  same: boolean | null;
+}
+
+/** aipm config get --json（02-engine.md 27.4） */
+export interface ConfigGet {
+  file: string;
+  base_branch: string;
+  trunk_problem: string | null;
+  items: {
+    base_branch: ConfigItem<string>;
+    "approvals.approvers": ConfigItem<Approver[]>;
+    "agents.command": ConfigItem<string>;
+    "commands.test": ConfigItem<string>;
+  };
+  pending: string[];
+  approver_problems: string[];
+}
+
+/** aipm doctor signing --json */
+export interface DoctorSigning {
+  enabled: boolean;
+  approvers: string[];
+  key: string | null;
+  ok: boolean;
+  name: string | null;
+  can: string[];
+  problem: string | null;
+}
+
+export interface IsolationItem {
+  title: string;
+  expect: string;
+  result: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** aipm doctor isolation --json */
+export interface DoctorIsolation {
+  configured: boolean;
+  mode: string | null;
+  ok: boolean;
+  results: { purpose: string; at: string; ok: boolean; items: IsolationItem[]; mechanism: string | null; why: string }[];
+  claude_sandbox: string[];
+}
+
+/** 客户端的命令层：要装的定时任务（client/src-tauri/core/src/schedule.rs 的 Plan） */
+export interface SchedulePlan {
+  label: string;
+  project: string;
+  plist_path: string;
+  log_path: string;
+  program_arguments: string[];
+  env: [string, string][];
+  interval_secs: number;
+  command_text: string;
+  note: string | null;
+  plist: string;
+}
+
+/** 定时任务装没装、启用没有（schedule.rs 的 Status） */
+export interface ScheduleStatus {
+  state: "unsupported" | "not_installed" | "installed" | "outdated" | "not_loaded" | "disabled";
+  active: boolean;
+  text: string;
+  label: string;
+  plist_path: string;
+  log_path: string;
+  interval_secs: number;
+  job_state: string | null;
+  last_exit: string | null;
+}
+
+/** 选中的签名密钥旁边的公钥（keys.rs 的 KeyInfo；不读私钥） */
+export interface KeyInfo {
+  key_path: string;
+  public_key_path: string;
+  public_key: string;
+  short: string;
+  comment: string;
+}
+
+/** 写命令现在用哪把签名密钥（只是路径）：env、engine（AIPM_WORKBENCH_ENGINE 里写的）、settings（设置里选的）、none */
+export interface SigningKeyInfo {
+  path: string | null;
+  source: "env" | "engine" | "settings" | "none";
+  stored: string | null;
+}

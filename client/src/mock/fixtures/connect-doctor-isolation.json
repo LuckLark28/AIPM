@@ -1,0 +1,46 @@
+{
+  "configured": true,
+  "mode": "required",
+  "ok": false,
+  "results": [
+    {
+      "purpose": "check",
+      "at": "2026-12-09T14:18:55Z",
+      "ok": false,
+      "items": [],
+      "mechanism": null,
+      "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
+      "preview": false,
+      "key": "d91584a0ece9afcfc4f47160b4eb3ae261c0b3ee3c00854861465d97d98d609f"
+    },
+    {
+      "purpose": "session",
+      "at": "2026-12-09T14:18:55Z",
+      "ok": false,
+      "items": [],
+      "mechanism": null,
+      "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
+      "preview": false,
+      "key": "8f4980039f5b9b2c0e0e096f5f9b0f0fdb95e40c7d140e25f6e15f2416959ff9"
+    }
+  ],
+  "claude_sandbox": [
+    "提示：Claude Code 的配置目录（~/.claude）顶层有 14 个引擎不认识的条目，引擎隔离的会话能写它们：.cc-writes、bridge-spawn、daemon、policy-limits.json、policy-limits.json.signature.json、policy-limits.json.stamp.json、remote、remote-settings.json、remote-settings.json.synced-at、rm-guard、seed-admin、spares、ssh、state。\n  请看一下里面有没有会被以后的会话加载、执行或当作指令的东西；有的话报告问题（要加进引擎挡住的清单）。这条提示不影响上面的结论"
+  ],
+  "claude_config_unknown": [
+    ".cc-writes",
+    "bridge-spawn",
+    "daemon",
+    "policy-limits.json",
+    "policy-limits.json.signature.json",
+    "policy-limits.json.stamp.json",
+    "remote",
+    "remote-settings.json",
+    "remote-settings.json.synced-at",
+    "rm-guard",
+    "seed-admin",
+    "spares",
+    "ssh",
+    "state"
+  ]
+}

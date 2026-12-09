@@ -39,3 +39,25 @@ describe("调度器是否在运行（第 7 节）", () => {
     expect(dispatcherView(null, now).tone).toBe("off");
   });
 });
+
+describe("定时任务装没装（第 7 节的第一个条件）", () => {
+  const task = (state: string, active: boolean) =>
+    ({ state, active, text: "", label: "x", plist_path: "", log_path: "", interval_secs: 60, job_state: null, last_exit: null }) as never;
+  const d: Dispatcher = { running: true, current: { pid: 1, started_at: "2026-12-09T11:59:00Z" }, last: null };
+
+  it("没装、没加载、被停用：没有在运行，哪怕现在有一次调度在跑", () => {
+    for (const s of ["not_installed", "not_loaded", "disabled"]) {
+      const v = dispatcherView(d, now, task(s, false));
+      expect(v.tone).toBe("off");
+      expect(v.text).toBe("调度器没有在运行");
+      expect(v.detail).toContain("在设置里安装");
+    }
+  });
+
+  it("装着启用着，或者查不了（不是 macOS）：只看调度记录", () => {
+    expect(dispatcherView(d, now, task("installed", true)).text).toBe("AI 正在工作");
+    expect(dispatcherView(d, now, task("outdated", true)).text).toBe("AI 正在工作");
+    expect(dispatcherView(d, now, task("unsupported", false)).text).toBe("AI 正在工作");
+    expect(dispatcherView(d, now, null).text).toBe("AI 正在工作");
+  });
+});

@@ -19,13 +19,20 @@
 - 一份本机草稿 D-0001
 
 然后在项目里运行 client/src/mock/fixtures 用到的只读命令，输出写进那个目录（项目的绝对路径换成 /demo/textkit）。
+
+接入项目和设置页（第三批）的样例另外存（connect-*.json、config-get.json、doctor-signing.json）：在一个临时的新仓库里照工作台的
+写法走一遍接入（init --check、init、登记审批人、填命令、签名自检、隔离自检），路径换成 /demo/new-project。只重新存这一部分：
+
+    .venv/bin/python client/scripts/make_fixtures.py --dir "$TMPDIR/aipm-workbench-demo" --connect-only
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -36,6 +43,7 @@ import run_scenario as rs  # noqa: E402
 import scenario_data as data  # noqa: E402
 
 DEMO_ROOT = "/demo/textkit"
+CONNECT_ROOT = "/demo/new-project"
 
 
 class Stop(Exception):
@@ -123,23 +131,64 @@ def build(root: Path) -> None:
     b.aipm("draft", "new", "--title", "导出词频统计为 CSV", "--lane", "minor", "--reason", "只加一个导出函数，不改已有接口", "--by", b.by)
 
 
-def capture(root: Path) -> None:
-    """运行客户端用到的只读命令，存下输出。"""
-    env_aipm = [sys.executable, "-m", "aipm"]
-    env = {"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"}
+def runner(root: Path, extra_env: dict | None = None):
+    env = {"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/"), **(extra_env or {})}
 
     def run(*args: str) -> dict:
-        r = subprocess.run([*env_aipm, *args, "--json"], cwd=root, capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, "-m", "aipm", *args, "--json"], cwd=root, capture_output=True, text=True, env=env)
         if r.returncode not in (0, 1) or not r.stdout.strip().startswith("{"):
             raise SystemExit(f"aipm {' '.join(args)} 失败（{r.returncode}）：{r.stderr[-400:]}")
         return json.loads(r.stdout)
+    return run
 
+
+def cleaner(replace: dict[str, str]):
     def clean(obj):
         text = json.dumps(obj, ensure_ascii=False, indent=2)
-        for p in {str(root), str(root.resolve())}:
-            text = text.replace(p, DEMO_ROOT)
-        # 本机的 Python 和仓库路径不进样例数据
-        return text.replace(sys.executable, "python3").replace(str(REPO), "/demo/aipm") + "\n"
+        for src in sorted(replace, key=len, reverse=True):
+            text = text.replace(src, replace[src])
+        # 本机的 Python、仓库路径和家目录不进样例数据
+        return text.replace(sys.executable, "python3").replace(str(REPO), "/demo/aipm").replace(os.environ.get("HOME", "/nonexistent"), "~") + "\n"
+    return clean
+
+
+def capture_settings(root: Path) -> dict[str, object]:
+    """示例项目的设置页：项目配置和签名自检（浏览器预览里没有签名密钥，签名自检是“用不了”的样子）。都是只读命令。"""
+    run = runner(root)
+    return {"config-get.json": run("config", "get"), "doctor-signing.json": run("doctor", "signing")}
+
+
+def capture_connect() -> None:
+    """接入项目：在临时的新仓库里照工作台的写法走一遍（参数和 client/src/model/setup.ts 拼出来的一样），存下每一步的输出。"""
+    tmp = Path(tempfile.mkdtemp(prefix="aipm-connect-")).resolve()
+    repo, key = tmp / "new-project", tmp / "keys" / "id_ed25519"
+    repo.mkdir()
+    key.parent.mkdir()
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "you@laptop", "-f", str(key)], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q", "-b", "main")
+    (repo / "README.md").write_text("# new-project\n", encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.name=demo", "-c", "user.email=demo@example.com", "commit", "-q", "-m", "first")
+    run = runner(repo, {"AIPM_SIGNING_KEY": str(key)})
+    files: dict[str, object] = {"connect-init-check.json": run("init", "--check")}
+    files["connect-init.json"] = run("init")
+    pub = Path(f"{key}.pub").read_text(encoding="utf-8").strip()
+    run("config", "approver", "add", "--name=you", f"--public-key={pub}", "--can=all")
+    run("config", "set", "commands.test", "pytest -q")
+    files["connect-doctor-signing.json"] = run("doctor", "signing")
+    files["connect-config-get.json"] = run("config", "get")
+    files["connect-doctor-isolation.json"] = run("doctor", "isolation")
+    clean = cleaner({str(repo): CONNECT_ROOT, str(key): "~/.ssh/id_ed25519", str(tmp): "/demo"})
+    for name, obj in files.items():
+        (OUT / name).write_text(clean(obj), encoding="utf-8")
+    print(f"写了 {len(files)} 个接入项目的样例到 {OUT}")
+
+
+def capture(root: Path) -> None:
+    """运行客户端用到的只读命令，存下输出。"""
+    run = runner(root)
+    clean = cleaner({str(root): DEMO_ROOT, str(root.resolve()): DEMO_ROOT})
 
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.json"):
@@ -169,17 +218,26 @@ def capture(root: Path) -> None:
         if intent.is_file():
             docs[str(intent.relative_to(root))] = intent.read_text(encoding="utf-8")
     files["files.json"] = docs
+    files.update(capture_settings(root))
     for name, obj in files.items():
         (OUT / name).write_text(clean(obj), encoding="utf-8")
     print(f"写了 {len(files)} 个文件到 {OUT}")
+    capture_connect()
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--dir", required=True, help="示例项目建在哪里（不存在或空的目录）")
     p.add_argument("--capture-only", action="store_true", help="项目已经建好，只重新存输出")
+    p.add_argument("--connect-only", action="store_true", help="只重新存接入项目和设置页的样例（--dir 是建好的示例项目，只运行只读命令）")
     args = p.parse_args()
     root = Path(args.dir).resolve()
+    if args.connect_only:
+        clean = cleaner({str(root): DEMO_ROOT})
+        for name, obj in capture_settings(root).items():
+            (OUT / name).write_text(clean(obj), encoding="utf-8")
+        capture_connect()
+        return 0
     if not args.capture_only:
         build(root)
     capture(root)

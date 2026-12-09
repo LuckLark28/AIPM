@@ -206,6 +206,8 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   const notes: string[] = Array.isArray(o.notes) ? o.notes.map(String) : [];
   const tail: string[] = out.unpushed ? [`状态已经在本机提交，还没推到远端，之后的命令会补推。${out.stderr ? `（${out.stderr}）` : ""}`] : [];
   const [cmd] = args;
+  const setup = setupResult(args, out);
+  if (setup) return setup;
   if (!out.ok) {
     if (cmd === "approve") {
       const failed = failedChecks(o.checks);
@@ -234,4 +236,27 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   else if (cmd === "cancel") text = "已废弃";
   else if (cmd === "check") text = o.passed ? "自动检查通过" : "自动检查没通过";
   return { tone: out.unpushed ? "warn" : "ok", text, lines: [...lines, ...tail] };
+}
+
+/** 接入项目和设置页的命令（第三批）：init、config set、config approver、doctor isolation。别的返回 null。 */
+function setupResult(args: string[], out: ActOutcome): ResultView | null {
+  const o = out.output ?? {};
+  const [cmd, sub, op] = args;
+  const next: string[] = typeof o.next === "string" && o.next ? [o.next] : [];
+  if (cmd === "init" && args.length === 1) {
+    const created: string[] = Array.isArray(o.created) ? o.created.map(String) : [];
+    const notes: string[] = Array.isArray(o.notes) ? o.notes.map(String) : [];
+    return { tone: "ok", text: created.length ? "已接入" : "这个目录已经接入过，没有改动", lines: [...created.map((c) => `建了 ${c}`), ...notes] };
+  }
+  if (cmd === "config" && sub === "set") {
+    const value = o.value === "" || o.value == null ? "（空）" : String(o.value);
+    return o.changed === false ? { tone: "ok", text: `已经是 ${value}，没有改动`, lines: [] } : { tone: "ok", text: `已改成 ${value}`, lines: next };
+  }
+  if (cmd === "config" && sub === "approver") {
+    const name = String(o.approver?.name ?? "");
+    const text = op === "add" ? `已登记审批人 ${name}` : op === "remove" ? `已删掉审批人 ${name}` : `已改审批人 ${name}`;
+    return { tone: "ok", text, lines: next };
+  }
+  if (cmd === "doctor" && sub === "isolation") return { tone: out.ok ? "ok" : "warn", text: out.ok ? "隔离自检通过" : "隔离自检没通过", lines: [] };
+  return null;
 }

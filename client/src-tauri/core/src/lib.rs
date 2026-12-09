@@ -2,7 +2,10 @@
 
 pub mod engine;
 pub mod files;
+pub mod keys;
 pub mod recent;
+pub mod schedule;
+pub mod settings;
 pub mod watch;
 
 #[cfg(test)]

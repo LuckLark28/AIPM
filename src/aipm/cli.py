@@ -183,8 +183,62 @@ def _role_or_human(args, project: Project, action: str, payload: dict) -> tuple[
 
 # ---------- 命令 ----------
 
+def init_check(root: Path) -> dict:
+    """aipm init --check：只看不改，说明这个目录能不能接入、接入时会怎样（03-workbench.md 第 2 节“接入一个项目”）。
+    项目是一个有提交的 Git 仓库的根目录：AI 的工作从主干上的提交切出变更分支（没有提交时 baseline_commit 为空，develop 用不了），
+    状态在同一个仓库的状态分支上。主检出里没提交的改动不影响接入（引擎只在变更自己的工作区里判断），只提示。
+    aipm init 自己不因为这些拒绝（不在 git 仓库里也能初始化，旧的用法和测试靠它）；客户端照这里的 problems 先说明再动手。"""
+    problems, notes = [], []
+    info = {"available": shutil.which("git") is not None, "version": None, "repo": False, "toplevel": None, "branch": None,
+            "commits": False, "dirty": 0}
+    initialized = (root / "aipm.yaml").is_file()
+    inside = next((str(p) for p in root.parents if (p / "aipm.yaml").is_file()), None) if not initialized else None
+    if not info["available"]:
+        problems.append("没有找到 git 命令。先装好 Git（macOS 上在终端运行 xcode-select --install），再来接入。")
+    else:
+        try:
+            info["version"] = git(root, "--version")
+            top = git(root, "rev-parse", "--show-toplevel")
+            if top:
+                info["repo"], info["toplevel"] = True, top
+                info["branch"] = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+                info["commits"] = git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") is not None
+                info["dirty"] = len([x for x in (git(root, "status", "--porcelain") or "").splitlines() if x.strip()])
+        except AipmError as e:
+            problems.append(f"读不了这个目录的 Git 信息：{e}")
+    if info["available"] and not info["repo"] and not problems:
+        problems.append("这个目录不是 Git 仓库。AIPM 的项目就是一个 Git 仓库：在这个目录里运行 git init，提交一次（哪怕只有一个 README），再来接入。")
+    elif info["repo"] and Path(info["toplevel"]).resolve() != root.resolve():
+        problems.append(f"这个目录在 Git 仓库 {info['toplevel']} 里面，不是仓库的根目录。项目是整个仓库：选 {info['toplevel']}。")
+    elif info["repo"] and not info["commits"]:
+        problems.append("这个仓库还没有提交。AI 从主干上已经提交的内容开始工作，先提交一次（哪怕只有一个 README），再来接入。")
+    if inside:
+        problems.append(f"这个目录在 AIPM 项目 {inside} 里面。打开那个项目，不要在它里面再接入一个。")
+    base = None
+    if initialized:
+        base = (Project(root).config or {}).get("base_branch")
+    elif info["repo"]:
+        base = info["branch"] or "main"
+    if info["repo"] and info["commits"] and not info["branch"]:
+        notes.append("现在没有检出任何分支（detached HEAD）。接入时主干按 main 写，不是的话在项目配置里改成真正的主干。")
+    if info["dirty"]:
+        notes.append(f"主检出里有 {info['dirty']} 个文件的改动还没有提交。不影响接入；AI 从主干上已经提交的内容开始工作，没提交的改动它看不到。")
+    return {"root": str(root), "initialized": initialized, "inside_project": inside, "git": info, "base_branch": base,
+            "ok": not problems, "problems": problems, "notes": notes,
+            "creates": [] if initialized else ["aipm.yaml", "lanes.yaml", "prompts/", "changes/", "contracts/", ".gitignore 里加 .aipm/",
+                                               "状态分支 aipm-state（检出在 .aipm/state/）"]}
+
+
 def cmd_init(args) -> int:
     root = Path.cwd()
+    if args.check:
+        data = init_check(root)
+        lines = [f"{root}：" + ("已经接入了 AIPM" if data["initialized"] else ("可以接入" if data["ok"] else "还不能接入"))]
+        lines += [f"  {p}" for p in data["problems"]] + [f"  注意：{n}" for n in data["notes"]]
+        if data["base_branch"]:
+            lines.append(f"  主干：{data['base_branch']}")
+        emit(args, data, "\n".join(lines))
+        return EXIT_OK if data["ok"] else EXIT_NO
     created = []
     for name in ("aipm.yaml", "lanes.yaml"):
         if not (root / name).exists():
@@ -1371,6 +1425,37 @@ def cmd_doctor_isolation(args) -> int:
                 "claude_config_unknown": isolation.claude_config_unknown() if "session" in purposes else []},
          "\n".join(head + [isolation.report(r) for r in results] + notes + [tail]))
     return 0 if ok else 1
+
+
+def cmd_doctor_signing(args) -> int:
+    """签名密钥能不能用（03-workbench.md 第 2 节的环境检查、第 7 节“签名密钥用不了”）：用 --key 或 AIPM_SIGNING_KEY 的密钥
+    签一份不记录的内容（和 aipm new --draft 动手之前的核对一样，signing.preflight），看它登记的是谁、能做什么。
+    只读：不写审计日志、不写流转记录、不改状态。签名不了、没登记时退出码 1，原因在 problem。"""
+    if os.environ.get("AIPM_ROLE"):
+        raise AipmError(f"当前会话的角色是 {os.environ['AIPM_ROLE']}。aipm doctor signing 是人的命令，agent 会话不能运行。")
+    project = Project(find_project_root())
+    enabled = signing.enabled(project)
+    key = getattr(args, "key", None) or os.environ.get("AIPM_SIGNING_KEY") or None
+    data = {"enabled": enabled, "approvers": [], "key": key, "ok": False, "name": None, "can": [], "problem": None}
+    try:
+        registered = signing.approvers(project)  # 名单写得不对时这里就报出来
+        data["approvers"] = [a["name"] for a in registered]
+        if enabled:
+            who = signing.preflight(project, args, [])
+            can = next((a.get("can") for a in registered if a.get("name") == who), None)
+            data.update(ok=True, name=who, can=list(can) if isinstance(can, list) else ["all"])
+        else:
+            data.update(ok=True, problem=None)
+    except AipmError as e:
+        data["problem"] = str(e)
+    if not enabled:
+        text = "approvals.signing 是 off：人的操作不签名（只用于试用）。"
+    elif data["ok"]:
+        text = f"签名可以用：密钥 {key} 登记的是 {data['name']}（能做：{'、'.join(map(str, data['can']))}）。"
+    else:
+        text = f"签名用不了：{data['problem']}"
+    emit(args, data, text)
+    return EXIT_OK if data["ok"] else EXIT_NO
 
 
 def cmd_upgrade(args) -> int:
@@ -3807,7 +3892,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="aipm", description="AI 场景下自主迭代的项目开发管理引擎")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("init", parents=[common], help="在当前目录初始化项目").set_defaults(func=cmd_init)
+    s = sub.add_parser("init", parents=[common], help="在当前目录初始化项目")
+    s.add_argument("--check", action="store_true", help="只看不改：这个目录能不能接入（Git 仓库、有提交、是仓库的根目录）、接入时会怎样")
+    s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("new", parents=[common, signer], help="创建一个变更；--draft：把写好的草稿交给引擎，一次签名建变更并批准需求（仅限人）")
     s.add_argument("--title", help="标题（不用 --draft 时必须给）")
@@ -4166,6 +4253,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = dr.add_parser("isolation", parents=[common], help="操作系统级的隔离的自检：在当前配置的隔离里真的去试，逐项报告挡住了没有（人运行；角色会话不能运行）")
     s.add_argument("--purpose", choices=["check", "session"], help="只试检查命令或会话；不给时两样都试")
     s.set_defaults(func=cmd_doctor_isolation)
+    s = dr.add_parser("signing", parents=[common, signer], help="签名密钥能不能用：用它签一份不记录的内容，核对登记在审批人名单里的是谁、能做什么（只读；人运行）")
+    s.set_defaults(func=cmd_doctor_signing)
 
     s = sub.add_parser("upgrade", parents=[common], help="新版本的引擎和这个项目差了什么：缺的配置项、改了的模板（新模板放进 .aipm/upgrade/ 让人合并），进行中的变更要重做哪一步")
     s.add_argument("--gates", action="store_true", help="对每个进行中的变更运行它现在这个阶段的闸门（只看，不记录、不推进；会运行检查命令）")

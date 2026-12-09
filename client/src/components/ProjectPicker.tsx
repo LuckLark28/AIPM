@@ -1,8 +1,10 @@
 // 启动：项目选择（docs/design/03-workbench.md 第 2 节，画布 Projects.dc.html）。
+// 打开的目录还不是 AIPM 项目时（只读的 aipm init --check 说没接入），进入接入的流程，不显示引擎的报错；
+// “新建/接入项目”总是进入接入的流程（已经接入过的目录可以在那里补上没做完的设置）。
 import { useEffect, useState } from "react";
-import { errorText, type EngineApi, type RecentProject } from "../engine/api";
-import type { Inbox } from "../engine/types";
-import { NEXT_BATCH } from "../model/labels";
+import { CONNECT_PICK_TITLE, errorText, type EngineApi, type RecentProject } from "../engine/api";
+import type { Inbox, InitCheck } from "../engine/types";
+import { setupArgv } from "../model/setup";
 
 type Summary = { tone: string; text: string };
 
@@ -11,7 +13,14 @@ function summarize(inbox: Inbox): Summary {
   return n ? { tone: "tone-warn", text: `${n} 件事等你处理` } : { tone: "tone-muted", text: "现在没有事等你" };
 }
 
-export default function ProjectPicker({ engine, onOpen }: { engine: EngineApi; onOpen: (path: string) => void }) {
+interface Props {
+  engine: EngineApi;
+  onOpen: (path: string) => void;
+  /** 接入一个还不是 AIPM 项目的目录（规范路径） */
+  onConnect: (path: string) => void;
+}
+
+export default function ProjectPicker({ engine, onOpen, onConnect }: Props) {
   const [recent, setRecent] = useState<RecentProject[]>([]);
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
   const [error, setError] = useState<string | null>(null);
@@ -43,12 +52,38 @@ export default function ProjectPicker({ engine, onOpen }: { engine: EngineApi; o
     }
   }
 
+  /** 打开其他本地项目：已经接入的直接打开，还没接入的进入接入的流程。 */
   async function pick() {
     const path = await engine.pickFolder().catch((e) => {
       setError(errorText(e));
       return null;
     });
-    if (path) await open(path);
+    if (!path) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const real = await engine.canonicalPath(path);
+      const check = await engine.run<InitCheck>(real, setupArgv.initCheck());
+      if (check.initialized) await open(real);
+      else onConnect(real);
+    } catch (e) {
+      setError(`打不开 ${path}：${errorText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function connect() {
+    const path = await engine.pickFolder(CONNECT_PICK_TITLE).catch((e) => {
+      setError(errorText(e));
+      return null;
+    });
+    if (!path) return;
+    try {
+      onConnect(await engine.canonicalPath(path));
+    } catch (e) {
+      setError(errorText(e));
+    }
   }
 
   return (
@@ -76,7 +111,7 @@ export default function ProjectPicker({ engine, onOpen }: { engine: EngineApi; o
           <button className="btn primary" disabled={busy} onClick={() => void pick()}>
             打开其他本地项目
           </button>
-          <button className="btn" disabled title={`新建或接入项目（aipm init 等）：${NEXT_BATCH}`}>
+          <button className="btn" disabled={busy} onClick={() => void connect()} title="选一个 Git 仓库的目录，接入 AIPM（aipm init、项目配置、环境检查、定时任务）">
             新建/接入项目
           </button>
         </div>

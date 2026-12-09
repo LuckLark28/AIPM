@@ -15,6 +15,8 @@ interface Props {
   onSwitchProject: () => void;
 }
 
+const SETTINGS: TabRef = { kind: "settings" };
+
 function Entry({ e, active, tone, onOpen }: { e: ListEntry; active: boolean; tone?: string; onOpen: (r: TabRef) => void }) {
   return (
     <button className="entry" aria-current={active ? "page" : undefined} onClick={() => onOpen(e.ref)}>
@@ -92,7 +94,7 @@ export default function LeftColumn({ projectName, groups, activeKey, dispatcher,
           <button disabled title={NEXT_BATCH}>
             系统健康
           </button>
-          <button disabled title={NEXT_BATCH}>
+          <button aria-current={activeKey === tabKey(SETTINGS) ? "page" : undefined} onClick={() => onOpen(SETTINGS)}>
             设置
           </button>
         </div>

@@ -112,6 +112,46 @@ impl EngineCommand {
     }
 }
 
+/// 写命令签名用哪把密钥（引擎从环境变量 AIPM_SIGNING_KEY 读）。只是私钥文件的路径（或 ssh-agent 里的密钥对应的公钥文件），
+/// 客户端不读私钥的内容。优先：启动客户端的环境里的 AIPM_SIGNING_KEY；AIPM_WORKBENCH_ENGINE 开头写的；设置里选的。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SigningKey {
+    pub path: Option<String>,
+    /// env（环境变量）、engine（AIPM_WORKBENCH_ENGINE 里写的）、settings（设置里选的）、none
+    pub source: &'static str,
+}
+
+pub fn signing_key(env: Option<&str>, cmd: &EngineCommand, stored: Option<&str>) -> SigningKey {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    if let Some(p) = given(env) {
+        return SigningKey { path: Some(p), source: "env" };
+    }
+    if let Some(p) = given(cmd.env.iter().find(|(k, _)| k == SIGNING_KEY_ENV).map(|(_, v)| v.as_str())) {
+        return SigningKey { path: Some(p), source: "engine" };
+    }
+    match given(stored) {
+        Some(p) => SigningKey { path: Some(p), source: "settings" },
+        None => SigningKey { path: None, source: "none" },
+    }
+}
+
+impl EngineCommand {
+    /// 设置里选的密钥：环境变量和引擎命令里都没有时，作为 AIPM_SIGNING_KEY 交给引擎。
+    pub fn with_signing_key(mut self, env: Option<&str>, stored: Option<&str>) -> Self {
+        let key = signing_key(env, &self, stored);
+        if key.source == "settings" {
+            self.env.push((SIGNING_KEY_ENV.into(), key.path.unwrap_or_default()));
+        }
+        self
+    }
+
+    /// 给定时任务用的：去掉 AIPM_ 开头的变量。定时任务运行的调度器不以人的身份做事，不能拿到人的签名密钥。
+    pub fn without_aipm_env(mut self) -> Self {
+        self.env.retain(|(k, _)| !k.starts_with("AIPM_"));
+        self
+    }
+}
+
 fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../../..");
@@ -141,6 +181,8 @@ impl Opt {
 struct Rule {
     path: &'static [&'static str],
     opts: &'static [Opt],
+    /// 退出码 1 也是回答（引擎的 EXIT_NO：做完了，结果是否定的，原因在输出的 JSON 里），例如“这个目录还不能接入”“签名用不了”
+    no_is_answer: bool,
 }
 
 /// 界面用到的只读命令。都是设计里写明只读、不产生状态提交的（03-workbench.md 第 8、9 节）。
@@ -149,28 +191,52 @@ const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["inbox"],
         opts: &[],
+        no_is_answer: false,
     },
     Rule {
         path: &["status"],
         opts: &[Opt::Flag("--all"), Opt::Id("--change")],
+        no_is_answer: false,
     },
     Rule {
         path: &["history"],
         opts: &[Opt::Id("--change")],
+        no_is_answer: false,
     },
     Rule {
         path: &["draft", "list"],
         opts: &[],
+        no_is_answer: false,
     },
     // 等审批的需求文档、功能方案里的待定问题（9.9）
     Rule {
         path: &["open-question", "list"],
         opts: &[Opt::Id("--change")],
+        no_is_answer: false,
     },
     // 独立审查的结论和意见（第 8 节）：重新审查没通过时看审查意见（9.4）
     Rule {
         path: &["review", "show"],
         opts: &[Opt::Id("--change"), Opt::Choice("--kind", &["spec", "plan"])],
+        no_is_answer: false,
+    },
+    // 接入项目（03-workbench.md 第 2 节）：这个目录能不能接入、主干是哪个。只看不改（引擎的 init_check）；aipm init 本身在 WRITE 里
+    Rule {
+        path: &["init", "--check"],
+        opts: &[],
+        no_is_answer: true,
+    },
+    // 设置页和接入项目的项目配置（9.12）：文件里的值、主干上的值、还没提交到主干的
+    Rule {
+        path: &["config", "get"],
+        opts: &[],
+        no_is_answer: false,
+    },
+    // 签名密钥能不能用、登记的是谁（第 7 节“签名密钥用不了”）。签一份不记录的内容，不写审计日志、流转记录和状态
+    Rule {
+        path: &["doctor", "signing"],
+        opts: &[],
+        no_is_answer: true,
     },
 ];
 
@@ -190,6 +256,11 @@ fn is_id(s: &str) -> bool {
 /// 核对参数：必须是白名单里的一条只读命令，选项只能是这条命令允许的，每个最多一次。
 /// 返回要交给引擎的完整参数（末尾加上 --json）。
 pub fn check_args(args: &[String]) -> Result<Vec<String>, EngineError> {
+    check_read(args).map(|(full, _)| full)
+}
+
+/// 核对只读命令，连同它对上的那一条（看退出码 1 算不算回答）。
+fn check_read(args: &[String]) -> Result<(Vec<String>, &'static Rule), EngineError> {
     let refuse = |why: String| Err(EngineError::new("not_allowed", why));
     let shown = args.join(" ");
     let rule = READ_ONLY
@@ -230,7 +301,7 @@ pub fn check_args(args: &[String]) -> Result<Vec<String>, EngineError> {
         }
     }
     out.push("--json".into());
-    Ok(out)
+    Ok((out, rule))
 }
 
 // ---------- 写命令的白名单 ----------
@@ -251,6 +322,16 @@ enum Slot {
     /// 选项名后面跟一段自由文字（理由、回答）。界面传两个参数（`--reason`、文字），交给引擎时合成一个 `--reason=<文字>`：
     /// 文字以 - 开头也不会被当成选项，也不会被拆开
     Text(&'static str),
+    /// 分支名（主干分支）：git 引用名里安全的那些字符，不以 - 开头
+    Branch,
+    /// 一行命令（Agent 启动命令、测试命令），作为 `config set` 的位置参数：一行、不空、不以 - 开头（不会被当成选项）
+    Line,
+    /// `--name <审批人的名字>`：字母、数字和 . _ @ -，字母或数字开头（引擎的 signing.NAME）
+    Name,
+    /// `--public-key <公钥那一行>`，合成一个 `--public-key=<公钥>`。只收公钥本身，不收文件路径（引擎不会替客户端去读别的文件）
+    PublicKey,
+    /// `--can <权限>`，逗号隔开，合成一个 `--can=<权限>`：all、引擎的动作，或 <动作>:<阶段>
+    Can,
 }
 
 /// 一条写命令的一种写法：参数按顺序一个一个对上 slots，不多不少。
@@ -322,7 +403,108 @@ const WRITE: &[Form] = &[
         ],
     },
     Form { slots: &[Slot::Word("cancel"), Slot::Word("--change"), CHANGE, REASON] },
+    // ----- 第三批：接入项目和设置（03-workbench.md 第 2 节、9.12）。都只改主检出里的文件，不签名 -----
+    // 接入：放模板、建状态分支、把主干设成现在检出的分支（引擎的 cmd_init）。先用只读的 init --check 看过能不能接入
+    Form { slots: &[Slot::Word("init")] },
+    // 项目配置的四项（02-engine.md 27.4）：只改 aipm.yaml 的那一行，不提交
+    Form { slots: &[Slot::Word("config"), Slot::Word("set"), Slot::Word("base_branch"), Slot::Branch] },
+    Form { slots: &[Slot::Word("config"), Slot::Word("set"), Slot::Word("agents.command"), Slot::Line] },
+    Form { slots: &[Slot::Word("config"), Slot::Word("set"), Slot::Word("commands.test"), Slot::Line] },
+    Form {
+        slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("add"), Slot::Name, Slot::PublicKey, Slot::Can],
+    },
+    Form { slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("update"), Slot::Name, Slot::PublicKey] },
+    Form { slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("update"), Slot::Name, Slot::Can] },
+    Form {
+        slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("update"), Slot::Name, Slot::PublicKey, Slot::Can],
+    },
+    Form { slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("remove"), Slot::Name] },
+    // 隔离自检（第 7 节、2 节的环境检查）：真的在隔离里试一遍，结果写进 .aipm/isolation/selftest.json，所以不放在只读里
+    Form { slots: &[Slot::Word("doctor"), Slot::Word("isolation")] },
 ];
+
+/// 引擎认得的公钥类型（configedit.KEY_TYPES）。
+const KEY_TYPES: &[&str] = &[
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
+
+/// 审批人能做的事（引擎的 signing.ACTIONS）和阶段。桥接（bridge）不在里面：工作台不登记桥接密钥。
+const ACTIONS: &[&str] = &[
+    "approve", "reject", "deploy", "rollback", "resume", "regress", "cancel", "lane", "outcome", "candidate", "signal", "cr", "task",
+    "hotfix", "review", "answer", "open-question", "suspend",
+];
+const STAGES: &[&str] = &["plan", "design", "architect", "develop", "deploy", "maintain"];
+
+pub fn is_branch(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && !s.contains("..")
+        && !s.contains("//")
+        && !s.contains("/.")
+        && !s.ends_with('/')
+        && !s.ends_with('.')
+        && !s.ends_with(".lock")
+}
+
+pub fn is_approver_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'))
+}
+
+/// 一行 OpenSSH 公钥：类型、base64、可选的注释。只核对写法，引擎还会解开核对类型。
+pub fn is_public_key(s: &str) -> bool {
+    if s.len() > 16384 || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let mut parts = s.splitn(3, ' ');
+    let (Some(kind), Some(body)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let body_ok = body.len() >= 16
+        && body.trim_end_matches('=').chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+        && body.len() - body.trim_end_matches('=').len() <= 2;
+    KEY_TYPES.contains(&kind) && body_ok && parts.next().is_none_or(|c| c.len() <= 200)
+}
+
+pub fn is_can(s: &str) -> bool {
+    let tokens: Vec<&str> = s.split(',').collect();
+    !tokens.is_empty()
+        && tokens.len() <= 24
+        && tokens.iter().enumerate().all(|(i, t)| {
+            let ok = *t == "all"
+                || ACTIONS.contains(t)
+                || t.split_once(':').is_some_and(|(a, st)| ACTIONS.contains(&a) && STAGES.contains(&st));
+            ok && !tokens[..i].contains(t)
+        })
+}
+
+/// 一行命令：去掉两头空白后不空、不太长、没有控制字符（也就没有换行）、不以 - 开头。
+fn check_line(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("命令不能是空的（要清空直接改 aipm.yaml）".into());
+    }
+    if t.chars().count() > 1000 {
+        return Err("命令太长了（最多 1000 个字）".into());
+    }
+    if t.chars().any(|c| c.is_control()) {
+        return Err("命令要写成一行，不能有换行和控制字符".into());
+    }
+    if t.starts_with('-') {
+        return Err(format!("命令不能以 - 开头：{t}"));
+    }
+    Ok(t.to_string())
+}
 
 /// 自由文字最长多少个字符。引擎自己也截断（回答 4000 字）。
 pub const MAX_TEXT: usize = 4000;
@@ -371,6 +553,11 @@ fn shape(form: &Form) -> String {
             Slot::Choice(v) => v.join("|"),
             Slot::Number(a, b) => format!("<{a}–{b}>"),
             Slot::Text(n) => format!("{n} <文字>"),
+            Slot::Branch => "<分支>".into(),
+            Slot::Line => "<一行命令>".into(),
+            Slot::Name => "--name <名字>".into(),
+            Slot::PublicKey => "--public-key <公钥>".into(),
+            Slot::Can => "--can <权限>".into(),
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -406,6 +593,25 @@ fn match_form(form: &Form, args: &[String]) -> Result<Vec<String>, String> {
                     return Err(format!("{name} 后面缺文字"));
                 };
                 out.push(format!("{name}={}", check_text(name, text)?));
+            }
+            Slot::Branch if is_branch(arg) => out.push(arg.clone()),
+            Slot::Branch => return Err(format!("{arg} 不是分支名")),
+            Slot::Line => out.push(check_line(arg)?),
+            Slot::Name | Slot::PublicKey | Slot::Can => {
+                let (opt, ok, what): (&str, fn(&str) -> bool, &str) = match *slot {
+                    Slot::Name => ("--name", is_approver_name, "审批人的名字（字母、数字和 . _ @ -）"),
+                    Slot::PublicKey => ("--public-key", is_public_key, "一行 SSH 公钥（ssh-ed25519 AAAA… 注释）"),
+                    _ => ("--can", is_can, "权限（all、approve、deploy……，或 approve:design，逗号隔开）"),
+                };
+                if arg != opt {
+                    return Err(format!("这里应该是 {opt}，不是 {arg}"));
+                }
+                i += 1;
+                match args.get(i) {
+                    Some(v) if ok(v.trim()) => out.push(format!("{opt}={}", v.trim())),
+                    Some(_) => return Err(format!("{opt} 后面要是{what}")),
+                    None => return Err(format!("{opt} 后面缺取值")),
+                }
             }
         }
         i += 1;
@@ -558,10 +764,12 @@ fn parse_output(full: &[String], f: &Finished) -> Result<Value, EngineError> {
 }
 
 /// 运行一条（已核对的）只读命令。
+/// 有几条只读命令的退出码 1 是否定的回答（rule.no_is_answer），输出照样是 JSON，交回去。
 pub fn run(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Duration) -> Result<Value, EngineError> {
-    let full = check_args(args)?;
+    let (full, rule) = check_read(args)?;
     let f = spawn_and_wait(cmd, project, &full, timeout)?;
-    if !f.status.success() {
+    let answered = f.status.success() || (rule.no_is_answer && f.status.code() == Some(1));
+    if !answered {
         return Err(exit_error(&full, &f));
     }
     parse_output(&full, &f)
@@ -766,7 +974,7 @@ mod tests {
             vec!["candidate", "approve", "CAND-0001"],
             vec!["draft", "discard", "D-0001"],
             vec!["lane", "set", "minor", "--change", "CHG-0001", "--reason", "x"],
-            vec!["config", "set", "base_branch", "main"],
+            vec!["config", "set", "approvals.approvers", "x"],
             vec!["dispatch"],
             vec!["inbox"],
             vec![],
@@ -814,6 +1022,125 @@ mod tests {
         assert!(e.message.contains("aipm regress --change <CHG-编号> --to plan|design|architect --reason <文字>"), "{}", e.message);
     }
 
+    const PUB: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBx7Gm4cJ0d0lJ2bW1G9b2q1wQ9Yt3c2Vv9zqC2k3Qa me@laptop";
+
+    #[test]
+    fn allows_the_connect_and_settings_commands() {
+        assert_eq!(check_args(&s(&["init", "--check"])).unwrap(), s(&["init", "--check", "--json"]));
+        assert_eq!(check_args(&s(&["config", "get"])).unwrap(), s(&["config", "get", "--json"]));
+        assert_eq!(check_args(&s(&["doctor", "signing"])).unwrap(), s(&["doctor", "signing", "--json"]));
+        assert_eq!(w(&["init"]), s(&["init", "--json"]));
+        assert_eq!(w(&["doctor", "isolation"]), s(&["doctor", "isolation", "--json"]));
+        assert_eq!(
+            w(&["config", "set", "base_branch", "release/2026-12"]),
+            s(&["config", "set", "base_branch", "release/2026-12", "--json"])
+        );
+        // 一行命令：作为一个位置参数，空格、引号、$() 原样交给引擎（不经过 shell）
+        assert_eq!(
+            w(&["config", "set", "commands.test", "  pytest -q --junitxml=$(x) 'a b'  "]),
+            s(&["config", "set", "commands.test", "pytest -q --junitxml=$(x) 'a b'", "--json"])
+        );
+        assert_eq!(
+            w(&["config", "set", "agents.command", "/Applications/Claude.app/Contents/MacOS/claude"])[3],
+            "/Applications/Claude.app/Contents/MacOS/claude"
+        );
+        assert_eq!(
+            w(&["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", "all"]),
+            s(&["config", "approver", "add", "--name=alice", &format!("--public-key={PUB}"), "--can=all", "--json"])
+        );
+        assert_eq!(
+            w(&["config", "approver", "update", "--name", "oncall", "--can", "deploy,rollback,approve:deploy"]),
+            s(&["config", "approver", "update", "--name=oncall", "--can=deploy,rollback,approve:deploy", "--json"])
+        );
+        assert_eq!(w(&["config", "approver", "update", "--name", "alice", "--public-key", PUB])[4], format!("--public-key={PUB}"));
+        assert_eq!(w(&["config", "approver", "update", "--name", "a.b@c-d", "--public-key", PUB, "--can", "all"]).len(), 7);
+        assert_eq!(w(&["config", "approver", "remove", "--name", "bob"]), s(&["config", "approver", "remove", "--name=bob", "--json"]));
+    }
+
+    #[test]
+    fn refuses_other_connect_and_settings_shapes() {
+        let key_file = "/Users/me/.ssh/id_ed25519.pub";
+        let private = "-----BEGIN OPENSSH PRIVATE KEY-----";
+        let two_lines = format!("{PUB}\n{PUB}");
+        for args in [
+            // 只读的入口只放行 init --check，不放行 init 本身；config 只读 get
+            vec!["init"],
+            vec!["init", "--check", "--force"],
+            vec!["config", "get", "agents.command"],
+            vec!["config", "set", "base_branch", "main"],
+            vec!["doctor", "isolation"],
+            vec!["doctor", "signing", "--key", "/tmp/k"],
+        ] {
+            assert_eq!(check_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
+        }
+        for args in [
+            vec!["init", "--check"],
+            vec!["init", "--force"],
+            vec!["config", "get"],
+            vec!["doctor", "signing"],
+            vec!["doctor", "isolation", "--purpose", "check"],
+            // 键只能是这三个，审批人走 approver
+            vec!["config", "set", "approvals.signing", "off"],
+            vec!["config", "set", "state.remote", "origin"],
+            vec!["config", "set", "base_branch"],
+            vec!["config", "set", "base_branch", "main", "extra"],
+            // 分支名
+            vec!["config", "set", "base_branch", "-main"],
+            vec!["config", "set", "base_branch", "a..b"],
+            vec!["config", "set", "base_branch", "a b"],
+            vec!["config", "set", "base_branch", "main.lock"],
+            vec!["config", "set", "base_branch", "feat/"],
+            vec!["config", "set", "base_branch", "a;rm -rf x"],
+            vec!["config", "set", "base_branch", ""],
+            // 一行命令
+            vec!["config", "set", "commands.test", ""],
+            vec!["config", "set", "commands.test", "   "],
+            vec!["config", "set", "commands.test", "make test\nrm -rf /"],
+            vec!["config", "set", "commands.test", "--help"],
+            vec!["config", "set", "agents.command", "claude\u{1b}[31m"],
+            // 审批人
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", key_file, "--can", "all"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", private, "--can", "all"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", &two_lines, "--can", "all"],
+            vec!["config", "approver", "add", "--name", "alice bob", "--public-key", PUB, "--can", "all"],
+            vec!["config", "approver", "add", "--name", "-alice", "--public-key", PUB, "--can", "all"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", "bridge"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", "all,all"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", "approve:prod"],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", ""],
+            vec!["config", "approver", "add", "--name", "alice", "--public-key", PUB, "--can", "all", "--forge", "alice-gh"],
+            vec!["config", "approver", "add", "--public-key", PUB, "--name", "alice", "--can", "all"],
+            vec!["config", "approver", "update", "--name", "alice"],
+            vec!["config", "approver", "update", "--name", "alice", "--no-forge"],
+            vec!["config", "approver", "update", "--name", "alice", "--can", "all", "--public-key", PUB],
+            vec!["config", "approver", "remove", "--name", "alice", "--can", "all"],
+            vec!["config", "approver", "remove"],
+        ] {
+            assert_eq!(check_write_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
+        }
+        assert!(!is_public_key(&format!("{PUB} {}", "x".repeat(300))));
+        assert!(!is_public_key("ssh-ed25519 short"));
+        assert!(!is_public_key("ssh-dss AAAAB3NzaC1kc3MAAACBAP1xyzxyzxyz"));
+        assert!(!is_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBx7Gm4c==="));
+        assert!(is_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBx7Gm4cJ0d0lJ2bW1G9b2q1wQ9Yt3c2Vv9zqC2k3Qa"));
+        let e = check_write_args(&s(&["config", "set", "base_branch", "a..b"])).unwrap_err();
+        assert!(e.message.contains("aipm config set base_branch <分支>"), "{}", e.message);
+    }
+
+    #[test]
+    fn some_read_commands_answer_no_with_exit_code_1() {
+        let dir = crate::testdir::TempDir::new();
+        let no = fake(r#"echo '{"ok":false,"problems":["这个目录不是 Git 仓库"]}'; exit 1"#);
+        let v = run(&no, dir.path(), &s(&["init", "--check"]), TIMEOUT).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(run(&no, dir.path(), &s(&["doctor", "signing"]), TIMEOUT).unwrap()["ok"], false);
+        // 别的只读命令退出码 1 仍是出错；退出码 2 一律是出错
+        assert_eq!(run(&no, dir.path(), &s(&["config", "get"]), TIMEOUT).unwrap_err().kind, "exit");
+        let err = fake("echo '错误：找不到 aipm.yaml' >&2; exit 2");
+        assert_eq!(run(&err, dir.path(), &s(&["doctor", "signing"]), TIMEOUT).unwrap_err().exit_code, Some(2));
+    }
+
     #[test]
     fn read_and_write_lists_do_not_overlap() {
         // 写命令走不了只读的入口，只读命令走不了写的入口
@@ -858,6 +1185,32 @@ mod tests {
         assert!(EngineCommand::parse("", "env").is_err());
         // 不是 名字=值 的形式时当成程序：=x、1A=x
         assert_eq!(EngineCommand::parse("=x aipm", "env").unwrap().program, "=x");
+    }
+
+    #[test]
+    fn signing_key_prefers_the_environment_then_the_engine_command_then_settings() {
+        let plain = EngineCommand::parse("/r/python -m aipm", "env").unwrap();
+        let with = EngineCommand::parse("AIPM_SIGNING_KEY=/k/engine /r/python -m aipm", "env").unwrap();
+        assert_eq!(signing_key(Some("/k/env"), &with, Some("/k/set")), SigningKey { path: Some("/k/env".into()), source: "env" });
+        assert_eq!(signing_key(Some("  "), &with, Some("/k/set")).source, "engine");
+        assert_eq!(signing_key(None, &plain, Some("/k/set")), SigningKey { path: Some("/k/set".into()), source: "settings" });
+        assert_eq!(signing_key(None, &plain, Some("")).source, "none");
+        assert_eq!(signing_key(None, &plain, None), SigningKey { path: None, source: "none" });
+        // 只有用设置里的那把时才加进引擎的环境变量；环境变量里的本来就会传下去
+        let c = plain.clone().with_signing_key(None, Some("/k/set"));
+        assert_eq!(c.env, vec![(SIGNING_KEY_ENV.to_string(), "/k/set".to_string())]);
+        assert!(plain.clone().with_signing_key(Some("/k/env"), Some("/k/set")).env.is_empty());
+        assert_eq!(with.clone().with_signing_key(None, Some("/k/set")).env.len(), 1);
+        // 定时任务不带人的密钥
+        assert!(with.without_aipm_env().env.is_empty());
+    }
+
+    #[test]
+    fn stored_signing_key_reaches_the_engine() {
+        let dir = crate::testdir::TempDir::new();
+        let cmd = fake(r#"printf '{"key":"%s"}' "${AIPM_SIGNING_KEY:-none}""#).with_signing_key(None, Some("/keys/picked"));
+        let v = run(&cmd, dir.path(), &s(&["doctor", "signing"]), TIMEOUT).unwrap();
+        assert_eq!(v["key"], "/keys/picked");
     }
 
     #[test]
@@ -1028,7 +1381,8 @@ mod tests {
         assert_eq!((e.kind.as_str(), e.exit_code), ("exit", Some(2)), "{e:?}");
     }
 
-    // 在一个真实的项目上照工作台的写法运行写命令：每行一条参数（JSON 数组，和前端 model/actions.ts 拼出来的一样）。
+    // 在一个真实的项目上照工作台的写法运行命令：每行一条参数（JSON 数组，和前端 model/*.ts 拼出来的一样）。
+    // 只读白名单里的走 run（输出照样打印），别的走 act。WORKBENCH_SIGNING_KEY 设了时照“设置里选的密钥”交给引擎。
     // WORKBENCH_TEST_PROJECT=<项目> WORKBENCH_ACT_SCRIPT=<文件> AIPM_SIGNING_KEY=<密钥> cargo test -- --ignored --nocapture act_script
     #[test]
     #[ignore]
@@ -1036,10 +1390,18 @@ mod tests {
         let project = std::env::var("WORKBENCH_TEST_PROJECT").expect("设置 WORKBENCH_TEST_PROJECT");
         let script = std::env::var("WORKBENCH_ACT_SCRIPT").expect("设置 WORKBENCH_ACT_SCRIPT");
         let dir = check_project(&project).unwrap();
-        let cmd = EngineCommand::dev_default();
+        let stored = std::env::var("WORKBENCH_SIGNING_KEY").ok();
+        let cmd = EngineCommand::dev_default().with_signing_key(std::env::var(SIGNING_KEY_ENV).ok().as_deref(), stored.as_deref());
         for line in std::fs::read_to_string(script).unwrap().lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
             let args: Vec<String> = serde_json::from_str(line).unwrap();
             let started = std::time::Instant::now();
+            if check_args(&args).is_ok() {
+                match run(&cmd, &dir, &args, TIMEOUT) {
+                    Ok(v) => println!("== {args:?} (read, {:.1}s)\n   output {v}", started.elapsed().as_secs_f32()),
+                    Err(e) => println!("== {args:?} (read) failed: {} {:?}\n   {}\n   stderr {}", e.kind, e.exit_code, e.message, e.stderr),
+                }
+                continue;
+            }
             match act(&cmd, &dir, &args, WRITE_TIMEOUT) {
                 Ok(o) => println!(
                     "== {args:?}\n   exit {} ok {} unpushed {} ({:.1}s)\n   output {}\n   stderr {}",

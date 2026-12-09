@@ -1,0 +1,272 @@
+// 接入项目（docs/design/03-workbench.md 第 2 节）和设置页（9.12、画布 Onboard / Settings）：每一步运行哪条 aipm 命令，
+// 引擎的输出在界面上怎么说。参数的写法和命令层的白名单（src-tauri/core/src/engine.rs）一一对应；能不能改由引擎判断
+// （分支存不存在、公钥对不对、是不是最后一个能批准的人），客户端照样发出命令，引擎拒绝时显示它的原话。
+import type { Approver, ConfigGet, ConfigItem, DoctorIsolation, DoctorSigning, InitCheck, ScheduleStatus, SigningKeyInfo } from "../engine/types";
+
+export type Tone = "ok" | "warn" | "danger" | "muted";
+
+// ---------- 参数 ----------
+
+export type ScalarKey = "base_branch" | "agents.command" | "commands.test";
+
+export const setupArgv = {
+  initCheck: () => ["init", "--check"],
+  init: () => ["init"],
+  configGet: () => ["config", "get"],
+  doctorSigning: () => ["doctor", "signing"],
+  doctorIsolation: () => ["doctor", "isolation"],
+  /** 空的不发（要清空直接改 aipm.yaml，引擎也这么要求） */
+  configSet: (key: ScalarKey, value: string): string[] | null => {
+    const v = value.trim();
+    return v ? ["config", "set", key, v] : null;
+  },
+  approverAdd: (name: string, publicKey: string, can: string[]) => [
+    "config",
+    "approver",
+    "add",
+    "--name",
+    name.trim(),
+    "--public-key",
+    publicKey.trim(),
+    "--can",
+    can.join(","),
+  ],
+  /** 换公钥、改权限，或两样一起；都没有时 null */
+  approverUpdate: (name: string, change: { publicKey?: string | null; can?: string[] | null }): string[] | null => {
+    const args = ["config", "approver", "update", "--name", name.trim()];
+    if (change.publicKey) args.push("--public-key", change.publicKey.trim());
+    if (change.can?.length) args.push("--can", change.can.join(","));
+    return args.length > 5 ? args : null;
+  },
+  approverRemove: (name: string) => ["config", "approver", "remove", "--name", name.trim()],
+};
+
+// ---------- 名字和权限 ----------
+
+/** 审批人的名字：字母、数字和 . _ @ -，字母或数字开头（引擎的 signing.NAME）。界面上先提示，最终由引擎判断。 */
+export function isApproverName(s: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/.test(s.trim());
+}
+
+/** 审批人能做的事，界面上的叫法（引擎的 signing.ACTIONS；02-engine.md 第 15 节） */
+export const CAN_NAMES: Record<string, string> = {
+  all: "全部",
+  approve: "批准",
+  reject: "退回",
+  deploy: "发布",
+  rollback: "回滚",
+  resume: "恢复",
+  regress: "退回阶段",
+  cancel: "废弃",
+  lane: "改通道",
+  outcome: "评估成功标准",
+  candidate: "新需求建议",
+  signal: "忽略信号",
+  cr: "裁决修改请求",
+  task: "改任务状态",
+  hotfix: "紧急修复",
+  review: "裁决审查意见",
+  answer: "回答问题",
+  "open-question": "回答待定问题",
+  suspend: "暂缓",
+};
+
+const STAGE_NAMES: Record<string, string> = { plan: "需求", design: "功能方案", architect: "技术方案", develop: "开发", deploy: "发布", maintain: "上线观察" };
+
+export function canText(can: string[] | undefined): string {
+  const list = can?.length ? can : ["all"];
+  return list
+    .map((c) => {
+      const [action, stage] = c.split(":");
+      const name = CAN_NAMES[action] ?? action;
+      return stage ? `${name}${STAGE_NAMES[stage] ?? stage}` : name;
+    })
+    .join("、");
+}
+
+/** 输入框里的权限：逗号、顿号、空白隔开都行，去掉重复。 */
+export function parseCan(text: string): string[] {
+  const out: string[] = [];
+  for (const t of text.split(/[\s,，、]+/)) if (t && !out.includes(t)) out.push(t);
+  return out;
+}
+
+/** 公钥的简写：类型和最后几位（ssh-ed25519 …k3Qa）。 */
+export function shortKey(key: string): string {
+  const [kind = "", body = ""] = key.trim().split(/\s+/);
+  const tail = body.replace(/=+$/, "").slice(-4);
+  return `${kind} …${tail}`;
+}
+
+/** 名单里哪一项是这把公钥（比类型和 base64，不比注释）。 */
+export function approverWithKey(approvers: Approver[], publicKey: string | null | undefined): Approver | undefined {
+  if (!publicKey) return undefined;
+  const core = (k: string) => k.trim().split(/\s+/).slice(0, 2).join(" ");
+  return approvers.find((a) => core(a.key) === core(publicKey));
+}
+
+// ---------- 第 1 步：项目目录 ----------
+
+export interface FolderView {
+  tone: Tone;
+  status: string;
+  repo: string | null;
+  problems: string[];
+  notes: string[];
+}
+
+export function folderView(c: InitCheck): FolderView {
+  const repo = c.git.repo && c.git.commits ? `Git 仓库，主干是 ${c.base_branch ?? "（没有检出分支）"}` : null;
+  if (!c.ok) return { tone: "danger", status: "还不能接入", repo, problems: c.problems, notes: c.notes };
+  return { tone: "ok", status: c.initialized ? "已接入" : "已识别", repo, problems: [], notes: c.notes };
+}
+
+// ---------- 第 2 步、设置页：项目配置 ----------
+
+export interface PendingView {
+  title: string;
+  text: string;
+}
+
+/** “还没提交到主干”（9.12）：文件里改了、主干上还不是这样的，CI 和别的机器按主干上的运行。 */
+export function pendingView(cfg: ConfigGet): PendingView | null {
+  if (cfg.trunk_problem)
+    return {
+      title: "项目配置还没提交到主干",
+      text: `${cfg.trunk_problem}。现在只在这台电脑上生效：把 aipm.yaml（接入时还有 lanes.yaml、prompts/、.gitignore）提交到主干，CI 和别的机器才按它运行；审批人名单照样要经过主干的评审。`,
+    };
+  const n = cfg.pending.length;
+  if (!n) return null;
+  return {
+    title: `有 ${n} 项改动还没提交到主干`,
+    text: "只在这台电脑上生效。要在 CI 和别的机器上生效，把 aipm.yaml 的改动提交到主干；审批人名单的改动照样要经过主干的评审。",
+  };
+}
+
+function valueText(v: unknown): string {
+  if (Array.isArray(v)) return v.map((a: Approver) => a?.name).join("、") || "（空）";
+  return v === "" || v == null ? "（空）" : String(v);
+}
+
+/** 一项的值和主干上不一样时的说明。 */
+export function trunkNote(item: ConfigItem): string | null {
+  if (item.same !== false) return null;
+  return `主干上还是“${valueText(item.trunk)}”：CI 和别的机器仍按旧值运行`;
+}
+
+export const CONFIG_HINTS: Record<ScalarKey, string> = {
+  base_branch: "每个需求的分支都从它切出，发布也合到它上面",
+  "agents.command": "启动 AI 会话用的命令，要一行；claude 不在 PATH 上时写完整路径",
+  "commands.test": "开发和发布前的检查都用它，退出码 0 算通过",
+};
+
+/** 接入的第 2 步还差什么（审批人、Agent 启动命令、测试命令；主干分支 init 已经填了）。 */
+export function configMissing(cfg: ConfigGet): string[] {
+  const missing: string[] = [];
+  if (!cfg.items["approvals.approvers"].value?.length) missing.push("审批人");
+  if (!cfg.items["agents.command"].value) missing.push("启动 AI 的命令");
+  if (!cfg.items["commands.test"].value) missing.push("测试命令");
+  return missing;
+}
+
+// ---------- 第 3 步、设置页：环境检查 ----------
+
+export interface CheckLine {
+  tone: Tone;
+  text: string;
+  detail: string | null;
+}
+
+export function gitLine(c: InitCheck | null): CheckLine {
+  if (!c) return { tone: "muted", text: "Git：还没检查", detail: null };
+  if (!c.git.available) return { tone: "danger", text: "没有找到 git 命令", detail: c.problems[0] ?? null };
+  return { tone: "ok", text: `Git 可以用（${c.git.version ?? "git"}）`, detail: null };
+}
+
+const SOURCE_TEXT: Record<SigningKeyInfo["source"], string> = {
+  env: "启动工作台时的环境变量 AIPM_SIGNING_KEY（优先于设置里选的）",
+  engine: "AIPM_WORKBENCH_ENGINE 里写的 AIPM_SIGNING_KEY（优先于设置里选的）",
+  settings: "设置里选的",
+  none: "还没选",
+};
+
+export function keySourceText(k: SigningKeyInfo | null): string {
+  return k ? SOURCE_TEXT[k.source] : "";
+}
+
+export function signingLine(d: DoctorSigning | null, key: SigningKeyInfo | null): CheckLine {
+  if (key && key.source === "none" && (!d || !d.key))
+    return { tone: "warn", text: "还没选签名用的密钥", detail: "人的动作（批准、退回、回答……）都要用登记过的 SSH 密钥签名：选你的 SSH 私钥文件" };
+  if (!d) return { tone: "muted", text: "签名：还没检查", detail: null };
+  if (!d.enabled) return { tone: "warn", text: "没有启用签名（approvals.signing: off）", detail: "人的操作不签名，只用于试用" };
+  if (d.ok) return { tone: "ok", text: `签名可以用：登记的是 ${d.name}（${canText(d.can)}）`, detail: d.key };
+  return { tone: "danger", text: "签名用不了", detail: d.problem };
+}
+
+const PURPOSE: Record<string, string> = { check: "检查命令", session: "AI 会话" };
+
+export function isolationLine(d: DoctorIsolation | null): CheckLine & { lines: string[] } {
+  if (!d) return { tone: "muted", text: "AI 会话的隔离：还没检查", detail: null, lines: [] };
+  const lines: string[] = [];
+  for (const r of d.results) {
+    if (r.ok) {
+      lines.push(`${PURPOSE[r.purpose] ?? r.purpose}：通过（${r.mechanism ?? "无"}）`);
+      continue;
+    }
+    const failed = r.items.filter((x) => !x.ok && x.expect !== "info").map((x) => x.title + (x.detail ? `：${x.detail}` : ""));
+    lines.push(`${PURPOSE[r.purpose] ?? r.purpose}：没通过。${failed.length ? failed.join("；") : r.why}`);
+  }
+  const head = d.configured ? null : "aipm.yaml 没有 isolation 这一节，现在不在隔离里运行；上面是按开启之后的默认规则试的";
+  return {
+    tone: d.ok ? "ok" : "warn",
+    text: d.ok ? "AI 会话的隔离自检通过" : "AI 会话的隔离自检没通过",
+    detail: head ?? (d.ok ? null : d.mode === "required" ? "isolation.mode 是 required：没通过时检查命令不运行、会话不启动" : null),
+    lines,
+  };
+}
+
+/** 发布凭据：引擎现在没有登记“发布要哪些凭据”的地方，查不了（README“引擎输出的缺口”）。 */
+export const RELEASE_LINE: CheckLine = {
+  tone: "muted",
+  text: "发布凭据：这里查不了",
+  detail:
+    "引擎不登记发布要用哪些凭据（发布命令写在每个需求的发布方案里，凭据由运行发布的环境提供）。不影响开发；发布前在运行发布的地方配好。定时任务里不带凭据，按策略的自动发布要另外配",
+};
+
+// ---------- 第 4 步、设置页：定时任务 ----------
+
+export function scheduleTone(s: ScheduleStatus | null): Tone {
+  if (!s) return "muted";
+  if (s.state === "installed") return "ok";
+  if (s.state === "not_installed" || s.state === "unsupported") return "muted";
+  return "warn";
+}
+
+export function scheduleDetail(s: ScheduleStatus): string | null {
+  if (s.state === "unsupported" || s.state === "not_installed") return null;
+  const parts = [s.job_state ? `launchd：${s.job_state}` : null, s.last_exit ? `上次退出码 ${s.last_exit}` : null].filter(Boolean);
+  return parts.length ? parts.join("，") : null;
+}
+
+// ---------- 接入的四步，每一步的状态 ----------
+
+export interface StepState {
+  tone: Tone;
+  text: string;
+}
+
+export function configStep(cfg: ConfigGet | null): StepState {
+  if (!cfg) return { tone: "muted", text: "接入之后填" };
+  const missing = configMissing(cfg);
+  return missing.length ? { tone: "warn", text: `还差${missing.join("、")}` } : { tone: "ok", text: "填好了" };
+}
+
+/** 发布凭据那一行查不了，不算在里面。 */
+export function envStep(lines: CheckLine[]): StepState {
+  const checks = lines.filter((l) => l !== RELEASE_LINE);
+  if (checks.every((l) => l.tone === "muted")) return { tone: "muted", text: "还没检查" };
+  const bad = checks.filter((l) => l.tone === "danger" || l.tone === "warn").length;
+  if (bad) return { tone: "warn", text: `有 ${bad} 项要注意` };
+  const unchecked = checks.filter((l) => l.tone === "muted").length;
+  return unchecked ? { tone: "muted", text: `有 ${unchecked} 项还没检查` } : { tone: "ok", text: "都通过了" };
+}
