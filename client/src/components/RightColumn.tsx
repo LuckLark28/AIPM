@@ -1,4 +1,5 @@
-// 右栏：可以收起成一条窄边。这一批显示需求的流转记录（aipm history，只读）；讨论是下一批。
+// 右栏：可以收起成一条窄边。上面是讨论（打开的是能讨论的需求或者草稿时，DiscussionPane），下面是需求的流转记录（aipm history，只读）。
+import type { ReactNode } from "react";
 import type { HistoryEvent } from "../engine/types";
 import { activity } from "../model/activity";
 import { clock } from "../model/time";
@@ -9,9 +10,13 @@ interface Props {
   events: HistoryEvent[] | null;
   hasChange: boolean;
   error: string | null;
+  /** 讨论窗格；没有可讨论的对象时 null */
+  discussion?: ReactNode;
+  /** 打开的是草稿：没有流转记录 */
+  isDraft?: boolean;
 }
 
-export default function RightColumn({ collapsed, onToggle, events, hasChange, error }: Props) {
+export default function RightColumn({ collapsed, onToggle, events, hasChange, error, discussion, isDraft }: Props) {
   if (collapsed)
     return (
       <aside className="right collapsed" aria-label="讨论和动态（已收起）">
@@ -23,17 +28,25 @@ export default function RightColumn({ collapsed, onToggle, events, hasChange, er
   const lines = activity(events);
   return (
     <aside className="right" aria-label="讨论和动态">
-      <div className="head">
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <h2>最近动态</h2>
-          <p className="small muted">这个需求的流转记录，新的在上面。</p>
-        </div>
+      <div className="head" style={discussion ? { justifyContent: "flex-end", marginBottom: -8 } : undefined}>
+        {!discussion && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <h2>最近动态</h2>
+            <p className="small muted">{isDraft ? "草稿还没有流转记录。" : "这个需求的流转记录，新的在上面。"}</p>
+          </div>
+        )}
         <button className="rail-btn" onClick={onToggle} aria-label="收起右栏" title="收起右栏">
           ⟩
         </button>
       </div>
-      <div className="discuss-placeholder">讨论（下一批）：在这里和这个阶段的 AI 讨论，AI 直接改文档。</div>
-      {!hasChange && <p className="small muted">打开一个需求，这里显示它的流转记录。</p>}
+      {discussion}
+      {discussion && hasChange && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <h2>最近动态</h2>
+          <p className="small muted">这个需求的流转记录，新的在上面。</p>
+        </div>
+      )}
+      {!hasChange && !isDraft && <p className="small muted">打开一个需求，这里显示它的流转记录。</p>}
       {error && <p className="small tone-danger">{error}</p>}
       {hasChange && (
         <ul className="activity">

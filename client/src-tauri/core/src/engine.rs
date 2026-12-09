@@ -145,6 +145,31 @@ impl EngineCommand {
         self
     }
 
+    /// 引擎进程的 PATH 最前面放上这个目录（启动脚本 aipm 在那里，schedule::SHIM_DIR）：引擎启动的 AI 会话在 Bash 里运行 aipm、
+    /// hook 按 PATH 找 aipm，和定时任务一样找得到（第四批：讨论由客户端启动）。引擎命令里写了 PATH 时加在它前面，
+    /// 否则加在继承来的 PATH 前面（从 Finder 打开的应用 PATH 很短，再补上 schedule::DEFAULT_PATH）。
+    pub fn with_path_first(mut self, dir: &Path, inherited: Option<&str>) -> Self {
+        let first = dir.to_string_lossy().into_owned();
+        match self.env.iter_mut().find(|(k, _)| k == "PATH") {
+            Some((_, v)) => {
+                if v.split(':').next() != Some(first.as_str()) {
+                    *v = format!("{first}:{v}");
+                }
+            }
+            None => {
+                let mut parts: Vec<String> = vec![first.clone()];
+                let base = inherited.filter(|p| !p.trim().is_empty()).unwrap_or(crate::schedule::DEFAULT_PATH);
+                for p in base.split(':').chain(crate::schedule::DEFAULT_PATH.split(':')) {
+                    if !p.is_empty() && !parts.iter().any(|x| x == p) {
+                        parts.push(p.to_string());
+                    }
+                }
+                self.env.push(("PATH".into(), parts.join(":")));
+            }
+        }
+        self
+    }
+
     /// 给定时任务用的：去掉 AIPM_ 开头的变量。定时任务运行的调度器不以人的身份做事，不能拿到人的签名密钥。
     pub fn without_aipm_env(mut self) -> Self {
         self.env.retain(|(k, _)| !k.starts_with("AIPM_"));
@@ -180,6 +205,8 @@ impl Opt {
 
 struct Rule {
     path: &'static [&'static str],
+    /// 子命令后面紧跟的一个编号（`draft show D-0001` 的 D），前缀固定；None 是没有
+    positional: Option<&'static str>,
     opts: &'static [Opt],
     /// 退出码 1 也是回答（引擎的 EXIT_NO：做完了，结果是否定的，原因在输出的 JSON 里），例如“这个目录还不能接入”“签名用不了”
     no_is_answer: bool,
@@ -190,52 +217,75 @@ struct Rule {
 const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["inbox"],
+        positional: None,
         opts: &[],
         no_is_answer: false,
     },
     Rule {
         path: &["status"],
+        positional: None,
         opts: &[Opt::Flag("--all"), Opt::Id("--change")],
         no_is_answer: false,
     },
     Rule {
         path: &["history"],
+        positional: None,
         opts: &[Opt::Id("--change")],
         no_is_answer: false,
     },
     Rule {
         path: &["draft", "list"],
+        positional: None,
         opts: &[],
         no_is_answer: false,
     },
     // 等审批的需求文档、功能方案里的待定问题（9.9）
     Rule {
         path: &["open-question", "list"],
+        positional: None,
         opts: &[Opt::Id("--change")],
         no_is_answer: false,
     },
     // 独立审查的结论和意见（第 8 节）：重新审查没通过时看审查意见（9.4）
     Rule {
         path: &["review", "show"],
+        positional: None,
         opts: &[Opt::Id("--change"), Opt::Choice("--kind", &["spec", "plan"])],
         no_is_answer: false,
     },
     // 接入项目（03-workbench.md 第 2 节）：这个目录能不能接入、主干是哪个。只看不改（引擎的 init_check）；aipm init 本身在 WRITE 里
     Rule {
         path: &["init", "--check"],
+        positional: None,
         opts: &[],
         no_is_answer: true,
     },
     // 设置页和接入项目的项目配置（9.12）：文件里的值、主干上的值、还没提交到主干的
     Rule {
         path: &["config", "get"],
+        positional: None,
         opts: &[],
         no_is_answer: false,
     },
     // 签名密钥能不能用、登记的是谁（第 7 节“签名密钥用不了”）。签一份不记录的内容，不写审计日志、流转记录和状态
     Rule {
         path: &["doctor", "signing"],
+        positional: None,
         opts: &[],
+        no_is_answer: true,
+    },
+    // 草稿（03-workbench.md 3.1、9.6；第四批）：内容、P1–P3 等核对结果、讨论开没开、已花的钱。只读（引擎的 draft show）
+    Rule {
+        path: &["draft", "show"],
+        positional: Some("D"),
+        opts: &[],
+        no_is_answer: false,
+    },
+    // 按另一个通道核对草稿（交给引擎前改通道时看能不能交）。只读；不能交时退出码 1，输出照样是 JSON
+    Rule {
+        path: &["draft", "check"],
+        positional: Some("D"),
+        opts: &[Opt::Choice("--lane", &["minor", "feature", "critical"])],
         no_is_answer: true,
     },
 ];
@@ -273,6 +323,13 @@ fn check_read(args: &[String]) -> Result<(Vec<String>, &'static Rule), EngineErr
     let mut out: Vec<String> = rule.path.iter().map(|s| s.to_string()).collect();
     let mut seen: Vec<&str> = Vec::new();
     let mut rest = args[rule.path.len()..].iter();
+    if let Some(prefix) = rule.positional {
+        match rest.next() {
+            Some(v) if is_prefixed_id(v, prefix) => out.push(v.clone()),
+            Some(v) => return refuse(format!("aipm {} 后面要跟一个 {prefix}- 开头的编号，不是 {v}", rule.path.join(" "))),
+            None => return refuse(format!("aipm {} 后面缺 {prefix}- 开头的编号", rule.path.join(" "))),
+        }
+    }
     while let Some(arg) = rest.next() {
         let Some(opt) = rule.opts.iter().find(|o| o.name() == arg.as_str()) else {
             return refuse(format!(
@@ -332,6 +389,8 @@ enum Slot {
     PublicKey,
     /// `--can <权限>`，逗号隔开，合成一个 `--can=<权限>`：all、引擎的动作，或 <动作>:<阶段>
     Can,
+    /// `--title <标题>`：一行的自由文字（草稿的标题），合成一个 `--title=<标题>`
+    Title,
 }
 
 /// 一条写命令的一种写法：参数按顺序一个一个对上 slots，不多不少。
@@ -421,7 +480,31 @@ const WRITE: &[Form] = &[
     Form { slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("remove"), Slot::Name] },
     // 隔离自检（第 7 节、2 节的环境检查）：真的在隔离里试一遍，结果写进 .aipm/isolation/selftest.json，所以不放在只读里
     Form { slots: &[Slot::Word("doctor"), Slot::Word("isolation")] },
+    // ----- 第四批：新建需求和草稿（3.1、9.6）、隔离的两个开关 -----
+    // 新建草稿：放这个通道的模板（minor 是简版）。不签名，只在本机的 .aipm/drafts/ 下建目录
+    Form { slots: &[Slot::Word("draft"), Slot::Word("new"), Slot::Title, Slot::Word("--lane"), LANE] },
+    Form { slots: &[Slot::Word("draft"), Slot::Word("new"), Slot::Title, Slot::Word("--lane"), LANE, REASON] },
+    // 丢弃草稿：删掉它的目录（讨论开着时引擎拒绝）
+    Form { slots: &[Slot::Word("draft"), Slot::Word("discard"), Slot::Id("D")] },
+    // 交给引擎：一次签名建变更、提交、批准需求（9.6）。通道用草稿里的建议，或者人另选一个（要写理由）
+    Form { slots: &[Slot::Word("new"), Slot::Word("--draft"), Slot::Id("D")] },
+    Form { slots: &[Slot::Word("new"), Slot::Word("--draft"), Slot::Id("D"), Slot::Word("--lane"), LANE, REASON] },
+    // 隔离的两个开关（02-engine.md 第 26 节）：只改 aipm.yaml 的那一行，不提交
+    Form {
+        slots: &[Slot::Word("config"), Slot::Word("set"), Slot::Word("isolation.mode"), Slot::Choice(&["required", "warn"])],
+    },
+    Form {
+        slots: &[
+            Slot::Word("config"),
+            Slot::Word("set"),
+            Slot::Word("isolation.session.replace_claude_sandbox"),
+            Slot::Choice(&["true", "false"]),
+        ],
+    },
 ];
+
+/// 从需求文档开始的通道（草稿只能是这几种；hotfix 不从新建需求来，3.4）。
+const LANE: Slot = Slot::Choice(&["minor", "feature", "critical"]);
 
 /// 引擎认得的公钥类型（configedit.KEY_TYPES）。
 const KEY_TYPES: &[&str] = &[
@@ -506,10 +589,25 @@ fn check_line(text: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
+/// 草稿的标题：一行，不空，最多 200 个字，没有控制字符。
+fn check_title(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("标题不能是空的".into());
+    }
+    if t.chars().count() > 200 {
+        return Err("标题太长了（最多 200 个字）".into());
+    }
+    if t.chars().any(|c| c.is_control()) {
+        return Err("标题要写成一行，不能有换行和控制字符".into());
+    }
+    Ok(t.to_string())
+}
+
 /// 自由文字最长多少个字符。引擎自己也截断（回答 4000 字）。
 pub const MAX_TEXT: usize = 4000;
 
-fn is_prefixed_id(s: &str, prefix: &str) -> bool {
+pub(crate) fn is_prefixed_id(s: &str, prefix: &str) -> bool {
     is_id(s) && s.split_once('-').map(|(p, _)| p) == Some(prefix)
 }
 
@@ -529,7 +627,7 @@ fn is_question_ref(s: &str) -> bool {
 }
 
 /// 自由文字：去掉两头的空白后不能是空的，不能太长，不能有换行、制表符以外的控制字符。
-fn check_text(name: &str, text: &str) -> Result<String, String> {
+pub(crate) fn check_text(name: &str, text: &str) -> Result<String, String> {
     let t = text.trim();
     if t.is_empty() {
         return Err(format!("{name} 不能是空的"));
@@ -558,6 +656,7 @@ fn shape(form: &Form) -> String {
             Slot::Name => "--name <名字>".into(),
             Slot::PublicKey => "--public-key <公钥>".into(),
             Slot::Can => "--can <权限>".into(),
+            Slot::Title => "--title <标题>".into(),
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -593,6 +692,16 @@ fn match_form(form: &Form, args: &[String]) -> Result<Vec<String>, String> {
                     return Err(format!("{name} 后面缺文字"));
                 };
                 out.push(format!("{name}={}", check_text(name, text)?));
+            }
+            Slot::Title => {
+                if arg != "--title" {
+                    return Err(format!("这里应该是 --title，不是 {arg}"));
+                }
+                i += 1;
+                let Some(text) = args.get(i) else {
+                    return Err("--title 后面缺标题".into());
+                };
+                out.push(format!("--title={}", check_title(text)?));
             }
             Slot::Branch if is_branch(arg) => out.push(arg.clone()),
             Slot::Branch => return Err(format!("{arg} 不是分支名")),
@@ -663,7 +772,7 @@ pub fn check_project(project: &str) -> Result<PathBuf, EngineError> {
     Ok(p.to_path_buf())
 }
 
-fn tail(s: &str, max: usize) -> String {
+pub(crate) fn tail(s: &str, max: usize) -> String {
     let s = s.trim();
     if s.len() <= max {
         return s.to_string();
@@ -682,14 +791,10 @@ struct Finished {
 }
 
 /// 启动引擎、等它结束（超时就停掉），收集输出。full 是已经核对过的参数。
-fn spawn_and_wait(cmd: &EngineCommand, project: &Path, full: &[String], timeout: Duration) -> Result<Finished, EngineError> {
+/// 启动引擎的进程（还没 spawn）：程序、参数、工作目录、环境变量。不经过 shell。
+pub(crate) fn engine_process(cmd: &EngineCommand, project: &Path, full: &[String]) -> Command {
     let mut c = Command::new(&cmd.program);
-    c.args(&cmd.args)
-        .args(full)
-        .current_dir(project)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.args(&cmd.args).args(full).current_dir(project);
     // 引擎靠 AIPM_ 开头的环境变量区分角色会话、状态目录等；客户端是人，不能把这些带进去。签名密钥是人的，留着
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
@@ -700,12 +805,17 @@ fn spawn_and_wait(cmd: &EngineCommand, project: &Path, full: &[String], timeout:
     for (k, v) in &cmd.env {
         c.env(k, v);
     }
-    let mut child = c.spawn().map_err(|e| {
-        EngineError::new(
-            "spawn",
-            format!("启动不了引擎（{}）：{e}。用环境变量 {ENGINE_ENV} 指定引擎命令", cmd.describe()),
-        )
-    })?;
+    c
+}
+
+pub(crate) fn spawn_error(cmd: &EngineCommand, e: std::io::Error) -> EngineError {
+    EngineError::new("spawn", format!("启动不了引擎（{}）：{e}。用环境变量 {ENGINE_ENV} 指定引擎命令", cmd.describe()))
+}
+
+fn spawn_and_wait(cmd: &EngineCommand, project: &Path, full: &[String], timeout: Duration) -> Result<Finished, EngineError> {
+    let mut c = engine_process(cmd, project, full);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| spawn_error(cmd, e))?;
     let mut out = child.stdout.take().expect("stdout");
     let mut err = child.stderr.take().expect("stderr");
     let out_t = thread::spawn(move || {
@@ -802,8 +912,20 @@ pub fn act(cmd: &EngineCommand, project: &Path, args: &[String], timeout: Durati
             output: parse_output(&full, &f)?,
             stderr: tail(&f.stderr, 4000),
         }),
+        // 做了一半（aipm new --draft：变更建了，提交、提交需求阶段或批准没做完，02-engine.md 28.3）：退出码 2，但输出里有
+        // partial、停在哪一步和接下来的命令。按结果否定交回去，界面显示引擎说的下一步
+        Some(c @ 2) => match partial_output(&f) {
+            Some(output) => Ok(ActOutcome { exit_code: c, ok: false, unpushed: false, output, stderr: tail(&f.stderr, 4000) }),
+            None => Err(exit_error(&full, &f)),
+        },
         _ => Err(exit_error(&full, &f)),
     }
+}
+
+/// 退出码 2 时标准输出是不是“做了一半”的 JSON（有 `"partial": true`）。
+fn partial_output(f: &Finished) -> Option<Value> {
+    let v: Value = serde_json::from_str(f.stdout.trim()).ok()?;
+    (v.get("partial") == Some(&Value::Bool(true))).then_some(v)
 }
 
 #[cfg(test)]
@@ -827,6 +949,81 @@ mod tests {
             s(&["history", "--change", "CHG-0012", "--json"])
         );
         assert_eq!(check_args(&s(&["draft", "list"])).unwrap(), s(&["draft", "list", "--json"]));
+        assert_eq!(check_args(&s(&["draft", "show", "D-0001"])).unwrap(), s(&["draft", "show", "D-0001", "--json"]));
+        assert_eq!(check_args(&s(&["draft", "check", "D-0012"])).unwrap(), s(&["draft", "check", "D-0012", "--json"]));
+        assert_eq!(
+            check_args(&s(&["draft", "check", "D-0012", "--lane", "critical"])).unwrap(),
+            s(&["draft", "check", "D-0012", "--lane", "critical", "--json"])
+        );
+        for bad in [
+            vec!["draft", "show"],
+            vec!["draft", "show", "CHG-0001"],
+            vec!["draft", "show", "D-0001", "D-0002"],
+            vec!["draft", "show", "--json", "D-0001"],
+            vec!["draft", "show", "../D-0001"],
+            vec!["draft", "check", "D-0001", "--lane", "hotfix"],
+            vec!["draft", "check", "D-0001", "--lane"],
+            vec!["draft", "check", "--lane", "minor", "D-0001"],
+        ] {
+            assert_eq!(check_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn allows_the_draft_and_isolation_commands() {
+        assert_eq!(
+            w(&["draft", "new", "--title", " 导出词频 \"CSV\" $(x) ", "--lane", "feature"]),
+            s(&["draft", "new", "--title=导出词频 \"CSV\" $(x)", "--lane", "feature", "--json"])
+        );
+        assert_eq!(
+            w(&["draft", "new", "--title", "t", "--lane", "minor", "--reason", "只加一个函数"]),
+            s(&["draft", "new", "--title=t", "--lane", "minor", "--reason=只加一个函数", "--json"])
+        );
+        assert_eq!(w(&["draft", "discard", "D-0003"]), s(&["draft", "discard", "D-0003", "--json"]));
+        assert_eq!(w(&["new", "--draft", "D-0003"]), s(&["new", "--draft", "D-0003", "--json"]));
+        assert_eq!(
+            w(&["new", "--draft", "D-0003", "--lane", "critical", "--reason", "涉及支付"]),
+            s(&["new", "--draft", "D-0003", "--lane", "critical", "--reason=涉及支付", "--json"])
+        );
+        assert_eq!(w(&["config", "set", "isolation.mode", "warn"]), s(&["config", "set", "isolation.mode", "warn", "--json"]));
+        assert_eq!(
+            w(&["config", "set", "isolation.session.replace_claude_sandbox", "true"]),
+            s(&["config", "set", "isolation.session.replace_claude_sandbox", "true", "--json"])
+        );
+        for bad in [
+            vec!["draft", "new", "--title", "", "--lane", "feature"],
+            vec!["draft", "new", "--title", "a\nb", "--lane", "feature"],
+            vec!["draft", "new", "--title", "t"],
+            vec!["draft", "new", "--title", "t", "--lane", "hotfix"],
+            vec!["draft", "new", "--lane", "feature", "--title", "t"],
+            vec!["draft", "new", "--title", "t", "--lane", "feature", "--by", "x"],
+            vec!["draft", "new", "--title", "t", "--lane", "feature", "--reason", ""],
+            vec!["draft", "discard", "CHG-0001"],
+            vec!["draft", "discard", "D-0001", "--by", "x"],
+            vec!["new", "--draft", "D-0001", "--lane", "minor"],
+            vec!["new", "--draft", "D-0001", "--comment", "x"],
+            vec!["new", "--title", "x", "--lane", "minor"],
+            vec!["new", "--draft", "CAND-0001"],
+            vec!["config", "set", "isolation.mode", "off"],
+            vec!["config", "set", "isolation.session.replace_claude_sandbox", "yes"],
+            vec!["config", "set", "isolation.session", "x"],
+        ] {
+            assert_eq!(check_write_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+        }
+        let long = "字".repeat(201);
+        assert!(check_write_args(&s(&["draft", "new", "--title", &long, "--lane", "feature"])).is_err());
+    }
+
+    #[test]
+    fn path_first_puts_the_launcher_directory_in_front() {
+        let dir = Path::new("/h/Library/Application Support/AIPM Workbench/bin");
+        let c = EngineCommand::parse("/py -m aipm", "env").unwrap().with_path_first(dir, Some("/usr/bin:/opt/x"));
+        let path = &c.env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        assert!(path.starts_with("/h/Library/Application Support/AIPM Workbench/bin:/usr/bin:/opt/x:"), "{path}");
+        assert_eq!(path.split(':').filter(|p| *p == "/usr/bin").count(), 1);
+        let c = EngineCommand::parse("PATH=/a:/b /py -m aipm", "env").unwrap().with_path_first(dir, Some("/usr/bin"));
+        let c = c.with_path_first(dir, None);
+        assert_eq!(c.env, vec![("PATH".to_string(), format!("{}:/a:/b", dir.display()))]);
     }
 
     #[test]
@@ -972,7 +1169,6 @@ mod tests {
             vec!["discuss", "CHG-0001"],
             vec!["deploy", "run", "--change", "CHG-0001"],
             vec!["candidate", "approve", "CAND-0001"],
-            vec!["draft", "discard", "D-0001"],
             vec!["lane", "set", "minor", "--change", "CHG-0001", "--reason", "x"],
             vec!["config", "set", "approvals.approvers", "x"],
             vec!["dispatch"],
@@ -1276,6 +1472,13 @@ mod tests {
         assert_eq!((e.kind.as_str(), e.exit_code), ("exit", Some(2)));
         assert!(e.stderr.contains("没有等待审批的内容"));
         assert_eq!(act(&fake("echo nope; exit 0"), dir.path(), &args, TIMEOUT).unwrap_err().kind, "bad_output");
+        // aipm new --draft 做了一半：退出码 2，输出里写着停在哪一步、接下来做什么
+        let half = s(&["new", "--draft", "D-0001"]);
+        let out = act(&fake(r#"echo '{"ok":false,"partial":true,"change_id":"CHG-0009","failed_step":"approve","next":"aipm approve --change CHG-0009"}'; echo '错误：x' >&2; exit 2"#), dir.path(), &half, TIMEOUT).unwrap();
+        assert_eq!((out.exit_code, out.ok), (2, false));
+        assert_eq!(out.output["change_id"], "CHG-0009");
+        let e = act(&fake(r#"echo '{"ok":false}'; exit 2"#), dir.path(), &half, TIMEOUT).unwrap_err();
+        assert_eq!(e.kind, "exit");
         assert_eq!(act(&fake("sleep 5"), dir.path(), &args, Duration::from_millis(200)).unwrap_err().kind, "timeout");
     }
 

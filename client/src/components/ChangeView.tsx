@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { EngineFailure, engineSays, type EngineApi } from "../engine/api";
 import type { ChangeStatus, CheckOutput, HistoryEvent, InboxItem, OpenQuestion, OpenQuestionList, ReviewShow } from "../engine/types";
 import type { Actions } from "../hooks/useActions";
+import type { DiscussionHandle } from "../hooks/useDiscussion";
+import { isLive } from "../model/discussion";
 import { useAsync } from "../hooks/useAsync";
 import { argv, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, type ActionId, type DialogSpec } from "../model/actions";
 import { buildCard, needsCheck, type CheckState } from "../model/card";
@@ -29,6 +31,9 @@ interface Props {
   version: number;
   actions: Actions;
   onReview: (stage: string | null) => void;
+  /** 这个需求的讨论（右栏）；AI 在讨论里改过的地方在文档里标出来 */
+  discussion: DiscussionHandle;
+  onDiscuss: () => void;
 }
 
 /** 回答待定问题只在需求、功能方案等审批时可以（引擎的 open-question 只管 intent.md、spec.md）。 */
@@ -60,7 +65,7 @@ function useCheck(engine: EngineApi, project: string, id: string, key: string | 
   return state;
 }
 
-export default function ChangeView({ engine, project, change, items, events, reviewing, version, actions, onReview }: Props) {
+export default function ChangeView({ engine, project, change, items, events, reviewing, version, actions, onReview, discussion, onDiscuss }: Props) {
   const id = change.change_id;
   const scope = actions.state(id);
   const [nonce, setNonce] = useState(0);
@@ -77,6 +82,14 @@ export default function ChangeView({ engine, project, change, items, events, rev
   const file = docName(change, shown);
   const path = docPath(change, shown);
   const doc = useAsync(async () => (path ? engine.readFile(project, path) : null), [engine, project, path, version], `${id}:${shown}`);
+
+  // 讨论开始时记下文档的样子，之后 AI 改过的块标出来
+  const live = isLive(discussion.state);
+  const remember = discussion.remember;
+  useEffect(() => {
+    if (live && !reviewing && path && !doc.loading && doc.value !== undefined) remember(path, doc.value);
+  }, [live, reviewing, path, doc.loading, doc.value, remember]);
+  const baseline = !reviewing && path ? discussion.baseline(path) : undefined;
 
   const check = useCheck(engine, project, id, needsCheck(items, change) ? `${change.stage}:${change.updated_at}:${nonce}` : null);
   const wantQuestions = change.state === "awaiting_approval" && QUESTION_STAGES.includes(change.stage) && change.rereview?.state !== "waiting";
@@ -187,6 +200,8 @@ export default function ChangeView({ engine, project, change, items, events, rev
           onRecheck={card.kind === "approval" ? () => setNonce((n) => n + 1) : undefined}
           onJumpToQuestions={() => document.getElementById("open-questions")?.scrollIntoView({ behavior: "smooth", block: "start" })}
           onShowReview={() => setShowReview(true)}
+          onDiscuss={onDiscuss}
+          discussing={change.discussion != null}
         >
           {showReview && reviewKind && (
             <ReviewNotes review={review.value} error={review.error ? engineSays(review.error) : null} onClose={() => setShowReview(false)} />
@@ -205,6 +220,8 @@ export default function ChangeView({ engine, project, change, items, events, rev
           file={file}
           note={note}
           text={doc.value ?? (doc.loading ? "" : null)}
+          baseline={baseline}
+          onClearMarks={path ? () => discussion.forget(path) : undefined}
           missing={path ? undefined : `工作区已经收掉了，文档只在变更分支${change.branch ? ` ${change.branch} ` : ""}上。`}
         />
       ) : (

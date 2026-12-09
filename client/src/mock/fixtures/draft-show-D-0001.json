@@ -1,0 +1,61 @@
+{
+  "draft": {
+    "id": "D-0001",
+    "title": "导出词频统计为 CSV",
+    "source": "human",
+    "lane": "minor",
+    "lane_reason": "只加一个导出函数，不改已有接口",
+    "created_by": "scenario-approver",
+    "created_at": "2026-12-09T15:17:51Z",
+    "handed_in": null,
+    "updated_at": "2026-12-09T15:17:51Z"
+  },
+  "dir": "/demo/textkit/.aipm/drafts/D-0001",
+  "intent": "---\nchange_id: CHG-0000\ntitle: 导出词频统计为 CSV\norigin: human\norigin_refs: []\n---\n\n# Intent（简版）：导出词频统计为 CSV\n\n<!-- 仅用于 minor 通道。在 plan 出口由人审批；之后的技术方案由独立审查和闸门把关，不再要人审批。 -->\n\n## 1. 问题 <!-- @problem -->\n\n词频统计的结果只能在终端里看。要把它交给表格软件做图时，只能手工抄一遍。\n\n## 2. 依据 <!-- @basis -->\n\n不改变用户可见行为：属于新增一个导出函数，已有的函数和命令行输出都不变。\n\n## 3. 成功标准 <!-- @success-criteria -->\n\n### SC-1 词频能导出成 CSV\n\n- 表述 <!-- @statement -->：同一段文字的词频能导出成 CSV，表格软件直接打开，内容和终端里看到的一致\n- 是否可度量：否\n- 原因：以被引用的验收标准对应的测试通过为准\n\n## 4. 确认不触及 <!-- @lite-confirm -->\n\n- [x] 不修改 `contracts/`\n- [x] 不新增验收标准\n- [x] 不涉及认证、支付、数据迁移、合规相关路径\n\n## 5. AI 做的假设 <!-- @assumptions -->\n\n| # | 假设 | 如果不成立会影响什么 |\n|---|---|---|\n| 1 | CSV 用 UTF-8 编码、逗号分隔 | 要另外支持表格软件的本地编码 |\n\n## 6. 待定问题 <!-- @open-questions -->\n\n<!-- 没有待定问题。 -->\n",
+  "success_criteria": [
+    {
+      "id": "SC-1",
+      "statement": "同一段文字的词频能导出成 CSV，表格软件直接打开，内容和终端里看到的一致",
+      "measurable": false,
+      "reason": "以被引用的验收标准对应的测试通过为准"
+    }
+  ],
+  "check": {
+    "ready": true,
+    "gates": [
+      {
+        "id": "P1",
+        "title": "intent.md 四个必答问题有内容",
+        "status": "pass",
+        "messages": []
+      },
+      {
+        "id": "P2",
+        "title": "每条成功标准可度量，或说明了为何不可度量",
+        "status": "pass",
+        "messages": []
+      },
+      {
+        "id": "P3",
+        "title": "intent.md 有“假设”和“待定问题”两节",
+        "status": "pass",
+        "messages": []
+      }
+    ],
+    "structure": [],
+    "lane": {
+      "lane": "minor",
+      "holds": true,
+      "would_become": null,
+      "unconfirmed": [],
+      "why": null
+    },
+    "open_questions": {
+      "count": 0,
+      "items": []
+    },
+    "problems": []
+  },
+  "discussion": null,
+  "cost_usd": 0.01
+}

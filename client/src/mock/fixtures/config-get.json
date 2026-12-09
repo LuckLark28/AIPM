@@ -14,7 +14,7 @@
       "value": [
         {
           "name": "scenario-approver",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFqV+oGOB3BHsU4m1bX9yPyCG2pnD1+NS7iGswNctjOm",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMLkVDuICxyyMvyn0EPBK2e9QaIOKhjY9ZM+py9wW1iT",
           "can": [
             "all"
           ]
@@ -23,7 +23,7 @@
       "trunk": [
         {
           "name": "scenario-approver",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFqV+oGOB3BHsU4m1bX9yPyCG2pnD1+NS7iGswNctjOm",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMLkVDuICxyyMvyn0EPBK2e9QaIOKhjY9ZM+py9wW1iT",
           "can": [
             "all"
           ]
@@ -41,6 +41,18 @@
       "what": "项目的测试命令",
       "value": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
       "trunk": "PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider --junitxml={report} tests",
+      "same": true
+    },
+    "isolation.mode": {
+      "what": "操作系统级的隔离用不上时（required：不运行；warn：照常运行，写明没有隔离）",
+      "value": null,
+      "trunk": null,
+      "same": true
+    },
+    "isolation.session.replace_claude_sandbox": {
+      "what": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替",
+      "value": null,
+      "trunk": null,
       "same": true
     }
   },

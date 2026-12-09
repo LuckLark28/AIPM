@@ -270,3 +270,64 @@ export function envStep(lines: CheckLine[]): StepState {
   const unchecked = checks.filter((l) => l.tone === "muted").length;
   return unchecked ? { tone: "muted", text: `有 ${unchecked} 项还没检查` } : { tone: "ok", text: "都通过了" };
 }
+
+// ---------- 第四批：隔离的两个开关 ----------
+
+/** 真实运行的推荐（生产）配置：隔离用不上就不运行，会话里由引擎的隔离代替 Claude Code 自己的沙箱。 */
+export const ISOLATION_RECOMMENDED = "隔离用不上就不运行；由引擎的隔离代替 Claude Code 自己的沙箱";
+
+export const isolationArgv = {
+  mode: (m: "required" | "warn") => ["config", "set", "isolation.mode", m],
+  replace: (on: boolean) => ["config", "set", "isolation.session.replace_claude_sandbox", on ? "true" : "false"],
+};
+
+export interface IsolationView {
+  supported: boolean;
+  configured: boolean;
+  mode: { value: string | null; tone: Tone; text: string; detail: string | null };
+  replace: { value: boolean | null; tone: Tone; text: string; detail: string | null };
+  recommended: boolean;
+  /** 改成推荐配置要运行的命令 */
+  toRecommended: string[][];
+}
+
+export function isolationView(cfg: ConfigGet): IsolationView {
+  const m = cfg.items["isolation.mode"];
+  const r = cfg.items["isolation.session.replace_claude_sandbox"];
+  const supported = m !== undefined && r !== undefined;
+  const mode = m?.value ?? null;
+  const replace = r?.value ?? null;
+  // 写了 isolation 这一节却没写 mode 时引擎按 required；两项都没有多半是没有这一节（旧项目：不隔离）
+  const configured = mode != null || replace != null;
+  const effective = mode ?? (configured ? "required" : null);
+  const toRecommended: string[][] = [];
+  if (effective !== "required" || mode == null) toRecommended.push(isolationArgv.mode("required"));
+  if (replace !== true) toRecommended.push(isolationArgv.replace(true));
+  const trunk = (item: ConfigItem<unknown> | undefined) => (item && item.same === false ? `主干上是 ${String(item.trunk ?? "没写")}，改动还没提交到主干` : null);
+  return {
+    supported,
+    configured,
+    mode: {
+      value: effective,
+      tone: effective === "required" ? "ok" : "warn",
+      text:
+        effective === "required"
+          ? "隔离开着：隔离用不上时检查命令不运行、会话不启动"
+          : effective === "warn"
+            ? "隔离开着，但用不上时照常运行（写明没有隔离）"
+            : "没有隔离：aipm.yaml 没有 isolation 这一节，AI 写的代码以你的身份运行",
+      detail: trunk(m) ?? "isolation.mode",
+    },
+    replace: {
+      value: replace,
+      tone: replace === true ? "ok" : "warn",
+      text:
+        replace === true
+          ? "会话里由引擎的隔离代替 Claude Code 自己的命令沙箱"
+          : `${replace == null ? "没写，按不代替：" : ""}会话里保留 Claude Code 自己的命令沙箱。它开着时和引擎的隔离套不上，会话起不来`,
+      detail: trunk(r) ?? "isolation.session.replace_claude_sandbox",
+    },
+    recommended: toRecommended.length === 0,
+    toRecommended,
+  };
+}

@@ -76,7 +76,7 @@ export default function ConfigRows({ cfg, actions, onChanged, keys }: { cfg: Con
   return (
     <div className="config-rows">
       {keys.map((k) => (
-        <Row key={k} k={k} cfg={cfg} actions={actions} onChanged={onChanged} />
+        <Row key={`${k}:${cfg.items[k].value ?? ""}`} k={k} cfg={cfg} actions={actions} onChanged={onChanged} />
       ))}
     </div>
   );

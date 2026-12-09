@@ -1,6 +1,19 @@
 // 客户端读写引擎的唯一入口。桌面应用里走 Rust 命令层（src-tauri/src/lib.rs）；浏览器里直接打开（pnpm dev）时用 mock，
 // 数据是从真实引擎的输出存下来的（src/mock/fixtures，生成方法见 client/README.md）。
-import type { ActOutcome, EngineError, KeyInfo, SchedulePlan, ScheduleStatus, SigningKeyInfo } from "./types";
+import type {
+  ActOutcome,
+  ClaudeInfo,
+  DiscussLine,
+  DiscussMessage,
+  DiscussStarted,
+  EngineError,
+  KeyInfo,
+  LiveDiscussion,
+  RequirementFile,
+  SchedulePlan,
+  ScheduleStatus,
+  SigningKeyInfo,
+} from "./types";
 
 export interface RecentProject {
   path: string;
@@ -50,6 +63,28 @@ export interface EngineApi {
   watch(project: string, onChange: () => void): Promise<() => void>;
   /** 现在用的引擎命令（给出错时的提示用）。 */
   engineCommand(): Promise<string>;
+
+  // ----- 讨论（aipm discuss 一直开着，输出一行一行地作为事件到达；命令层 core/src/discuss.rs） -----
+  /** 订阅所有讨论的事件。返回取消订阅的函数。先订阅再开讨论。 */
+  onDiscussEvent(cb: (m: DiscussMessage) => void): Promise<() => void>;
+  /** 开讨论（token 由界面定，事件带着它）。这个对象已经有一个开着的（界面重新加载过）时接着用那个，返回它的 token。 */
+  discussStart(project: string, target: string, fresh: boolean, token: string): Promise<DiscussStarted>;
+  /** 说一句话；id 是界面给这句话的编号（accepted、output、turn_done 带着它）。 */
+  discussSend(token: string, text: string, id: string): Promise<void>;
+  discussInterrupt(token: string): Promise<void>;
+  discussEnd(token: string): Promise<void>;
+  /** 客户端开着的讨论。 */
+  discussList(): Promise<LiveDiscussion[]>;
+  /** 引擎的讨论记录的最后一段（.aipm/agents/discussions/<对象>.jsonl），一行一个对象。 */
+  discussHistory(project: string, target: string): Promise<(DiscussLine & { dir?: string; line?: string })[]>;
+
+  // ----- 新建需求、接入时的 Claude Code 命令 -----
+  /** 找 claude，给出推荐的 agents.command。 */
+  claudeInfo(): Promise<ClaudeInfo>;
+  /** 用推荐的命令之前：要用工作台的启动脚本时先写好它。 */
+  claudePrepare(): Promise<ClaudeInfo>;
+  /** 选一份已有的需求文档，读出文字（不存）。没选时 null。 */
+  pickRequirementFile(): Promise<RequirementFile | null>;
 }
 
 /** 选目录的对话框标题：接入项目用这个（mock 据此给接入的示例目录）。 */

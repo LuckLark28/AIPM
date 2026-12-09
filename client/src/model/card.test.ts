@@ -22,9 +22,8 @@ describe("现在要你做的事：阶段审批", () => {
       ["approve", "批准", true, null],
     ]);
     expect(card.checks).toEqual({ passed: true, failed: [], at: null });
-    // 讨论入口照引擎的 discuss：这个示例项目的启动命令没有带守卫，开不了，写明原因
-    expect(card.discuss?.label).toBe("先和 AI 讨论");
-    expect(card.discuss?.note).toContain("--settings");
+    // 讨论入口照引擎的 discuss：示例项目配了假的讨论 agent（make_fixtures.py），能开
+    expect(card.discuss).toEqual({ label: "先和 AI 讨论", note: null });
   });
 
   it("还没有当场的检查结果时，用流转记录里最近一次的", () => {

@@ -4210,7 +4210,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--until", metavar="时间", help="只算这个时间（不含）之前的")
     s.set_defaults(func=cmd_metrics)
 
-    cf = sub.add_parser("config", help="项目配置（aipm.yaml）的读写：主干分支、审批人、Agent 启动命令、测试命令").add_subparsers(
+    cf = sub.add_parser("config", help="项目配置（aipm.yaml）的读写：主干分支、审批人、Agent 启动命令、测试命令、隔离的两个开关").add_subparsers(
         dest="config_command", required=True)
     s = cf.add_parser("get", parents=[common], help="读配置：文件里的值和主干上提交了的值（只读）")
     s.add_argument("key", nargs="?", choices=list(configedit.KEYS), help="只读这一项")

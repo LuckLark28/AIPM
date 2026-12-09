@@ -1,0 +1,243 @@
+{
+  "opened": {
+    "type": "opened",
+    "at": "2026-12-09T15:17:52.539Z",
+    "discussion": "9a3bf34b714f",
+    "target": "CHG-0002",
+    "kind": "change",
+    "role": "designer",
+    "stage": "design",
+    "change_id": "CHG-0002",
+    "candidate": null,
+    "draft": null,
+    "cwd": "/demo/textkit/.aipm/worktrees/CHG-0002/change",
+    "protocol": "aipm-discuss/1",
+    "session": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8",
+    "resumed": false,
+    "fresh_reason": "first",
+    "cache_ttl": "1h",
+    "turn_minutes": 15.0,
+    "idle_minutes": 60.0,
+    "expires_at": "2026-12-09T16:17:52Z",
+    "guarded": true,
+    "isolation": "legacy",
+    "spent_usd": 0.0,
+    "limit_usd": 10,
+    "read_only": false,
+    "paused": false
+  },
+  "turn": [
+    {
+      "type": "accepted",
+      "at": "2026-12-09T15:17:52.542Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "sent_at": "2026-12-09T15:17:52.542Z"
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.598Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 1,
+      "arrived_at": "2026-12-09T15:17:52.598Z",
+      "kind": "system",
+      "text": "init",
+      "data": {
+        "type": "system",
+        "subtype": "init",
+        "session_id": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8"
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.704Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 2,
+      "arrived_at": "2026-12-09T15:17:52.704Z",
+      "kind": "text",
+      "text": "（假 agent，演示用）收到第 1 条：“上限为什么定在 1 万条？”。",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_fd0716e9_1_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "（假 agent，演示用）收到第 1 条：“上限为什么定在 1 万条？”。"
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.705Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 3,
+      "arrived_at": "2026-12-09T15:17:52.705Z",
+      "kind": "tool",
+      "text": "Read",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_fd0716e9_1_2",
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {
+                "file_path": "changes"
+              }
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.756Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 4,
+      "arrived_at": "2026-12-09T15:17:52.756Z",
+      "kind": "text",
+      "text": "我看了这一阶段的文档，这一轮没有改文件。真实的会话会按你说的直接改文档。",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_fd0716e9_1_3",
+          "content": [
+            {
+              "type": "text",
+              "text": "我看了这一阶段的文档，这一轮没有改文件。真实的会话会按你说的直接改文档。"
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.859Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 5,
+      "arrived_at": "2026-12-09T15:17:52.859Z",
+      "kind": "raw",
+      "text": null,
+      "data": {
+        "format": "aipm-usage/1",
+        "cost_usd": 0.01,
+        "turns": 1,
+        "model": "fake-discuss"
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T15:17:52.859Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "seq": 6,
+      "arrived_at": "2026-12-09T15:17:52.859Z",
+      "kind": "result",
+      "text": "假 agent 演示完",
+      "data": {
+        "type": "result",
+        "subtype": "success",
+        "result": "假 agent 演示完",
+        "total_cost_usd": 0.01,
+        "num_turns": 1,
+        "is_error": false,
+        "session_id": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8",
+        "usage": {
+          "input_tokens": 3,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 1200,
+          "output_tokens": 40
+        },
+        "modelUsage": {
+          "fake-discuss": {}
+        }
+      }
+    },
+    {
+      "type": "turn_done",
+      "at": "2026-12-09T15:17:52.920Z",
+      "discussion": "9a3bf34b714f",
+      "message_id": "c1",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "interrupted": false,
+      "sent_at": "2026-12-09T15:17:52.542Z",
+      "first_output_at": "2026-12-09T15:17:52.598Z",
+      "last_output_at": "2026-12-09T15:17:52.859Z",
+      "ended_at": "2026-12-09T15:17:52.915Z",
+      "seconds": 0,
+      "cost_usd": 0.01,
+      "usage": "read",
+      "usage_problem": null,
+      "cost_assumed_usd": null,
+      "tokens": null,
+      "turns": 1,
+      "model": "fake-discuss",
+      "model_configured": "opus",
+      "cache": {
+        "ttl": "1h",
+        "ttl_observed": "1h",
+        "first": {
+          "read": 0,
+          "write": 1200,
+          "write_5m": 0,
+          "write_1h": 1200,
+          "input": 3
+        },
+        "read": 0,
+        "write": 1200,
+        "write_5m": 0,
+        "write_1h": 3600,
+        "requests": 3,
+        "first_request_at": "2026-12-09T15:17:52.704Z",
+        "last_request_at": "2026-12-09T15:17:52.756Z",
+        "request_at": [
+          "2026-12-09T15:17:52.704Z",
+          "2026-12-09T15:17:52.705Z",
+          "2026-12-09T15:17:52.756Z"
+        ]
+      },
+      "session": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8",
+      "resumed": false,
+      "charged_usd": 0.01,
+      "outbox": []
+    }
+  ]
+}

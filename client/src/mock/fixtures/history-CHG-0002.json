@@ -7,7 +7,7 @@
   "unrecorded_before": {},
   "events": [
     {
-      "at": "2026-12-09T13:19:52Z",
+      "at": "2026-12-09T15:17:35Z",
       "type": "created",
       "change": "CHG-0002",
       "actor": {
@@ -22,11 +22,11 @@
       "title": "slugify 支持长度上限",
       "origin": "human",
       "cmd": "aipm new",
-      "op": "219d7def",
+      "op": "994b2d04",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:53Z",
+      "at": "2026-12-09T15:17:35Z",
       "type": "gates",
       "change": "CHG-0002",
       "actor": {
@@ -35,103 +35,7 @@
       "stage": "plan",
       "purpose": "submit",
       "passed": true,
-      "commit": "b27dac56253bddb606a76bd1f26588fb3028a0b1",
-      "results": [
-        {
-          "id": "G0",
-          "status": "pass",
-          "seconds": 0.002
-        },
-        {
-          "id": "G1",
-          "status": "pass",
-          "seconds": 0.002
-        },
-        {
-          "id": "G3",
-          "status": "pass",
-          "seconds": 0.0
-        },
-        {
-          "id": "G2",
-          "status": "pass",
-          "seconds": 0.094
-        },
-        {
-          "id": "P1",
-          "status": "pass",
-          "seconds": 0.001
-        },
-        {
-          "id": "P2",
-          "status": "pass",
-          "seconds": 0.0
-        },
-        {
-          "id": "P3",
-          "status": "pass",
-          "seconds": 0.0
-        }
-      ],
-      "refs": {
-        "commits": [
-          "b27dac56253bddb606a76bd1f26588fb3028a0b1"
-        ]
-      },
-      "cmd": "aipm submit",
-      "op": "67e94f3d",
-      "v": 2
-    },
-    {
-      "at": "2026-12-09T13:19:53Z",
-      "type": "transition",
-      "change": "CHG-0002",
-      "actor": {
-        "kind": "unsigned"
-      },
-      "why": "等人审批：通道固定的人工闸门",
-      "from": {
-        "lane": "feature",
-        "stage": "plan",
-        "state": "in_progress"
-      },
-      "to": {
-        "lane": "feature",
-        "stage": "plan",
-        "state": "awaiting_approval"
-      },
-      "cmd": "aipm submit",
-      "op": "67e94f3d",
-      "v": 2
-    },
-    {
-      "at": "2026-12-09T13:19:53Z",
-      "type": "human",
-      "change": "CHG-0002",
-      "actor": {
-        "kind": "human",
-        "name": "scenario-approver"
-      },
-      "action": "approve",
-      "audit": "d1d0e581120263d8",
-      "stage": "plan",
-      "decision": "approved",
-      "cmd": "aipm approve",
-      "op": "4f55cd9e",
-      "v": 2
-    },
-    {
-      "at": "2026-12-09T13:19:53Z",
-      "type": "gates",
-      "change": "CHG-0002",
-      "actor": {
-        "kind": "human",
-        "name": "scenario-approver"
-      },
-      "stage": "plan",
-      "purpose": "approve",
-      "passed": true,
-      "commit": "b27dac56253bddb606a76bd1f26588fb3028a0b1",
+      "commit": "7b6dffbb3cc47a01f63281c9737732fa817be962",
       "results": [
         {
           "id": "G0",
@@ -151,7 +55,103 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.089
+          "seconds": 0.1
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "7b6dffbb3cc47a01f63281c9737732fa817be962"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "3ee2d79c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:35Z",
+      "type": "transition",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "3ee2d79c",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:35Z",
+      "type": "human",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "d7a7fc61337b8239",
+      "stage": "plan",
+      "decision": "approved",
+      "cmd": "aipm approve",
+      "op": "98092797",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:35Z",
+      "type": "gates",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "7b6dffbb3cc47a01f63281c9737732fa817be962",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.105
         },
         {
           "id": "P1",
@@ -171,15 +171,15 @@
       ],
       "refs": {
         "commits": [
-          "b27dac56253bddb606a76bd1f26588fb3028a0b1"
+          "7b6dffbb3cc47a01f63281c9737732fa817be962"
         ]
       },
       "cmd": "aipm approve",
-      "op": "4f55cd9e",
+      "op": "98092797",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:53Z",
+      "at": "2026-12-09T15:17:36Z",
       "type": "approval",
       "change": "CHG-0002",
       "actor": {
@@ -192,13 +192,13 @@
       "artifacts": [
         "intent.md"
       ],
-      "audit": "d1d0e581120263d8",
+      "audit": "d7a7fc61337b8239",
       "cmd": "aipm approve",
-      "op": "4f55cd9e",
+      "op": "98092797",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:53Z",
+      "at": "2026-12-09T15:17:36Z",
       "type": "transition",
       "change": "CHG-0002",
       "actor": {
@@ -217,11 +217,11 @@
         "state": "in_progress"
       },
       "cmd": "aipm approve",
-      "op": "4f55cd9e",
+      "op": "98092797",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:54Z",
+      "at": "2026-12-09T15:17:36Z",
       "type": "update",
       "change": "CHG-0002",
       "actor": {
@@ -247,11 +247,11 @@
         }
       },
       "cmd": "aipm dispatch",
-      "op": "e3f67f69",
+      "op": "d4dfbc92",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:54Z",
+      "at": "2026-12-09T15:17:37Z",
       "type": "gates",
       "change": "CHG-0002",
       "actor": {
@@ -261,7 +261,7 @@
       "stage": "design",
       "purpose": "submit",
       "passed": false,
-      "commit": "679d2a0abf47453546bdf2872bcd77a37ece036f",
+      "commit": "557fbda5b8fff4a2221e0f9d23b43a15e911907d",
       "results": [
         {
           "id": "G0",
@@ -281,7 +281,7 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.106
+          "seconds": 0.094
         },
         {
           "id": "D1",
@@ -302,20 +302,20 @@
           "id": "D4",
           "status": "fail",
           "note": "审查尚未完成（spec 对照 intent，审查状态：未开始）。引擎会请独立的 reviewer 审查",
-          "seconds": 0.001
+          "seconds": 0.0
         }
       ],
       "refs": {
         "commits": [
-          "679d2a0abf47453546bdf2872bcd77a37ece036f"
+          "557fbda5b8fff4a2221e0f9d23b43a15e911907d"
         ]
       },
       "cmd": "aipm submit",
-      "op": "7e3b7373",
+      "op": "da4f49aa",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:55Z",
+      "at": "2026-12-09T15:17:37Z",
       "type": "session",
       "change": "CHG-0002",
       "actor": {
@@ -338,20 +338,20 @@
       "effort": "medium",
       "lane": "feature",
       "stage": "design",
-      "log": "/demo/textkit/.aipm/agents/logs/CHG-0002_designer_draft-2026-12-09T131954Z.log",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0002_designer_draft-2026-12-09T151736Z.log",
       "usage": "read",
       "guarded": false,
       "isolation": "legacy",
-      "started_at": "2026-12-09T13:19:54Z",
-      "ended_at": "2026-12-09T13:19:55Z",
+      "started_at": "2026-12-09T15:17:36Z",
+      "ended_at": "2026-12-09T15:17:37Z",
       "stage_after": "design",
       "no_progress": 0,
       "cmd": "aipm dispatch",
-      "op": "e3f67f69",
+      "op": "d4dfbc92",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:55Z",
+      "at": "2026-12-09T15:17:38Z",
       "type": "gates",
       "change": "CHG-0002",
       "actor": {
@@ -361,7 +361,7 @@
       "stage": "design",
       "purpose": "review_request",
       "passed": false,
-      "commit": "679d2a0abf47453546bdf2872bcd77a37ece036f",
+      "commit": "557fbda5b8fff4a2221e0f9d23b43a15e911907d",
       "results": [
         {
           "id": "G0",
@@ -381,7 +381,7 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.089
+          "seconds": 0.101
         },
         {
           "id": "D1",
@@ -407,15 +407,15 @@
       ],
       "refs": {
         "commits": [
-          "679d2a0abf47453546bdf2872bcd77a37ece036f"
+          "557fbda5b8fff4a2221e0f9d23b43a15e911907d"
         ]
       },
       "cmd": "aipm dispatch",
-      "op": "375aa0e3",
+      "op": "20fa2449",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:55Z",
+      "at": "2026-12-09T15:17:38Z",
       "type": "review",
       "change": "CHG-0002",
       "actor": {
@@ -427,7 +427,7 @@
         "status": "待审查",
         "requested": {
           "by": "engine",
-          "at": "2026-12-09T13:19:55Z",
+          "at": "2026-12-09T15:17:38Z",
           "fingerprint": "7bf2425629fa2d8f261979aa24c9b0d313b476efba01d3140b2ced71ed9567a4"
         },
         "rounds": [],
@@ -436,13 +436,13 @@
         "pending": {}
       },
       "cmd": "aipm dispatch",
-      "op": "375aa0e3",
+      "op": "20fa2449",
       "v": 2,
       "review": "spec",
-      "digest": "fcc364b0b0a261aefef5964309cc263decdaa5c5cd53ed9144727e5cd5c1f6b3"
+      "digest": "9f2079cf7138f414fd8d9704bfffcc43e51f5669ec91221f97f25dc86bc43d12"
     },
     {
-      "at": "2026-12-09T13:19:55Z",
+      "at": "2026-12-09T15:17:38Z",
       "type": "engine",
       "change": "CHG-0002",
       "actor": {
@@ -456,15 +456,15 @@
       "progressed": true,
       "lane": "feature",
       "log": "",
-      "started_at": "2026-12-09T13:19:55Z",
+      "started_at": "2026-12-09T15:17:38Z",
       "stage_after": "design",
       "no_progress": 0,
       "cmd": "aipm dispatch",
-      "op": "375aa0e3",
+      "op": "20fa2449",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:56Z",
+      "at": "2026-12-09T15:17:39Z",
       "type": "review",
       "change": "CHG-0002",
       "actor": {
@@ -480,19 +480,19 @@
               "evidence": "AC-1 AC-2 changes/CHG-0002/spec.md",
               "note": "",
               "by": "reviewer",
-              "at": "2026-12-09T13:19:56Z"
+              "at": "2026-12-09T15:17:39Z"
             }
           }
         }
       },
       "cmd": "aipm review verdict",
-      "op": "45287e9f",
+      "op": "68832d99",
       "v": 2,
       "review": "spec",
-      "digest": "59e62ee59b0974ad7dea1c55a916541f6a456f436d5804a7198f346137534476"
+      "digest": "4a77bcedd3c32993dddf080a78b6599d808ad3a07d5a742235ac818658e7d0fa"
     },
     {
-      "at": "2026-12-09T13:19:57Z",
+      "at": "2026-12-09T15:17:39Z",
       "type": "review",
       "change": "CHG-0002",
       "actor": {
@@ -509,7 +509,7 @@
             {
               "round": 1,
               "by": "reviewer",
-              "at": "2026-12-09T13:19:57Z",
+              "at": "2026-12-09T15:17:39Z",
               "fingerprint": "7bf2425629fa2d8f261979aa24c9b0d313b476efba01d3140b2ced71ed9567a4",
               "items": [
                 "SC-1"
@@ -520,7 +520,7 @@
                   "evidence": "AC-1 AC-2 changes/CHG-0002/spec.md",
                   "note": "",
                   "by": "reviewer",
-                  "at": "2026-12-09T13:19:56Z"
+                  "at": "2026-12-09T15:17:39Z"
                 }
               },
               "fingerprint_answers": "0ce6070bef0a2d67ef62ca79b4645f30dd5eb18278cae648884862ff8fec17f0"
@@ -534,20 +534,20 @@
               "evidence": "AC-1 AC-2 changes/CHG-0002/spec.md",
               "note": "",
               "by": "reviewer",
-              "at": "2026-12-09T13:19:56Z"
+              "at": "2026-12-09T15:17:39Z"
             },
             "to": null
           }
         }
       },
       "cmd": "aipm review done",
-      "op": "0c128d4d",
+      "op": "0fd5661e",
       "v": 2,
       "review": "spec",
-      "digest": "22e976b61cddd072526280d9bd7965b46aaf970a60c93bc4e82af445da6e2aca"
+      "digest": "6d7bcea0fdbe054de8e57cad8bc3c7722828e2acb37680766f3e081e541066d5"
     },
     {
-      "at": "2026-12-09T13:19:57Z",
+      "at": "2026-12-09T15:17:39Z",
       "type": "gates",
       "change": "CHG-0002",
       "actor": {
@@ -557,17 +557,17 @@
       "stage": "design",
       "purpose": "submit",
       "passed": true,
-      "commit": "679d2a0abf47453546bdf2872bcd77a37ece036f",
+      "commit": "557fbda5b8fff4a2221e0f9d23b43a15e911907d",
       "results": [
         {
           "id": "G0",
           "status": "pass",
-          "seconds": 0.004
+          "seconds": 0.003
         },
         {
           "id": "G1",
           "status": "pass",
-          "seconds": 0.015
+          "seconds": 0.014
         },
         {
           "id": "G3",
@@ -577,7 +577,7 @@
         {
           "id": "G2",
           "status": "pass",
-          "seconds": 0.096
+          "seconds": 0.092
         },
         {
           "id": "D1",
@@ -602,15 +602,15 @@
       ],
       "refs": {
         "commits": [
-          "679d2a0abf47453546bdf2872bcd77a37ece036f"
+          "557fbda5b8fff4a2221e0f9d23b43a15e911907d"
         ]
       },
       "cmd": "aipm submit",
-      "op": "d61dafee",
+      "op": "82dc2a02",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:57Z",
+      "at": "2026-12-09T15:17:39Z",
       "type": "transition",
       "change": "CHG-0002",
       "actor": {
@@ -629,11 +629,11 @@
         "state": "awaiting_approval"
       },
       "cmd": "aipm submit",
-      "op": "d61dafee",
+      "op": "82dc2a02",
       "v": 2
     },
     {
-      "at": "2026-12-09T13:19:57Z",
+      "at": "2026-12-09T15:17:40Z",
       "type": "session",
       "change": "CHG-0002",
       "actor": {
@@ -656,18 +656,118 @@
       "effort": "high",
       "lane": "feature",
       "stage": "design",
-      "log": "/demo/textkit/.aipm/agents/logs/CHG-0002_reviewer_review-spec-2026-12-09T131956Z.log",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0002_reviewer_review-spec-2026-12-09T151738Z.log",
       "usage": "read",
       "guarded": false,
       "isolation": "legacy",
-      "started_at": "2026-12-09T13:19:56Z",
-      "ended_at": "2026-12-09T13:19:57Z",
+      "started_at": "2026-12-09T15:17:38Z",
+      "ended_at": "2026-12-09T15:17:40Z",
       "stage_after": "design",
       "review": "未开始",
       "blockers_open": 0,
       "no_progress": 0,
       "cmd": "aipm dispatch",
-      "op": "124b7729",
+      "op": "b5afae8a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:52Z",
+      "type": "discussion",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "event": "opened",
+      "discussion": "9a3bf34b714f",
+      "kind": "change",
+      "target": "CHG-0002",
+      "role": "designer",
+      "stage": "design",
+      "session": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8",
+      "resumed": false,
+      "fresh_reason": "first",
+      "cache_ttl": "1h",
+      "isolation": "legacy",
+      "cmd": "aipm discuss",
+      "op": "97d7957a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:52Z",
+      "type": "discussion",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "event": "turn",
+      "discussion": "9a3bf34b714f",
+      "kind": "change",
+      "target": "CHG-0002",
+      "role": "designer",
+      "stage": "design",
+      "message_id": "c1",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "interrupted": false,
+      "sent_at": "2026-12-09T15:17:52.542Z",
+      "first_output_at": "2026-12-09T15:17:52.598Z",
+      "last_output_at": "2026-12-09T15:17:52.859Z",
+      "ended_at": "2026-12-09T15:17:52.915Z",
+      "seconds": 0,
+      "cost_usd": 0.01,
+      "usage": "read",
+      "turns": 1,
+      "model": "fake-discuss",
+      "model_configured": "opus",
+      "cache": {
+        "ttl": "1h",
+        "ttl_observed": "1h",
+        "first": {
+          "read": 0,
+          "write": 1200,
+          "write_5m": 0,
+          "write_1h": 1200,
+          "input": 3
+        },
+        "read": 0,
+        "write": 1200,
+        "write_5m": 0,
+        "write_1h": 3600,
+        "requests": 3,
+        "first_request_at": "2026-12-09T15:17:52.704Z",
+        "last_request_at": "2026-12-09T15:17:52.756Z",
+        "request_at": [
+          "2026-12-09T15:17:52.704Z",
+          "2026-12-09T15:17:52.705Z",
+          "2026-12-09T15:17:52.756Z"
+        ]
+      },
+      "session": "fd0716e9-f9eb-4654-88b8-d90d3583b5a8",
+      "resumed": false,
+      "charged_usd": 0.01,
+      "cmd": "aipm discuss",
+      "op": "97d7957a",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T15:17:53Z",
+      "type": "discussion",
+      "change": "CHG-0002",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "event": "closed",
+      "discussion": "9a3bf34b714f",
+      "kind": "change",
+      "target": "CHG-0002",
+      "role": "designer",
+      "stage": "design",
+      "reason": "end",
+      "turns": 1,
+      "cost_usd": 0.01,
+      "cmd": "aipm discuss",
+      "op": "97d7957a",
       "v": 2
     }
   ]

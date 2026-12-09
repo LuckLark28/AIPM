@@ -17,6 +17,8 @@ import {
   folderView,
   gitLine,
   isApproverName,
+  isolationArgv,
+  isolationView,
   isolationLine,
   parseCan,
   pendingView,
@@ -155,5 +157,34 @@ describe("做完之后怎么说", () => {
     expect(resultView(setupArgv.approverAdd("me", PUB, ["all"]), out({ op: "add", approver: { name: "me" }, next: NEXT })).text).toBe("已登记审批人 me");
     expect(resultView(setupArgv.approverRemove("bob"), out({ op: "remove", approver: { name: "bob" } })).text).toBe("已删掉审批人 bob");
     expect(resultView(["doctor", "isolation"], out({ ok: false }, 1))).toMatchObject({ tone: "warn", text: "隔离自检没通过" });
+  });
+});
+
+describe("隔离的两个开关（第四批）", () => {
+  const item = <T,>(value: T) => ({ what: "", value, trunk: value, same: true });
+  const cfg = (mode: string | null, replace: boolean | null) =>
+    ({ ...(textkitConfig as unknown as ConfigGet), items: { ...(textkitConfig as unknown as ConfigGet).items, "isolation.mode": item(mode), "isolation.session.replace_claude_sandbox": item(replace) } }) as ConfigGet;
+
+  it("推荐（生产）：required，由引擎的隔离代替 Claude Code 的沙箱", () => {
+    expect(isolationView(cfg("required", true))).toMatchObject({ recommended: true, toRecommended: [] });
+    // 新接入的项目：模板里 mode 是 required、replace 是 false
+    expect(isolationView(cfg("required", false)).toRecommended).toEqual([isolationArgv.replace(true)]);
+    // 没有 isolation 这一节（旧项目）：两样都要写
+    const none = isolationView(cfg(null, null));
+    expect(none.configured).toBe(false);
+    expect(none.mode.text).toContain("没有隔离");
+    expect(none.toRecommended).toEqual([
+      ["config", "set", "isolation.mode", "required"],
+      ["config", "set", "isolation.session.replace_claude_sandbox", "true"],
+    ]);
+    expect(isolationView(cfg("warn", true)).mode.tone).toBe("warn");
+  });
+
+  it("旧版引擎没有这两项", () => {
+    const old = textkitConfig as unknown as ConfigGet;
+    const items = { ...old.items } as Record<string, unknown>;
+    delete items["isolation.mode"];
+    delete items["isolation.session.replace_claude_sandbox"];
+    expect(isolationView({ ...old, items } as ConfigGet).supported).toBe(false);
   });
 });

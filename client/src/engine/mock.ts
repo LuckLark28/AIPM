@@ -3,8 +3,9 @@
 // 例外是批准前的自动检查（check）和隔离自检（doctor isolation）：返回存下的那一次结果（只看不改的检查，不是业务上的写）。
 // 接入项目用另一个示例目录 /demo/new-project（MOCK_CONNECT），数据是在一个临时的新仓库里照工作台的写法走一遍接入存下的。
 // 定时任务和签名密钥要碰本机，浏览器预览里一律是模拟的状态、不能操作。
+// 讨论：回放示例项目上存下的一次讨论（make_fixtures.py 用假 agent 跑的，discuss-<对象>.json），开头写明是模拟的；文档不会变。
 import { CONNECT_PICK_TITLE, EngineFailure, type EngineApi, type RecentProject } from "./api";
-import type { ActOutcome, InitCheck, SchedulePlan, ScheduleStatus, StatusAll } from "./types";
+import type { ActOutcome, ClaudeInfo, DiscussEvent, DiscussLine, DiscussMessage, InitCheck, SchedulePlan, ScheduleStatus, StatusAll } from "./types";
 
 const fixtures = import.meta.glob("../mock/fixtures/*.json", { eager: true, import: "default" }) as Record<string, unknown>;
 
@@ -41,6 +42,16 @@ export function mockRun(args: string[], project: string = MOCK_PROJECT): unknown
   if (cmd === "inbox" && args.length === 1) return fixture("inbox.json");
   if (cmd === "draft" && a1 === "list" && args.length === 2) return fixture("draft-list.json");
   if (cmd === "status" && a1 === "--all" && args.length === 2) return fixture("status-all.json");
+  if (cmd === "draft" && a1 === "show" && args.length === 3) {
+    const d = fixture(`draft-show-${a2}.json`);
+    if (d) return d;
+    throw new EngineFailure({ kind: "exit", message: "aipm 退出码 2", exit_code: 2, stderr: `错误：草稿 ${a2} 不存在。` });
+  }
+  if (cmd === "draft" && a1 === "check" && (args.length === 3 || (args.length === 5 && args[3] === "--lane"))) {
+    const d = fixture(`draft-check-${a2}${args[4] ? `-${args[4]}` : ""}.json`);
+    if (d) return d;
+    return refuse(`mock 模式没有这次核对的样例：aipm ${args.join(" ")}`);
+  }
   if (cmd === "status" && a1 === "--change" && args.length === 3) {
     const all = fixture<StatusAll>("status-all.json");
     return { changes: (all?.changes ?? []).filter((c) => c.change_id === a2) };
@@ -122,6 +133,64 @@ export function mockScheduleStatus(project: string): ScheduleStatus {
 
 const MOCK_PROJECTS = [MOCK_PROJECT, MOCK_CONNECT];
 
+/** 浏览器预览里讨论的说明（第一行显示）。 */
+export const MOCK_DISCUSS_NOTE = "浏览器预览（mock 模式）：回放示例项目上存下的一次讨论，回答来自假 agent，不是真的 AI；文档不会改";
+
+/** 存下的一次讨论：opened 一行，加上第一轮从 accepted 到 turn_done 的各行。 */
+interface DiscussFixture {
+  opened: DiscussLine;
+  turn: DiscussLine[];
+}
+
+type Listener = (m: DiscussMessage) => void;
+const listeners = new Set<Listener>();
+const live = new Map<string, { project: string; target: string; timers: number[]; turn: number; closed: boolean; cost: number }>();
+let pace = 350;
+
+/** 测试里把回放的间隔改短。 */
+export function setMockDiscussPace(ms: number) {
+  pace = ms;
+}
+
+function emit(token: string, event: DiscussEvent) {
+  const l = live.get(token);
+  if (!l) return;
+  const m: DiscussMessage = { ...event, token, project: l.project, target: l.target };
+  listeners.forEach((f) => f(m));
+}
+
+function later(token: string, ms: number, f: () => void) {
+  const l = live.get(token);
+  if (!l) return;
+  l.timers.push(setTimeout(f, ms) as unknown as number);
+}
+
+function closeMock(token: string, reason: string) {
+  const l = live.get(token);
+  if (!l || l.closed) return;
+  l.closed = true;
+  l.timers.forEach((t) => clearTimeout(t));
+  emit(token, { kind: "line", line: { type: "closed", reason, turns: l.turn, cost_usd: l.cost } });
+  emit(token, { kind: "exit", exit_code: 0, stderr: "", reason: "stopped" });
+  live.delete(token);
+}
+
+/** 模拟的 claude 的位置（照 claude.rs 在一台装了 Claude 桌面应用的机器上给出的样子写，标明是模拟的）。 */
+export function mockClaudeInfo(): ClaudeInfo {
+  const launcher = "~/Library/Application Support/AIPM Workbench/bin/aipm-claude";
+  return {
+    found: "bundled",
+    executable: "~/Library/Application Support/Claude/claude-code/2.1.337/56ff900bf913/claude.app/Contents/MacOS/claude",
+    version: "2.1.337",
+    program: launcher,
+    launcher_path: launcher,
+    launcher: `#!/bin/sh\n# ${SIMULATED}\n`,
+    launcher_ready: false,
+    command: `CLAUDE_CODE_PROMPT_CACHE_TTL=5m '${launcher}' -p "$(cat "$AIPM_PROMPT_FILE")" --model "$AIPM_MODEL" --effort "$AIPM_EFFORT" --settings "$AIPM_CLAUDE_SETTINGS" --setting-sources user --tools Bash,Read,Edit,Write,Glob,Grep --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep --output-format stream-json --verbose --exclude-dynamic-system-prompt-sections --disable-slash-commands --strict-mcp-config --max-budget-usd 2 $AIPM_SESSION_ARGS`,
+    note: `${SIMULATED}：PATH 上没有 claude，用 Claude 桌面应用自带的（2.1.337），命令里写工作台的启动脚本，每次运行时现找版本号最大的那一份。`,
+  };
+}
+
 export const mockEngine: EngineApi = {
   mode: "mock",
   async run<T>(project: string, args: string[]) {
@@ -185,4 +254,76 @@ export const mockEngine: EngineApi = {
   async engineCommand() {
     return "mock（浏览器预览，数据来自 src/mock/fixtures）";
   },
+  async onDiscussEvent(cb) {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  },
+  async discussStart(project, target, _fresh, token) {
+    if (project !== MOCK_PROJECT) refuse("mock 模式只有示例项目");
+    const existing = [...live.entries()].find(([, l]) => l.project === project && l.target === target);
+    if (existing) return { token: existing[0], reused: true };
+    live.set(token, { project, target, timers: [], turn: 0, closed: false, cost: 0 });
+    const f = fixture<DiscussFixture>(`discuss-${target}.json`);
+    later(token, pace, () => {
+      if (!f) {
+        emit(token, { kind: "line", line: { type: "refused", target, reason: `浏览器预览里只有存下了样例的讨论（${SAMPLES.join("、")}），没有 ${target} 的` } });
+        emit(token, { kind: "exit", exit_code: 2, stderr: "", reason: "exited" });
+        live.delete(token);
+        return;
+      }
+      emit(token, { kind: "line", line: { ...f.opened, target, at: new Date().toISOString() } });
+      emit(token, { kind: "raw", text: MOCK_DISCUSS_NOTE });
+    });
+    return { token, reused: false };
+  },
+  async discussSend(token, _text, id) {
+    const l = live.get(token);
+    if (!l) return mockFailure("讨论已经结束了");
+    const f = fixture<DiscussFixture>(`discuss-${l.target}.json`);
+    if (!f) return;
+    l.turn += 1;
+    f.turn.forEach((line, i) => {
+      later(token, pace * (i + 1), () => {
+        const now = new Date().toISOString();
+        const out: DiscussLine = { ...line, message_id: id, at: now };
+        if (line.type === "turn_done") {
+          l.cost += Number(line.cost_usd ?? 0);
+        }
+        emit(token, { kind: "line", line: out });
+      });
+    });
+  },
+  async discussInterrupt(token) {
+    const l = live.get(token);
+    if (!l) return mockFailure("讨论已经结束了");
+    l.timers.forEach((t) => clearTimeout(t));
+    l.timers = [];
+    emit(token, { kind: "line", line: { type: "turn_done", ok: false, interrupted: true, seconds: 1, cost_usd: 0 } });
+  },
+  async discussEnd(token) {
+    closeMock(token, "end");
+  },
+  async discussList() {
+    return [...live.entries()].map(([token, l]) => ({ token, project: l.project, target: l.target }));
+  },
+  async discussHistory() {
+    return [];
+  },
+  async claudeInfo() {
+    return mockClaudeInfo();
+  },
+  async claudePrepare() {
+    return mockFailure("写 claude 的启动脚本");
+  },
+  async pickRequirementFile() {
+    return {
+      name: "示例需求.md（浏览器预览的样例）",
+      text: "# 词频导出\n\n运营同事想把词频统计的结果放进表格里做图，现在只能在终端里看、手工抄。希望能导出成 CSV。\n",
+    };
+  },
 };
+
+/** 存下了样例的讨论（make_fixtures.py 生成的 discuss-<对象>.json）。 */
+const SAMPLES = Object.keys(fixtures)
+  .map((k) => /discuss-(.+)\.json$/.exec(k)?.[1])
+  .filter((x): x is string => !!x);

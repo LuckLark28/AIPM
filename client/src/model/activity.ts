@@ -75,6 +75,15 @@ export function activityLine(e: HistoryEvent): ActivityLine | null {
       return e.fields?.summary ? { ...base, text: `信号：${e.fields.summary}` } : null;
     case "suspend":
       return { ...base, text: "暂缓" };
+    case "discussion": {
+      // 和 AI 的讨论（第四批）：开始、每一轮、结束；花费照引擎记的账
+      const role = e.role ? `和 ${e.role} ` : "和 AI ";
+      if (e.event === "opened") return { ...base, who: "", text: `开始${role}讨论${e.resumed ? "（接着上次的会话）" : ""}` };
+      if (e.event === "turn")
+        return { ...base, who: "", text: `讨论一轮${e.ok ? "" : e.timed_out ? "超时" : e.interrupted ? "停下" : "出错"}${e.cost_usd != null ? `，${Number(e.cost_usd).toFixed(2)} 美元` : ""}`, tone: e.ok ? "normal" : "bad" };
+      if (e.event === "closed") return { ...base, who: "", text: `讨论结束${e.cost_usd != null ? `，共 ${Number(e.cost_usd).toFixed(2)} 美元` : ""}` };
+      return null;
+    }
     case "update":
       return null;
     default:

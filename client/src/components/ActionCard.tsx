@@ -16,6 +16,10 @@ interface Props {
   onJumpToQuestions?: () => void;
   onRecheck?: () => void;
   onShowReview?: () => void;
+  /** 点了“先和 AI 讨论”：打开右栏的讨论 */
+  onDiscuss?: () => void;
+  /** 引擎说这个需求的讨论开着 */
+  discussing?: boolean;
   children?: ReactNode;
 }
 
@@ -25,7 +29,7 @@ const Check = () => (
   </svg>
 );
 
-export default function ActionCard({ card, commands, scope, onAction, onDismiss, onJumpToQuestions, onRecheck, onShowReview, children }: Props) {
+export default function ActionCard({ card, commands, scope, onAction, onDismiss, onJumpToQuestions, onRecheck, onShowReview, onDiscuss, discussing, children }: Props) {
   const [answer, setAnswer] = useState("");
   useEffect(() => {
     if (scope.result?.tone === "ok") setAnswer(""); // 发出去了，清掉
@@ -91,6 +95,9 @@ export default function ActionCard({ card, commands, scope, onAction, onDismiss,
           <span className="small muted">回答会带给这个需求的每个角色，它们按你的回答接着做。回答不改任何已批准的文档，也不算批准。</span>
         </label>
       )}
+      {discussing && (
+        <p className="small tone-warn">讨论开着：批准、退回、回答等要先在右栏结束讨论，否则引擎会拒绝（暂缓、废弃除外）。</p>
+      )}
       {children}
       {busy && !card.actions.some((a) => a.label === scope.running) && (
         <p className="small muted" role="status">
@@ -145,7 +152,7 @@ export default function ActionCard({ card, commands, scope, onAction, onDismiss,
           </div>
           <div className="actions">
             {card.discuss && (
-              <button className="btn" disabled title={NEXT_BATCH}>
+              <button className="btn" disabled={!!card.discuss.note || !onDiscuss} title={card.discuss.note ?? undefined} onClick={onDiscuss}>
                 {card.discuss.label}
               </button>
             )}

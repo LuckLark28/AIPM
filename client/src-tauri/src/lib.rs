@@ -6,6 +6,13 @@
 //! - `watch_project`、`unwatch_project`：监听引擎状态的变化，发 `project-changed` 事件（watch.rs，规则在 core/src/watch.rs）
 //! - `signing_key_info`、`set_signing_key`、`inspect_signing_key`、`pick_key_file`：签名用的密钥（core/src/keys.rs、settings.rs）
 //! - `schedule_plan`、`schedule_status`、`schedule_install`、`schedule_remove`：调度器的定时任务（core/src/schedule.rs）
+//! - `discuss_start`、`discuss_send`、`discuss_interrupt`、`discuss_end`、`discuss_list`、`discuss_history`：和 AI 讨论
+//!   （`aipm discuss` 一直开着，输出一行一行地作为 `discuss-event` 事件发给界面；core/src/discuss.rs）
+//! - `claude_info`、`claude_prepare`：找 claude、给出推荐的 agents.command（core/src/claude.rs）
+//! - `pick_requirement_file`：选一份已有的需求文档，读出文字（新建需求时交给 AI 整理）
+//!
+//! 客户端启动的每个引擎进程，PATH 最前面都是启动脚本 aipm 所在的目录（和定时任务一样）；开讨论之前先写好这个启动脚本，
+//! 这样引擎启动的 AI 会话在 Bash 里、hook 里都找得到 aipm。
 //!
 //! 规则和测试都在 core 这个包里（不依赖 Tauri）；这里只做转接。
 //!
@@ -15,7 +22,9 @@
 mod watch;
 
 use aipm_workbench_core::engine::{self, EngineCommand, EngineError};
-use aipm_workbench_core::{files, keys, recent, schedule, settings};
+use aipm_workbench_core::discuss::{self, DiscussEvent, Discussion};
+use aipm_workbench_core::{claude, files, keys, recent, schedule, settings};
+use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -42,9 +51,14 @@ fn signing_env() -> Option<String> {
 }
 
 /// 运行引擎用的命令：设置里选了签名密钥、环境变量和引擎命令里又都没有时，作为 AIPM_SIGNING_KEY 交给引擎。
+/// PATH 最前面放启动脚本 aipm 所在的目录。
 fn engine_for(app: &AppHandle) -> Result<EngineCommand, EngineError> {
     let stored = settings::load(&config_dir(app)?).signing_key;
-    Ok(engine_command()?.with_signing_key(signing_env().as_deref(), stored.as_deref()))
+    let mut cmd = engine_command()?.with_signing_key(signing_env().as_deref(), stored.as_deref());
+    if let Some(h) = home(app) {
+        cmd = cmd.with_path_first(&schedule::shim_dir(&h), std::env::var("PATH").ok().as_deref());
+    }
+    Ok(cmd)
 }
 
 async fn run_blocking(app: &AppHandle, project: String, args: Vec<String>) -> Result<Value, EngineError> {
@@ -244,6 +258,175 @@ async fn schedule_remove(app: AppHandle, project: String) -> Result<schedule::St
         .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
 
+// ---------- 和 AI 讨论 ----------
+
+struct Live {
+    project: String,
+    target: String,
+    discussion: Discussion,
+}
+
+/// 开着的讨论，按界面给的编号（界面先订阅事件、再开讨论，所以编号由界面定）。
+#[derive(Default)]
+struct Discussions(Mutex<HashMap<String, Live>>);
+
+#[derive(Clone, Serialize)]
+struct DiscussMessage {
+    token: String,
+    project: String,
+    target: String,
+    #[serde(flatten)]
+    event: DiscussEvent,
+}
+
+#[derive(Serialize)]
+struct DiscussStarted {
+    token: String,
+    /// 这个对象已经有一个开着的讨论（界面重新加载过）：没有新开，接着用它
+    reused: bool,
+}
+
+fn check_token(token: &str) -> Result<(), EngineError> {
+    if token.is_empty() || token.len() > 64 || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(EngineError::new("not_allowed", format!("讨论的编号不对：{token}")));
+    }
+    Ok(())
+}
+
+/// 开讨论：`aipm discuss <对象> [--new] --json`。同一个项目、同一个对象已经开着一个时（界面重新加载过）接着用那个。
+/// 引擎拒绝（讨论开着别处、这个阶段不能讨论、命令没有 hook……）时，refused 那一行和退出都作为事件发出去。
+#[tauri::command]
+fn discuss_start(
+    app: AppHandle,
+    state: State<'_, Discussions>,
+    project: String,
+    target: String,
+    fresh: bool,
+    token: String,
+) -> Result<DiscussStarted, EngineError> {
+    check_token(&token)?;
+    discuss::start_args(&target, fresh)?;
+    let dir = engine::check_project(&project)?;
+    let mut map = state.0.lock().unwrap();
+    map.retain(|_, l| l.discussion.running());
+    if let Some((t, _)) = map.iter().find(|(_, l)| l.project == project && l.target == target) {
+        if !fresh {
+            return Ok(DiscussStarted { token: t.clone(), reused: true });
+        }
+        return Err(EngineError::new("busy", format!("{target} 的讨论还开着：先结束它，再重新开")));
+    }
+    if map.contains_key(&token) {
+        return Err(EngineError::new("busy", "这个讨论编号已经用过了"));
+    }
+    // 引擎启动的会话要在 PATH 上找到 aipm（hook、会话里的命令）：启动脚本没有或者过时了就先写好
+    let h = home(&app).ok_or_else(|| EngineError::new("config", "找不到家目录"))?;
+    schedule::ensure_shim(&engine_command()?, &h).map_err(|e| EngineError::new("config", e))?;
+    // 讨论不签名：不带人的签名密钥（设置里选的、引擎命令里写的都不带）；PATH 最前面是启动脚本的目录
+    let cmd = engine_command()?
+        .without_aipm_env()
+        .with_path_first(&schedule::shim_dir(&h), std::env::var("PATH").ok().as_deref());
+    let emitter = app.clone();
+    let (tk, pj, tg) = (token.clone(), project.clone(), target.clone());
+    let discussion = Discussion::start(&cmd, &dir, &target, fresh, move |event| {
+        let _ = emitter.emit("discuss-event", DiscussMessage { token: tk.clone(), project: pj.clone(), target: tg.clone(), event });
+    })?;
+    map.insert(token.clone(), Live { project, target, discussion });
+    Ok(DiscussStarted { token, reused: false })
+}
+
+fn with_live<T>(state: &State<'_, Discussions>, token: &str, f: impl FnOnce(&Discussion) -> Result<T, String>) -> Result<T, EngineError> {
+    let map = state.0.lock().unwrap();
+    let live = map.get(token).ok_or_else(|| EngineError::new("gone", "这次讨论已经结束了"))?;
+    f(&live.discussion).map_err(|e| EngineError::new("gone", e))
+}
+
+/// 说一句话（引擎排队：一轮进行中发的，这一轮结束后发出）。
+#[tauri::command]
+fn discuss_send(state: State<'_, Discussions>, token: String, text: String, id: Option<String>) -> Result<(), EngineError> {
+    if let Err(e) = discuss::message_line(&text, id.as_deref()) {
+        return Err(EngineError::new("not_allowed", e));
+    }
+    with_live(&state, &token, |d| d.send(&text, id.as_deref()))
+}
+
+#[tauri::command]
+fn discuss_interrupt(state: State<'_, Discussions>, token: String) -> Result<(), EngineError> {
+    with_live(&state, &token, |d| d.interrupt())
+}
+
+/// 结束讨论。已经结束了的不算错。
+#[tauri::command]
+fn discuss_end(state: State<'_, Discussions>, token: String) {
+    if let Some(live) = state.0.lock().unwrap().get(&token) {
+        live.discussion.end();
+    }
+}
+
+#[derive(Serialize)]
+struct LiveInfo {
+    token: String,
+    project: String,
+    target: String,
+}
+
+/// 客户端开着的讨论（界面重新加载后接上）。
+#[tauri::command]
+fn discuss_list(state: State<'_, Discussions>) -> Vec<LiveInfo> {
+    let mut map = state.0.lock().unwrap();
+    map.retain(|_, l| l.discussion.running());
+    map.iter()
+        .map(|(t, l)| LiveInfo { token: t.clone(), project: l.project.clone(), target: l.target.clone() })
+        .collect()
+}
+
+/// 引擎的讨论记录的最后一段（2 MB 以内）：重开窗格时补上之前说过的话。
+#[tauri::command]
+async fn discuss_history(project: String, target: String) -> Result<Vec<Value>, EngineError> {
+    let dir = engine::check_project(&project)?;
+    tauri::async_runtime::spawn_blocking(move || discuss::history(&dir, &target, 2 * 1024 * 1024))
+        .await
+        .map_err(|e| EngineError::new("spawn", e.to_string()))?
+}
+
+// ---------- Claude Code 的启动命令 ----------
+
+#[tauri::command]
+fn claude_info(app: AppHandle) -> Result<claude::ClaudeInfo, EngineError> {
+    let h = home(&app).ok_or_else(|| EngineError::new("config", "找不到家目录"))?;
+    Ok(claude::info(std::env::var("PATH").ok().as_deref(), &h))
+}
+
+/// 用推荐的命令之前：要用启动脚本的先写好它。返回写好之后的情况（命令照旧由界面用 `config set agents.command` 写进项目）。
+#[tauri::command]
+fn claude_prepare(app: AppHandle) -> Result<claude::ClaudeInfo, EngineError> {
+    let info = claude_info(app.clone())?;
+    claude::prepare(&info).map_err(|e| EngineError::new("config", e))?;
+    claude_info(app)
+}
+
+#[derive(Serialize)]
+struct RequirementFile {
+    name: String,
+    text: String,
+}
+
+/// 选一份已有的需求文档（Markdown、纯文本），读出文字。客户端不存它。
+#[tauri::command]
+async fn pick_requirement_file(app: AppHandle) -> Result<Option<RequirementFile>, EngineError> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("选一份已有的需求文档（Markdown 或纯文本）")
+            .add_filter("需求文档", &["md", "markdown", "txt"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| EngineError::new("spawn", e.to_string()))?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let (name, text) = files::read_requirement_file(&path).map_err(|e| EngineError::new("read", e))?;
+    Ok(Some(RequirementFile { name, text }))
+}
+
 #[tauri::command]
 fn watch_project(app: AppHandle, state: State<'_, Watching>, project: String) -> Result<u64, EngineError> {
     let dir = engine::check_project(&project)?;
@@ -273,6 +456,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(Watching::default())
+        .manage(Discussions::default())
         .invoke_handler(tauri::generate_handler![
             engine_run,
             engine_act,
@@ -292,7 +476,16 @@ pub fn run() {
             schedule_install,
             schedule_remove,
             watch_project,
-            unwatch_project
+            unwatch_project,
+            discuss_start,
+            discuss_send,
+            discuss_interrupt,
+            discuss_end,
+            discuss_list,
+            discuss_history,
+            claude_info,
+            claude_prepare,
+            pick_requirement_file
         ])
         .run(tauri::generate_context!())
         .expect("启动工作台失败");

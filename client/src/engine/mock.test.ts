@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DiscussMessage } from "./types";
 import { mockAct, mockRun, MOCK_WRITE } from "./mock";
 
 // mock 模式在 vitest 里也能用 import.meta.glob（vite 处理）
@@ -35,5 +36,49 @@ describe("mock 引擎：接入项目和设置", () => {
     await expect(mockEngine.scheduleInstall(MOCK_CONNECT)).rejects.toThrow(MOCK_WRITE);
     await expect(mockEngine.setSigningKey("/k")).rejects.toThrow(MOCK_WRITE);
     expect((await mockEngine.scheduleStatus(MOCK_CONNECT)).text).toContain("模拟");
+  });
+});
+
+describe("mock 引擎：讨论和草稿（第四批）", () => {
+  it("草稿的内容和核对有存下的结果；新建、丢弃、交给引擎、改隔离都不执行", () => {
+    expect(mockRun(["draft", "show", "D-0001"])).toMatchObject({ check: { ready: true } });
+    expect(mockRun(["draft", "check", "D-0001", "--lane", "feature"])).toHaveProperty("gates");
+    expect(() => mockRun(["draft", "show", "D-0009"])).toThrow();
+    for (const args of [
+      ["draft", "new", "--title", "x", "--lane", "feature"],
+      ["draft", "discard", "D-0001"],
+      ["new", "--draft", "D-0001"],
+      ["config", "set", "isolation.mode", "required"],
+      ["config", "set", "isolation.session.replace_claude_sandbox", "true"],
+    ]) {
+      expect(() => mockAct(args)).toThrow(MOCK_WRITE);
+    }
+  });
+
+  it("讨论回放存下的一轮，开头写明是模拟的；结束后进程退出", async () => {
+    const { mockEngine, MOCK_PROJECT, MOCK_DISCUSS_NOTE, setMockDiscussPace } = await import("./mock");
+    setMockDiscussPace(1);
+    const got: DiscussMessage[] = [];
+    const stop = await mockEngine.onDiscussEvent((m) => got.push(m));
+    expect(await mockEngine.discussStart(MOCK_PROJECT, "D-0001", false, "t1")).toEqual({ token: "t1", reused: false });
+    expect(await mockEngine.discussStart(MOCK_PROJECT, "D-0001", false, "t2")).toEqual({ token: "t1", reused: true });
+    await mockEngine.discussSend("t1", "想导出 CSV", "c1");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(got[0]).toMatchObject({ kind: "line", line: { type: "opened" } });
+    expect(got[1]).toMatchObject({ kind: "raw", text: MOCK_DISCUSS_NOTE });
+    const types = got.filter((m) => m.kind === "line").map((m) => (m.kind === "line" ? m.line.type : ""));
+    expect(types[0]).toBe("opened");
+    expect(types.at(-1)).toBe("turn_done");
+    expect(got.some((m) => m.kind === "line" && m.line.type === "output" && m.line.kind === "text" && m.line.message_id === "c1")).toBe(true);
+    await mockEngine.discussEnd("t1");
+    expect(got.at(-1)).toMatchObject({ kind: "exit", reason: "stopped" });
+    expect(await mockEngine.discussList()).toEqual([]);
+    // 没有存下样例的对象：拒绝
+    await mockEngine.discussStart(MOCK_PROJECT, "CHG-0005", false, "t3");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(got.some((m) => m.kind === "line" && m.line.type === "refused" && m.target === "CHG-0005")).toBe(true);
+    stop();
+    await expect(mockEngine.claudePrepare()).rejects.toThrow(MOCK_WRITE);
+    expect((await mockEngine.claudeInfo()).note).toContain("模拟");
   });
 });

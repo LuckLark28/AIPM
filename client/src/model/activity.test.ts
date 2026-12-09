@@ -21,6 +21,11 @@ describe("最近动态", () => {
     expect(activityLine({ at: "x", type: "transition", from: { stage: "plan", state: "awaiting_approval" }, to: { stage: "design", state: "in_progress" } })?.text).toBe("需求·等你批准 → 功能方案·AI 在做");
   });
 
+  it("讨论的开始、每一轮、结束", () => {
+    const lines = historyOf["CHG-0002"].events.filter((e) => e.type === "discussion").map((e) => activityLine(e)?.text);
+    expect(lines).toEqual(["开始和 designer 讨论", "讨论一轮，0.01 美元", "讨论结束，共 0.01 美元"]);
+  });
+
   it("最多列 limit 条", () => {
     expect(activity(historyOf["CHG-0001"].events, 5)).toHaveLength(5);
   });

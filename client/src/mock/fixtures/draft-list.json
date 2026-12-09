@@ -7,13 +7,13 @@
       "lane": "minor",
       "lane_reason": "只加一个导出函数，不改已有接口",
       "created_by": "scenario-approver",
-      "created_at": "2026-12-09T13:20:09Z",
+      "created_at": "2026-12-09T15:17:51Z",
       "handed_in": null,
-      "updated_at": "2026-12-09T13:20:09Z",
+      "updated_at": "2026-12-09T15:17:51Z",
       "dir": "/demo/textkit/.aipm/drafts/D-0001",
       "problems": [],
       "discussion": null,
-      "cost_usd": 0.0
+      "cost_usd": 0.01
     }
   ]
 }

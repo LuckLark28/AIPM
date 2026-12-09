@@ -1,7 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { EngineFailure, type EngineApi, type RecentProject } from "./api";
-import type { ActOutcome, EngineError, KeyInfo, SchedulePlan, ScheduleStatus, SigningKeyInfo } from "./types";
+import type {
+  ActOutcome,
+  ClaudeInfo,
+  DiscussMessage,
+  DiscussStarted,
+  EngineError,
+  KeyInfo,
+  LiveDiscussion,
+  RequirementFile,
+  SchedulePlan,
+  ScheduleStatus,
+  SigningKeyInfo,
+} from "./types";
 
 function isEngineError(x: unknown): x is EngineError {
   return typeof x === "object" && x !== null && "kind" in x && "message" in x;
@@ -35,6 +47,18 @@ export const tauriEngine: EngineApi = {
   scheduleInstall: (project) => call<ScheduleStatus>("schedule_install", { project }),
   scheduleRemove: (project) => call<ScheduleStatus>("schedule_remove", { project }),
   engineCommand: () => call<string>("engine_command_text"),
+  async onDiscussEvent(cb) {
+    return listen<DiscussMessage>("discuss-event", (e) => cb(e.payload));
+  },
+  discussStart: (project, target, fresh, token) => call<DiscussStarted>("discuss_start", { project, target, fresh, token }),
+  discussSend: (token, text, id) => call<void>("discuss_send", { token, text, id }),
+  discussInterrupt: (token) => call<void>("discuss_interrupt", { token }),
+  discussEnd: (token) => call<void>("discuss_end", { token }),
+  discussList: () => call<LiveDiscussion[]>("discuss_list"),
+  discussHistory: (project, target) => call("discuss_history", { project, target }),
+  claudeInfo: () => call<ClaudeInfo>("claude_info"),
+  claudePrepare: () => call<ClaudeInfo>("claude_prepare"),
+  pickRequirementFile: () => call<RequirementFile | null>("pick_requirement_file"),
   async watch(project, onChange) {
     const unlisten = await listen<{ project: string }>("project-changed", (e) => {
       if (e.payload.project === project) onChange();

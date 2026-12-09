@@ -1388,3 +1388,145 @@ pre.plist {
   font-size: 11.5px;
   white-space: pre;
 }
+
+/* ---------- 第四批：讨论、草稿、改动标记 ---------- */
+
+.discussion {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.discussion.read-only h2::after {
+  content: "只读";
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.bubble {
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble.you {
+  align-self: flex-end;
+  background: var(--accent-bg);
+}
+
+.bubble.you.pending {
+  opacity: 0.7;
+}
+
+.bubble.ai {
+  align-self: flex-start;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+
+.bubble.tool,
+.bubble.note {
+  align-self: stretch;
+  max-width: none;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bubble.error {
+  align-self: stretch;
+  max-width: none;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.discussion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.discussion-actions .facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.doc-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ai-changed {
+  position: relative;
+  margin-left: -12px;
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+  background: linear-gradient(90deg, var(--accent-bg), transparent 70%);
+}
+
+.ai-changed-tag {
+  display: inline-block;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-dark);
+}
+
+.gate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gate-list .why {
+  margin-left: 22px;
+}
+
+.draft-source {
+  display: flex;
+  gap: 8px;
+}
+
+.claude-command,
+.isolation-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.command-text {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

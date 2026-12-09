@@ -14,7 +14,7 @@
       "value": [
         {
           "name": "you",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIm3a9UlB1sYySvSKzCvvABqHMMTGPohuLEkSmn17akG you@laptop",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPyGE9DqT9q6z61glgAHkxy1rUISV0jdchFwg8eGJkwg you@laptop",
           "can": [
             "all"
           ]
@@ -32,6 +32,18 @@
     "commands.test": {
       "what": "项目的测试命令",
       "value": "pytest -q",
+      "trunk": null,
+      "same": null
+    },
+    "isolation.mode": {
+      "what": "操作系统级的隔离用不上时（required：不运行；warn：照常运行，写明没有隔离）",
+      "value": "required",
+      "trunk": null,
+      "same": null
+    },
+    "isolation.session.replace_claude_sandbox": {
+      "what": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替",
+      "value": false,
       "trunk": null,
       "same": null
     }

@@ -16,9 +16,11 @@
 - CHG-0006 需求批准后被人暂缓
 - CHG-0007 建了之后被人废弃
 - 一条用户反馈 → triager 整理成候选 → planner 起草好需求文档（新需求建议）
-- 一份本机草稿 D-0001
+- 一份本机草稿 D-0001，和 AI（假的讨论 agent，client/scripts/fake_discuss.py）聊过一轮：需求文档写好了，可以交给引擎
+- CHG-0002 上也聊过一轮（假 agent 只回话，不改文档）
 
 然后在项目里运行 client/src/mock/fixtures 用到的只读命令，输出写进那个目录（项目的绝对路径换成 /demo/textkit）。
+两次讨论的输出（引擎的讨论记录里第一轮的那几行）存成 discuss-<对象>.json，浏览器预览里回放，标明是模拟的。
 
 接入项目和设置页（第三批）的样例另外存（connect-*.json、config-get.json、doctor-signing.json）：在一个临时的新仓库里照工作台的
 写法走一遍接入（init --check、init、登记审批人、填命令、签名自检、隔离自检），路径换成 /demo/new-project。只重新存这一部分：
@@ -129,6 +131,45 @@ def build(root: Path) -> None:
             break
     # 9. 本机草稿
     b.aipm("draft", "new", "--title", "导出词频统计为 CSV", "--lane", "minor", "--reason", "只加一个导出函数，不改已有接口", "--by", b.by)
+    # 10. 和 AI 讨论（假的讨论 agent）：草稿上聊一轮（它把需求文档写好），CHG-0002 上聊一轮（只回话）
+    use_fake_discussion(root)
+    discuss(root, "D-0001", "运营同事想把词频统计放进表格里做图，现在只能在终端里看、手工抄。希望能导出成 CSV。")
+    discuss(root, "CHG-0002", "上限为什么定在 1 万条？")
+
+
+FAKE_DISCUSS = REPO / "client" / "scripts" / "fake_discuss.py"
+
+
+def use_fake_discussion(root: Path) -> None:
+    """讨论用假的 agent（agents.discussion.command；引擎要求命令带 hook 的设置文件 AIPM_CLAUDE_SETTINGS）。"""
+    config = root / "aipm.yaml"
+    text = config.read_text(encoding="utf-8")
+    cmd = f'FAKE_DISCUSS_PAUSE=0.05 {sys.executable} {FAKE_DISCUSS} --settings "$AIPM_CLAUDE_SETTINGS" $AIPM_SESSION_ARGS'
+    old = '  discussion:\n    command: ""'
+    if old not in text:
+        raise SystemExit("aipm.yaml 里找不到 agents.discussion.command，脚本需要更新")
+    config.write_text(text.replace(old, f"  discussion:\n    command: {json.dumps(cmd)}", 1), encoding="utf-8")
+
+
+def discuss(root: Path, target: str, words: str) -> None:
+    """照工作台的写法开一次讨论：aipm discuss <对象> --json，发一句话，这一轮结束后发 end。"""
+    env = {"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
+    p = subprocess.Popen([sys.executable, "-m", "aipm", "discuss", target, "--json"], cwd=root, env=env, text=True,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert p.stdin and p.stdout
+    p.stdin.write(json.dumps({"type": "message", "text": words, "id": "c1"}, ensure_ascii=False) + "\n")
+    p.stdin.flush()
+    for line in p.stdout:
+        event = json.loads(line)
+        if event["type"] in ("refused", "closed"):
+            raise SystemExit(f"讨论 {target} 没开成：{line}")
+        if event["type"] == "turn_done":
+            break
+    p.stdin.write('{"type":"end"}\n')
+    p.stdin.close()
+    p.stdout.read()
+    if p.wait(timeout=60) != 0:
+        raise SystemExit(f"讨论 {target} 退出码 {p.returncode}：{p.stderr.read()[-400:] if p.stderr else ''}")
 
 
 def runner(root: Path, extra_env: dict | None = None):
@@ -218,6 +259,19 @@ def capture(root: Path) -> None:
         if intent.is_file():
             docs[str(intent.relative_to(root))] = intent.read_text(encoding="utf-8")
     files["files.json"] = docs
+    # 草稿：内容和核对结果；交给引擎时改通道要先按那个通道核对
+    for d in files["draft-list.json"]["drafts"]:  # type: ignore[index]
+        files[f"draft-show-{d['id']}.json"] = run("draft", "show", d["id"])
+        for lane in ("minor", "feature", "critical"):
+            files[f"draft-check-{d['id']}-{lane}.json"] = run("draft", "check", d["id"], "--lane", lane)
+    # 讨论：引擎的讨论记录里第一次讨论的 opened 和第一轮（accepted 到 turn_done），浏览器预览里回放
+    for rec in sorted((root / ".aipm" / "agents" / "discussions").glob("*.jsonl")):
+        lines = [json.loads(x) for x in rec.read_text(encoding="utf-8").splitlines() if x.strip()]
+        out = [{k: v for k, v in x.items() if k != "dir"} for x in lines if x.get("dir") == "out"]
+        opened = next(x for x in out if x["type"] == "opened")
+        start = next(i for i, x in enumerate(out) if x["type"] == "accepted")
+        end = next(i for i, x in enumerate(out) if x["type"] == "turn_done")
+        files[f"discuss-{rec.stem}.json"] = {"opened": opened, "turn": out[start:end + 1]}
     files.update(capture_settings(root))
     for name, obj in files.items():
         (OUT / name).write_text(clean(obj), encoding="utf-8")

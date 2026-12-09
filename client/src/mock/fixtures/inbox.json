@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-09T13:20:09Z",
+  "at": "2026-12-09T15:17:53Z",
   "items": [
     {
       "type": "approval",
@@ -10,8 +10,8 @@
       "lane": "feature",
       "stage": "design",
       "state": "awaiting_approval",
-      "since": "2026-12-09T13:19:57Z",
-      "waiting_seconds": 12,
+      "since": "2026-12-09T15:17:39Z",
+      "waiting_seconds": 14,
       "commands": [
         "aipm check --change CHG-0002",
         "aipm approve --change CHG-0002（要签名）",
@@ -30,11 +30,11 @@
       },
       "discussion": null,
       "discuss": {
-        "allowed": false,
+        "allowed": true,
         "role": "designer",
         "stage": "design",
         "read_only": false,
-        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+        "reason": null
       }
     },
     {
@@ -46,8 +46,8 @@
       "lane": "feature",
       "stage": "plan",
       "state": "awaiting_approval",
-      "since": "2026-12-09T13:20:03Z",
-      "waiting_seconds": 6,
+      "since": "2026-12-09T15:17:44Z",
+      "waiting_seconds": 9,
       "commands": [
         "aipm check --change CHG-0005",
         "aipm approve --change CHG-0005（要签名）",
@@ -66,11 +66,11 @@
       },
       "discussion": null,
       "discuss": {
-        "allowed": false,
+        "allowed": true,
         "role": "planner",
         "stage": "plan",
         "read_only": false,
-        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+        "reason": null
       }
     },
     {
@@ -82,8 +82,8 @@
       "lane": "feature",
       "stage": "design",
       "state": "blocked",
-      "since": "2026-12-09T13:20:00Z",
-      "waiting_seconds": 9,
+      "since": "2026-12-09T15:17:42Z",
+      "waiting_seconds": 11,
       "commands": [
         "aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答不是批准。要改方案的，回答“这需要改方案”，让角色改提变更请求）"
       ],
@@ -97,11 +97,11 @@
       },
       "discussion": null,
       "discuss": {
-        "allowed": false,
+        "allowed": true,
         "role": "designer",
         "stage": "design",
         "read_only": false,
-        "reason": "讨论用的启动命令没有用 --settings \"$AIPM_CLAUDE_SETTINGS\"：会话不受引擎的写入、Bash、读文件守卫约束（讨论会改等审批的文档，不带守卫不开）"
+        "reason": null
       }
     },
     {
@@ -113,8 +113,8 @@
       "lane": null,
       "stage": null,
       "state": null,
-      "since": "2026-12-09T13:20:07Z",
-      "waiting_seconds": 2,
+      "since": "2026-12-09T15:17:49Z",
+      "waiting_seconds": 4,
       "commands": [
         "aipm candidate show CAND-0001",
         "aipm candidate approve CAND-0001（要签名）",
@@ -165,9 +165,9 @@
     "running": false,
     "current": null,
     "last": {
-      "pid": 27945,
-      "started_at": "2026-12-09T13:20:07Z",
-      "ended_at": "2026-12-09T13:20:08Z",
+      "pid": 65003,
+      "started_at": "2026-12-09T15:17:49Z",
+      "ended_at": "2026-12-09T15:17:50Z",
       "exit_code": 0,
       "ok": true,
       "rounds": 1,

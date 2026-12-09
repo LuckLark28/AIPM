@@ -7,8 +7,10 @@ import type { DoctorIsolation } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useSetupData } from "../hooks/useSetupData";
 import { configStep, envStep, folderView, gitLine, isolationLine, pendingView, RELEASE_LINE, scheduleTone, setupArgv, signingLine } from "../model/setup";
+import ClaudeCommand from "./setup/ClaudeCommand";
 import ConfigRows from "./setup/ConfigRows";
 import EnvChecks from "./setup/EnvChecks";
+import IsolationSwitches from "./setup/IsolationSwitches";
 import MyKey from "./setup/MyKey";
 import { ErrorLine, ResultBox, StepCard } from "./setup/parts";
 import Schedule from "./setup/Schedule";
@@ -142,7 +144,9 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
                   <MyKey engine={engine} cfg={data.cfg} signing={data.signing} keyInfo={data.key} actions={actions} onChanged={data.reload} connect />
                 </div>
               </div>
-              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["agents.command", "commands.test"]} />}
+              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["agents.command"]} />}
+              {data.cfg && <ClaudeCommand engine={engine} cfg={data.cfg} actions={actions} onChanged={data.reload} />}
+              {data.cfg && <ConfigRows cfg={data.cfg} actions={actions} onChanged={data.reload} keys={["commands.test"]} />}
               {pending && <p className="small tone-warn">{pending.text}</p>}
             </>
           )}
@@ -150,18 +154,28 @@ export default function ConnectProject({ engine, path, onOpen, onBack, onPickAno
 
         <StepCard title="3. 环境检查" status={showLater ? env.text : "接入之后检查"} tone={showLater ? env.tone : "muted"}>
           {showLater ? (
-            <EnvChecks
-              check={data.check}
-              signing={data.signing}
-              keyInfo={data.key}
-              isolation={isolation}
-              isolationScope={actions.state("doctor:isolation")}
-              onIsolation={() => void runIsolation()}
-              onDismissIsolation={() => actions.dismiss("doctor:isolation")}
-              onRecheck={data.reload}
-            />
+            <>
+              {data.cfg && (
+                <div className="config-row">
+                  <span className="config-label">隔离</span>
+                  <div className="config-value">
+                    <IsolationSwitches cfg={data.cfg} actions={actions} onChanged={data.reload} />
+                  </div>
+                </div>
+              )}
+              <EnvChecks
+                check={data.check}
+                signing={data.signing}
+                keyInfo={data.key}
+                isolation={isolation}
+                isolationScope={actions.state("doctor:isolation")}
+                onIsolation={() => void runIsolation()}
+                onDismissIsolation={() => actions.dismiss("doctor:isolation")}
+                onRecheck={data.reload}
+              />
+            </>
           ) : (
-            <p className="small muted">Git 和签名、AI 会话的隔离自检、发布凭据。</p>
+            <p className="small muted">Git 和签名、隔离的设置和自检、发布凭据。</p>
           )}
         </StepCard>
 

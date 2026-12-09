@@ -5,23 +5,23 @@
   "results": [
     {
       "purpose": "check",
-      "at": "2026-12-09T14:18:55Z",
+      "at": "2026-12-09T15:18:01Z",
       "ok": false,
       "items": [],
       "mechanism": null,
       "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
       "preview": false,
-      "key": "d91584a0ece9afcfc4f47160b4eb3ae261c0b3ee3c00854861465d97d98d609f"
+      "key": "1e7b46c99fe47c7b962066cde524f23505b814fb069fd375843263ff3af501b0"
     },
     {
       "purpose": "session",
-      "at": "2026-12-09T14:18:55Z",
+      "at": "2026-12-09T15:18:01Z",
       "ok": false,
       "items": [],
       "mechanism": null,
       "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
       "preview": false,
-      "key": "8f4980039f5b9b2c0e0e096f5f9b0f0fdb95e40c7d140e25f6e15f2416959ff9"
+      "key": "8501526a6f732de256cac4bbd36d20efa057d674eeec7adaaa40cd2dd7f4f51c"
     }
   ],
   "claude_sandbox": [

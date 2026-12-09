@@ -1,0 +1,46 @@
+{
+  "draft": "D-0001",
+  "ready": false,
+  "gates": [
+    {
+      "id": "P1",
+      "title": "intent.md 四个必答问题有内容",
+      "status": "fail",
+      "messages": [
+        "小节“解决谁的问题”（@who）缺失或没有实质内容",
+        "小节“核心价值”（@value）缺失或没有实质内容",
+        "小节“最小场景”（@scenario）缺失或没有实质内容"
+      ]
+    },
+    {
+      "id": "P2",
+      "title": "每条成功标准可度量，或说明了为何不可度量",
+      "status": "fail",
+      "messages": [
+        "SC-1 不可度量，必须在 trace.yaml 里写明 evaluation.by（谁来评估）和 evaluation.when（什么时候评估）"
+      ]
+    },
+    {
+      "id": "P3",
+      "title": "intent.md 有“假设”和“待定问题”两节",
+      "status": "pass",
+      "messages": []
+    }
+  ],
+  "structure": [],
+  "lane": {
+    "lane": "critical",
+    "holds": true,
+    "would_become": null,
+    "unconfirmed": [],
+    "why": null
+  },
+  "open_questions": {
+    "count": 0,
+    "items": []
+  },
+  "problems": [
+    "P1 intent.md 四个必答问题有内容：小节“解决谁的问题”（@who）缺失或没有实质内容；小节“核心价值”（@value）缺失或没有实质内容；小节“最小场景”（@scenario）缺失或没有实质内容",
+    "P2 每条成功标准可度量，或说明了为何不可度量：SC-1 不可度量，必须在 trace.yaml 里写明 evaluation.by（谁来评估）和 evaluation.when（什么时候评估）"
+  ]
+}

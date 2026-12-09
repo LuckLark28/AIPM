@@ -1,5 +1,5 @@
 """项目配置的读写（03-workbench.md 第 2 节、9.12；规则见 02-engine.md 27.4）：aipm.yaml 里的主干分支、审批人、
-Agent 启动命令、项目的测试命令。
+Agent 启动命令、项目的测试命令，和操作系统级隔离的两个开关（isolation.mode、isolation.session.replace_claude_sandbox）。
 
 - 读（read）：主检出里这份文件的值（本机的引擎现在就按它运行），和主干上提交了的那一份（CI、发布作业、别的机器从主干的检出读），
   两边不一样的列出来：改动要提交到主干才在那些地方生效，审批人的改动照样走主干的评审（15.5）。
@@ -25,9 +25,15 @@ import yaml
 from . import signing
 from .repo import STAGES, AipmError, Project, git, git_show, parse_yaml
 
-KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test")
-SCALARS = ("base_branch", "agents.command", "commands.test")
-WHAT = {"base_branch": "主干分支", "approvals.approvers": "审批人", "agents.command": "Agent 启动命令", "commands.test": "项目的测试命令"}
+KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
+        "isolation.session.replace_claude_sandbox")
+SCALARS = ("base_branch", "agents.command", "commands.test", "isolation.mode", "isolation.session.replace_claude_sandbox")
+WHAT = {"base_branch": "主干分支", "approvals.approvers": "审批人", "agents.command": "Agent 启动命令", "commands.test": "项目的测试命令",
+        "isolation.mode": "操作系统级的隔离用不上时（required：不运行；warn：照常运行，写明没有隔离）",
+        "isolation.session.replace_claude_sandbox": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替"}
+# 只能取这几个值的项（isolation.py 的 MODES 和 replace_claude_sandbox 的 true/false）。true/false 写成 YAML 的布尔值
+CHOICES = {"isolation.mode": ("required", "warn"), "isolation.session.replace_claude_sandbox": ("true", "false")}
+BOOLEANS = ("isolation.session.replace_claude_sandbox",)
 KEY_TYPES = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
              "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
 FIELDS = ("name", "key", "can", "forge")
@@ -287,8 +293,11 @@ def _scan_value(rest: str) -> tuple[int, int, str]:
     return i, end, tail
 
 
-def scalar_text(value: str) -> str:
-    """一行的 YAML 标量：解析回来就是原样的字符串、又只有安全的字符时不加引号，否则写成 JSON 的双引号字符串（YAML 认）。"""
+def scalar_text(value: str | bool) -> str:
+    """一行的 YAML 标量：解析回来就是原样的字符串、又只有安全的字符时不加引号，否则写成 JSON 的双引号字符串（YAML 认）。
+    布尔值写成 true、false。"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if _PLAIN.match(value):
         try:
             if yaml.safe_load(value) == value:
@@ -370,53 +379,49 @@ def _scalar_line(line: str, n: int, key: str, value_text: str) -> str:
     return prefix + rest[:start] + value_text + tail + _eol(line)
 
 
-def set_scalar(text: str, key: str, value: str) -> str:
-    """把 key（base_branch、agents.command、commands.test）改成 value：只替换那一行（没有这个键时加一行），核对后返回新文本。"""
+def set_scalar(text: str, key: str, value: str | bool) -> str:
+    """把 key（base_branch、agents.command、isolation.session.replace_claude_sandbox……，用点分开的几层）改成 value：
+    只替换那一行；没有这个键时在它上一层的那一节末尾加上（上一层也没有时连同上一层一起加），核对后返回新文本。"""
     old = parse_yaml(text) or {}
     if not isinstance(old, dict):
         raise Unsupported("aipm.yaml 的内容不是一个映射，没法改。")
     lines = _lines(text)
     parts = key.split(".")
     vt = scalar_text(value)
-    if len(parts) == 1:
-        i = _find_key(lines, parts[0], 0, len(lines), 0)
-        if i is None:
-            new_lines = lines + ([] if not lines or lines[-1].endswith("\n") else ["\n"]) + [f"{parts[0]}: {vt}\n"]
-            line_no = len(new_lines)
-        else:
-            _no_continuation(lines, i, 0, key)
-            new_lines = lines[:i] + [_scalar_line(lines[i], i, parts[0], vt)] + lines[i + 1:]
-            line_no = i + 1
-    else:
-        parent, child = parts
-        p = _find_key(lines, parent, 0, len(lines), 0)
-        if p is None:
-            new_lines = lines + ([] if not lines or lines[-1].endswith("\n") else ["\n"]) + [f"{parent}:\n", f"  {child}: {vt}\n"]
-            line_no = len(new_lines)
-        else:
-            _, _, prest = _parse_key(lines[p])
-            if prest.strip() and not prest.strip().startswith("#"):
-                raise Unsupported(f"aipm.yaml 第 {p + 1} 行的 {parent} 写成了一行（{prest.strip()[:30]}），引擎没法只改其中的 {child}。请手工改。")
-            end = _block_end(lines, p, 0)
-            indent = _child_indent(lines, p, end, 0)
-            c = _find_key(lines, child, p + 1, end, indent)
-            if c is None:
-                new_lines = lines[:end] + [" " * indent + f"{child}: {vt}\n"] + lines[end:]
-                line_no = end + 1
+    start, end, indent = 0, len(lines), 0  # 在哪几行里找这一层的键，这一层的缩进
+    for depth, part in enumerate(parts):
+        i = _find_key(lines, part, start, end, indent)
+        if i is None:  # 这一层没有：把剩下的几层一起加上
+            rest = parts[depth:]
+            block = [" " * (indent + 2 * k) + (f"{name}: {vt}\n" if k == len(rest) - 1 else f"{name}:\n") for k, name in enumerate(rest)]
+            if depth == 0:
+                new_lines = lines + ([] if not lines or lines[-1].endswith("\n") else ["\n"]) + block
+                line_no = len(new_lines)
             else:
-                _no_continuation(lines, c, indent, key)
-                new_lines = lines[:c] + [_scalar_line(lines[c], c, child, vt)] + lines[c + 1:]
-                line_no = c + 1
+                new_lines = lines[:end] + block + lines[end:]
+                line_no = end + len(block)
+            break
+        if depth == len(parts) - 1:
+            _no_continuation(lines, i, indent, key)
+            new_lines = lines[:i] + [_scalar_line(lines[i], i, part, vt)] + lines[i + 1:]
+            line_no = i + 1
+            break
+        _, _, prest = _parse_key(lines[i])
+        if prest.strip() and not prest.strip().startswith("#"):
+            raise Unsupported(f"aipm.yaml 第 {i + 1} 行的 {part} 写成了一行（{prest.strip()[:30]}），引擎没法只改其中的 "
+                              f"{'.'.join(parts[depth + 1:])}。请手工改。")
+        block_end = _block_end(lines, i, indent)
+        start, end, indent = i + 1, block_end, _child_indent(lines, i, block_end, indent)
     new_text = "".join(new_lines)
     expect = copy.deepcopy(old)
-    if len(parts) == 1:
-        expect[parts[0]] = value
-    else:
-        if not isinstance(expect.get(parts[0]), dict):
-            if expect.get(parts[0]) is not None:
-                raise Unsupported(f"aipm.yaml 里的 {parts[0]} 不是一个映射，没法改其中的 {parts[1]}。请手工改。")
-            expect[parts[0]] = {}
-        expect[parts[0]][parts[1]] = value
+    cur = expect
+    for depth, part in enumerate(parts[:-1]):
+        if not isinstance(cur.get(part), dict):
+            if cur.get(part) is not None:
+                raise Unsupported(f"aipm.yaml 里的 {'.'.join(parts[:depth + 1])} 不是一个映射，没法改其中的 {parts[-1]}。请手工改。")
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = value
     _verify(text, new_text, expect, line_no, key)
     return new_text
 
@@ -674,13 +679,26 @@ def write(project: Project, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def set_value(project: Project, key: str, value: str) -> tuple[object, str]:
+def check_choice(key: str, value) -> str | bool:
+    """只能取几个值的项（CHOICES）。true、false 的返回布尔值。"""
+    text = str(value or "").strip()
+    if text not in CHOICES[key]:
+        raise AipmError(f"{key} 只能是 {' 或 '.join(CHOICES[key])}，不是 {text or '（空）'}。")
+    return text == "true" if key in BOOLEANS else text
+
+
+def set_value(project: Project, key: str, value: str) -> tuple[object, str | bool]:
     """改一项（不是审批人）。返回（原来的值，新值）。"""
     if key not in SCALARS:
         if key == "approvals.approvers":
             raise AipmError("审批人用 aipm config approver add / update / remove 改。")
         raise AipmError(f"不认识的键 {key}。能改的是：{'、'.join(SCALARS)}；审批人用 aipm config approver。")
-    new = check_base_branch(project, value) if key == "base_branch" else check_command(key, value)
+    if key == "base_branch":
+        new = check_base_branch(project, value)
+    elif key in CHOICES:
+        new = check_choice(key, value)
+    else:
+        new = check_command(key, value)
     text = _read_text(project)
     old = _get(parse_yaml(text) or {}, key)
     if old == new:

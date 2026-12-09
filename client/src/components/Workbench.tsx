@@ -4,15 +4,18 @@ import { errorText, type EngineApi } from "../engine/api";
 import type { History } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
+import { say, useDiscussion } from "../hooks/useDiscussion";
 import { useProjectData } from "../hooks/useProjectData";
 import { dispatcherView } from "../model/dispatcher";
 import { buildGroups } from "../model/groups";
 import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, type Tab, type TabRef, type TabsState } from "../model/tabs";
 import CandidatesView from "./CandidatesView";
 import ChangeView from "./ChangeView";
+import DiscussionPane from "./DiscussionPane";
 import DraftView from "./DraftView";
 import ItemView from "./ItemView";
 import LeftColumn from "./LeftColumn";
+import NewDraftDialog, { type NewDraft } from "./NewDraftDialog";
 import RightColumn from "./RightColumn";
 import SettingsView from "./SettingsView";
 import TabBar from "./TabBar";
@@ -44,6 +47,29 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
   const dispatcher = dispatcherView(data.inbox?.dispatcher, data.inbox?.at ?? new Date().toISOString(), task.value);
   const tab = activeTab(tabs);
   const changeId = tab?.ref.kind === "change" ? tab.ref.id : null;
+  const draftId = tab?.ref.kind === "draft" ? tab.ref.id : null;
+  const activeChange = changeId ? data.changes.find((c) => c.change_id === changeId) ?? null : null;
+  const discussion = useDiscussion(engine, project, changeId ?? draftId);
+  const [focus, setFocus] = useState(0);
+  const [newDraft, setNewDraft] = useState(false);
+
+  /** 点了“先和 AI 讨论”“接着和 AI 聊”：展开右栏，光标放进输入框 */
+  function openDiscussion() {
+    setCollapsed(false);
+    setFocus((n) => n + 1);
+  }
+
+  async function createDraft(d: NewDraft) {
+    const out = await actions.run("new-draft", "新建草稿", d.args);
+    const id = out?.ok ? String(out.output.draft?.id ?? "") : "";
+    if (!id) return; // 引擎的原话显示在对话框里
+    setNewDraft(false);
+    actions.dismiss("new-draft");
+    await data.refresh();
+    setTabs((t) => openTab(t, { kind: "draft", id }));
+    openDiscussion();
+    await say(engine, project, id, d.first);
+  }
 
   // 打开第一件等你处理的事，省一次点击
   useEffect(() => {
@@ -84,12 +110,31 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
           version={data.version}
           actions={actions}
           onReview={(s) => setTabs((x) => setReview(x, t.key, s))}
+          discussion={discussion}
+          onDiscuss={openDiscussion}
         />
       );
     }
     if (r.kind === "draft") {
       const draft = data.drafts.find((d) => d.id === r.id);
-      return draft ? <DraftView engine={engine} project={project} draft={draft} version={data.version} /> : <div className="placeholder">草稿 {r.id} 已经不在了。</div>;
+      return draft ? (
+        <DraftView
+          key={t.key}
+          engine={engine}
+          project={project}
+          draft={draft}
+          version={data.version}
+          actions={actions}
+          discussion={discussion}
+          onDiscuss={openDiscussion}
+          onCreated={(cid) => {
+            void data.refresh().then(() => setTabs((x) => openTab(closeTab(x, t.key), { kind: "change", id: cid })));
+          }}
+          onDiscarded={() => setTabs((x) => closeTab(x, t.key))}
+        />
+      ) : (
+        <div className="placeholder">草稿 {r.id} 已经不在了（交给了引擎，或者丢弃了）。</div>
+      );
     }
     if (r.kind === "candidates") return <CandidatesView items={items} />;
     if (r.kind === "settings") return <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} />;
@@ -107,6 +152,7 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         dispatcher={dispatcher}
         onOpen={(ref) => setTabs((t) => openTab(t, ref))}
         onSwitchProject={onSwitchProject}
+        onNew={() => setNewDraft(true)}
       />
       <main className="middle">
         {engine.mode === "mock" && (
@@ -140,8 +186,33 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
         onToggle={() => setCollapsed(!collapsed)}
         events={history.value}
         hasChange={!!changeId}
+        isDraft={!!draftId}
         error={history.error ? errorText(history.error) : null}
+        discussion={
+          (draftId && data.drafts.some((d) => d.id === draftId)) || (activeChange && (activeChange.discuss || discussion.state.entries.length > 0)) ? (
+            <DiscussionPane
+              key={draftId ?? changeId}
+              kind={draftId ? "draft" : "change"}
+              target={(draftId ?? changeId) as string}
+              discussion={discussion}
+              offer={activeChange?.discuss ?? null}
+              focus={focus}
+              mock={engine.mode === "mock"}
+            />
+          ) : null
+        }
       />
+      {newDraft && (
+        <NewDraftDialog
+          engine={engine}
+          scope={actions.state("new-draft")}
+          onCreate={(d) => void createDraft(d)}
+          onCancel={() => {
+            setNewDraft(false);
+            actions.dismiss("new-draft");
+          }}
+        />
+      )}
     </div>
   );
 }

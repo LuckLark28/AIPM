@@ -55,7 +55,8 @@ def state_commits(ws) -> str:
 
 def test_get_shows_the_file_and_the_trunk_values(dev):
     data = get(dev)
-    assert set(data["items"]) == {"base_branch", "approvals.approvers", "agents.command", "commands.test"}
+    assert set(data["items"]) == {"base_branch", "approvals.approvers", "agents.command", "commands.test", "isolation.mode",
+                                  "isolation.session.replace_claude_sandbox"}
     assert data["base_branch"] == "main" and data["trunk_problem"] is None and data["pending"] == []
     item = data["items"]["base_branch"]
     assert item == {"what": "主干分支", "value": "main", "trunk": "main", "same": True}
@@ -174,6 +175,86 @@ def test_unsupported_layouts_are_refused_with_the_line_and_the_file_is_untouched
     flow = original.replace("commands:\n  test:", "commands: {test: x}\nold_commands:\n  test:", 1)
     path.write_text(flow, encoding="utf-8")
     code, out = ws.run("config", "set", "commands.test", "make test")
+    assert code == 2 and "手工改" in out and text(ws) == flow
+
+
+# ---------- 隔离的两个开关（工作台的接入和设置页，03-workbench.md 第 2 节） ----------
+
+def template_isolation() -> str:
+    """模板里的 isolation 这一节（测试的项目在 init 之后去掉了它，见 conftest）。"""
+    import re
+    from aipm.repo import resource_root
+    template = (resource_root() / "templates" / "config" / "aipm.yaml").read_text(encoding="utf-8")
+    return re.search(r"^isolation:\n(?:[ ]+.*\n)*", template, flags=re.M).group(0)
+
+
+def with_isolation(ws) -> str:
+    path = ws.root / "aipm.yaml"
+    path.write_text(text(ws) + "\n" + template_isolation(), encoding="utf-8")
+    return text(ws)
+
+
+def test_isolation_switches_change_only_their_line_and_are_read_back(ws):
+    from aipm import isolation
+    assert get(ws)["items"]["isolation.mode"]["value"] is None  # 没有这一节的旧项目
+    before = with_isolation(ws)
+    assert get(ws)["items"]["isolation.mode"]["value"] == "required"
+    assert get(ws)["items"]["isolation.session.replace_claude_sandbox"]["value"] is False
+    code, out = ws.run("config", "set", "isolation.session.replace_claude_sandbox", "true", "--json")
+    assert code == 0, out
+    data = json.loads(out)
+    assert data["changed"] is True and data["old"] is False and data["value"] is True
+    removed, added = changed_lines(before, text(ws))
+    assert removed == ["    replace_claude_sandbox: false"] and added == ["    replace_claude_sandbox: true"]
+    assert isolation.settings(Project(ws.root))["session_replace_sandbox"] is True
+    assert ws.run("config", "set", "isolation.mode", "warn")[0] == 0
+    assert isolation.settings(Project(ws.root))["mode"] == "warn"
+    removed, added = changed_lines(before, text(ws))
+    assert sorted(added) == ["    replace_claude_sandbox: true", "  mode: warn"]
+    parsed = yaml.safe_load(before)
+    parsed["isolation"]["mode"], parsed["isolation"]["session"]["replace_claude_sandbox"] = "warn", True
+    assert yaml.safe_load(text(ws)) == parsed  # 别的一字没变
+    code, out = ws.run("config", "set", "isolation.session.replace_claude_sandbox", "true", "--json")
+    assert code == 0 and json.loads(out)["changed"] is False
+
+
+@pytest.mark.parametrize("key, value", [("isolation.mode", "off"), ("isolation.mode", ""), ("isolation.session.replace_claude_sandbox", "yes"),
+                                        ("isolation.session.replace_claude_sandbox", "True")])
+def test_isolation_switches_take_only_their_values(ws, key, value):
+    before = text(ws)
+    code, out = ws.run("config", "set", key, value)
+    assert code == 2 and "只能是" in out and text(ws) == before
+
+
+def test_isolation_keys_that_are_missing_are_added_at_the_right_depth(ws):
+    path = ws.root / "aipm.yaml"
+    old_project = text(ws)
+    original = with_isolation(ws)
+    no_switch = "\n".join(l for l in original.splitlines() if not l.startswith("    replace_claude_sandbox:")) + "\n"
+    path.write_text(no_switch, encoding="utf-8")
+    assert ws.run("config", "set", "isolation.session.replace_claude_sandbox", "true")[0] == 0
+    removed, added = changed_lines(no_switch, text(ws))
+    assert removed == [] and added == ["    replace_claude_sandbox: true"]
+    assert yaml.safe_load(text(ws))["isolation"]["session"]["replace_claude_sandbox"] is True
+    # 旧项目没有 isolation 这一节：连同上面几层一起加在文件末尾
+    data = yaml.safe_load(old_project)
+    assert "isolation" not in data
+    path.write_text(old_project, encoding="utf-8")
+    assert ws.run("config", "set", "isolation.session.replace_claude_sandbox", "false")[0] == 0
+    removed, added = changed_lines(old_project, text(ws))
+    assert removed == [] and added == ["isolation:", "  session:", "    replace_claude_sandbox: false"]
+    assert ws.run("config", "set", "isolation.mode", "required")[0] == 0
+    got = yaml.safe_load(text(ws))
+    assert got["isolation"] == {"session": {"replace_claude_sandbox": False}, "mode": "required"}
+    del got["isolation"]
+    assert got == data
+
+
+def test_a_one_line_section_is_refused_for_a_nested_key(ws):
+    path = ws.root / "aipm.yaml"
+    flow = text(ws) + "isolation: {mode: required, session: {replace_claude_sandbox: false}}\n"
+    path.write_text(flow, encoding="utf-8")
+    code, out = ws.run("config", "set", "isolation.session.replace_claude_sandbox", "true")
     assert code == 2 and "手工改" in out and text(ws) == flow
 
 

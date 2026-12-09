@@ -13,6 +13,7 @@ interface Props {
   dispatcher: DispatcherView;
   onOpen: (ref: TabRef) => void;
   onSwitchProject: () => void;
+  onNew: () => void;
 }
 
 const SETTINGS: TabRef = { kind: "settings" };
@@ -43,14 +44,14 @@ function Archive({ label, list, activeKey, onOpen, sub }: { label: string; list:
   );
 }
 
-export default function LeftColumn({ projectName, groups, activeKey, dispatcher, onOpen, onSwitchProject }: Props) {
+export default function LeftColumn({ projectName, groups, activeKey, dispatcher, onOpen, onSwitchProject, onNew }: Props) {
   const isActive = (e: ListEntry) => activeKey === tabKey(e.ref);
   return (
     <nav className="left" aria-label="需求列表">
       <button className="project" onClick={onSwitchProject} title="回到项目选择">
         {projectName} <span>切换项目</span>
       </button>
-      <button className="btn primary" disabled title={NEXT_BATCH} style={{ width: "100%" }}>
+      <button className="btn primary" onClick={onNew} style={{ width: "100%" }}>
         ＋ 新建需求
       </button>
 

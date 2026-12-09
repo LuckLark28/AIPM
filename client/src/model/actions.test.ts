@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActOutcome } from "../engine/types";
-import { argv, CR_ACCEPT_REASON, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, RESUME_REASON, resultView } from "./actions";
+import { argv, CR_ACCEPT_REASON, dialogArgs, dialogFor, draftArgv, NEEDS_PLAN_CHANGE, regressTargets, RESUME_REASON, resultView } from "./actions";
 import { change } from "./fixtures";
 
 // 参数的写法要和命令层的写命令白名单（src-tauri/core/src/engine.rs 的 WRITE）一致：那边的测试用的是同样的几种
@@ -86,5 +86,35 @@ describe("做完之后", () => {
     const late = resultView(argv.cancel("CHG-0004", "x"), out({ exit_code: 4, unpushed: true, stderr: "连不上远端" }));
     expect(late.tone).toBe("warn");
     expect(late.lines[0]).toMatch(/还没推到远端.*连不上远端/);
+  });
+});
+
+describe("新建需求、草稿、交给引擎（第四批）", () => {
+  it("参数和命令层的白名单一致", () => {
+    expect(draftArgv.create("  导出 CSV ", "feature")).toEqual(["draft", "new", "--title", "导出 CSV", "--lane", "feature"]);
+    expect(draftArgv.create(" ", "feature")).toBeNull();
+    expect(draftArgv.create("a\nb", "minor")).toBeNull();
+    expect(draftArgv.create("字".repeat(201), "minor")).toBeNull();
+    expect(draftArgv.discard("D-0001")).toEqual(["draft", "discard", "D-0001"]);
+    expect(draftArgv.check("D-0001", "critical")).toEqual(["draft", "check", "D-0001", "--lane", "critical"]);
+    expect(draftArgv.handIn("D-0001")).toEqual(["new", "--draft", "D-0001"]);
+    expect(draftArgv.handIn("D-0001", { lane: "critical", reason: " 涉及支付 " })).toEqual(["new", "--draft", "D-0001", "--lane", "critical", "--reason", "涉及支付"]);
+    expect(draftArgv.handIn("D-0001", { lane: "critical", reason: "" })).toBeNull();
+  });
+
+  it("交给引擎的结果：做完、做了一半", () => {
+    const ok = resultView(["new", "--draft", "D-0001"], { exit_code: 0, ok: true, unpushed: false, output: { change_id: "CHG-0009", stage: "design", notes: [] }, stderr: "" });
+    expect(ok).toMatchObject({ tone: "ok", text: "已创建并批准 CHG-0009，进入功能方案" });
+    const half = resultView(["new", "--draft", "D-0001"], {
+      exit_code: 2,
+      ok: false,
+      unpushed: false,
+      output: { ok: false, partial: true, change_id: "CHG-0009", failed_step: "approve", reason: "签名失败", next: "aipm approve --change CHG-0009" },
+      stderr: "",
+    });
+    expect(half.tone).toBe("danger");
+    expect(half.text).toContain("CHG-0009 建了");
+    expect(half.lines).toContain("接下来：aipm approve --change CHG-0009");
+    expect(resultView(["draft", "new", "--title", "x", "--lane", "minor"], { exit_code: 0, ok: true, unpushed: false, output: { draft: { id: "D-0002" } }, stderr: "" }).text).toBe("已新建草稿 D-0002");
   });
 });

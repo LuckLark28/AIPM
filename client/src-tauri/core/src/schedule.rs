@@ -246,15 +246,36 @@ pub fn unsupported(plan: &Plan) -> Status {
 
 /// 写启动脚本（先写临时文件再改名），可执行。
 pub fn write_shim(plan: &Plan) -> Result<(), String> {
+    write_executable(Path::new(&plan.shim_path), &plan.shim)
+}
+
+/// 写一个客户端自己的可执行脚本（启动脚本 aipm、claude 的启动脚本）：先写临时文件再改名，权限 755。
+pub fn write_executable(path: &Path, content: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let path = Path::new(&plan.shim_path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &plan.shim).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+    std::fs::write(&tmp, content).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("改不了 {} 的权限：{e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("写不了 {}：{e}", path.display()))
+}
+
+/// 启动脚本所在的目录（家目录下的 SHIM_DIR）。
+pub fn shim_dir(home: &Path) -> PathBuf {
+    home.join(SHIM_DIR)
+}
+
+/// 客户端自己启动会开 AI 会话的引擎命令（讨论）之前：启动脚本 aipm 没有、或者和现在的引擎命令不一样时写好它，
+/// 返回它所在的目录（放在引擎进程 PATH 的最前面，engine::EngineCommand::with_path_first）。和装定时任务时写的是同一个文件。
+pub fn ensure_shim(cmd: &EngineCommand, home: &Path) -> Result<PathBuf, String> {
+    let dir = shim_dir(home);
+    let path = dir.join("aipm");
+    let want = shim_script(cmd);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(want.as_str()) {
+        write_executable(&path, &want)?;
+    }
+    Ok(dir)
 }
 
 // ---------- 运行 launchctl ----------
@@ -535,5 +556,21 @@ mod tests {
         let p = plan(&engine(), Path::new("/p"), &dir.path().join("home"));
         let e = lc.install(&p).unwrap_err();
         assert!(e.contains("bootstrap") && e.contains("Input/output error"), "{e}");
+    }
+
+    #[test]
+    fn ensure_shim_writes_the_launcher_once_and_rewrites_it_when_the_engine_changes() {
+        let home = crate::testdir::TempDir::new();
+        let cmd = EngineCommand::parse("PYTHONPATH=/repo/src AIPM_SIGNING_KEY=/k /repo/.venv/bin/python -m aipm", "env").unwrap();
+        let dir = ensure_shim(&cmd, home.path()).unwrap();
+        assert_eq!(dir, home.path().join(SHIM_DIR));
+        let text = std::fs::read_to_string(dir.join("aipm")).unwrap();
+        assert_eq!(text, shim_script(&cmd));
+        assert!(!text.contains("AIPM_SIGNING_KEY"), "会话拿不到人的签名密钥");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("aipm")).unwrap().permissions().mode() & 0o777, 0o755);
+        let other = EngineCommand::parse("/other/python -m aipm", "env").unwrap();
+        ensure_shim(&other, home.path()).unwrap();
+        assert!(std::fs::read_to_string(dir.join("aipm")).unwrap().contains("/other/python"));
     }
 }

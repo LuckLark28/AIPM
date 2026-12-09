@@ -269,6 +269,9 @@ export interface ConfigGet {
     "approvals.approvers": ConfigItem<Approver[]>;
     "agents.command": ConfigItem<string>;
     "commands.test": ConfigItem<string>;
+    /** 第四批加的两个开关；旧版引擎没有 */
+    "isolation.mode"?: ConfigItem<string | null>;
+    "isolation.session.replace_claude_sandbox"?: ConfigItem<boolean | null>;
   };
   pending: string[];
   approver_problems: string[];
@@ -346,4 +349,72 @@ export interface SigningKeyInfo {
   path: string | null;
   source: "env" | "engine" | "settings" | "none";
   stored: string | null;
+}
+
+// ---------- 第四批：讨论、草稿、Claude Code 的启动命令 ----------
+
+/** aipm draft check / draft show 的 check（02-engine.md 第 28 节）。 */
+export interface DraftCheck {
+  draft?: string;
+  ready: boolean;
+  gates: GateResult[];
+  structure: string[];
+  lane: { lane: string | null; holds: boolean; would_become: string | null; unconfirmed: string[]; why: string | null } | null;
+  open_questions: { count: number; items: unknown[] };
+  problems: string[];
+}
+
+export interface DraftShow {
+  draft: { id: string; title: string; lane: string | null; lane_reason?: string | null; created_at: string; updated_at: string; handed_in: unknown };
+  dir: string;
+  intent: string | null;
+  success_criteria: unknown[];
+  check: DraftCheck;
+  discussion: unknown;
+  cost_usd: number | null;
+}
+
+/** aipm discuss 输出的一行（02-engine.md 30.3）。只声明用到的字段。 */
+export interface DiscussLine {
+  type: string;
+  at?: string;
+  discussion?: string;
+  [k: string]: any;
+}
+
+/** 命令层转来的讨论事件（src-tauri/core/src/discuss.rs 的 DiscussEvent，加上是哪次讨论）。 */
+export type DiscussEvent =
+  | { kind: "line"; line: DiscussLine }
+  | { kind: "raw"; text: string }
+  | { kind: "exit"; exit_code: number | null; stderr: string; reason: "exited" | "stopped" | "timeout" | "killed" };
+
+export type DiscussMessage = DiscussEvent & { token: string; project: string; target: string };
+
+export interface DiscussStarted {
+  token: string;
+  reused: boolean;
+}
+
+export interface LiveDiscussion {
+  token: string;
+  project: string;
+  target: string;
+}
+
+/** 找 claude、推荐的 agents.command（src-tauri/core/src/claude.rs 的 ClaudeInfo）。 */
+export interface ClaudeInfo {
+  found: "path" | "bundled" | "none";
+  executable: string | null;
+  version: string | null;
+  program: string | null;
+  launcher_path: string;
+  launcher: string;
+  launcher_ready: boolean;
+  command: string | null;
+  note: string;
+}
+
+export interface RequirementFile {
+  name: string;
+  text: string;
 }

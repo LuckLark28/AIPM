@@ -18,6 +18,33 @@ export type ActionId =
 
 // ---------- 参数 ----------
 
+/** 草稿能选的通道（hotfix 不从新建需求来，3.4）。 */
+export const DRAFT_LANES = ["minor", "feature", "critical"] as const;
+export type DraftLane = (typeof DRAFT_LANES)[number];
+
+export const LANE_NOTES: Record<DraftLane, string> = {
+  minor: "minor：小改动，简版需求文档，不新增验收标准、不碰契约",
+  feature: "feature：一般的新功能（拿不准就选它）",
+  critical: "critical：涉及认证、支付、数据迁移、合规，每个方案都要你批准",
+};
+
+/** 新建需求、草稿、交给引擎（第四批，9.6）。参数写法和命令层的白名单（core/src/engine.rs 的 WRITE、READ_ONLY）一致。 */
+export const draftArgv = {
+  create: (title: string, lane: DraftLane): string[] | null => {
+    const t = title.trim();
+    return t && !/[\r\n]/.test(t) && t.length <= 200 ? ["draft", "new", "--title", t, "--lane", lane] : null;
+  },
+  show: (d: string) => ["draft", "show", d],
+  check: (d: string, lane: DraftLane) => ["draft", "check", d, "--lane", lane],
+  discard: (d: string) => ["draft", "discard", d],
+  /** 交给引擎：一次签名建变更、提交、批准。改了通道要写理由 */
+  handIn: (d: string, lane?: { lane: DraftLane; reason: string }): string[] | null => {
+    if (!lane) return ["new", "--draft", d];
+    const r = lane.reason.trim();
+    return r ? ["new", "--draft", d, "--lane", lane.lane, "--reason", r] : null;
+  },
+};
+
 export const argv = {
   check: (c: string) => ["check", "--change", c],
   approve: (c: string) => ["approve", "--change", c],
@@ -256,6 +283,23 @@ function setupResult(args: string[], out: ActOutcome): ResultView | null {
     const name = String(o.approver?.name ?? "");
     const text = op === "add" ? `已登记审批人 ${name}` : op === "remove" ? `已删掉审批人 ${name}` : `已改审批人 ${name}`;
     return { tone: "ok", text, lines: next };
+  }
+  if (cmd === "draft" && sub === "new") return { tone: "ok", text: `已新建草稿 ${o.draft?.id ?? ""}`.trim(), lines: [] };
+  if (cmd === "draft" && sub === "discard") return { tone: "ok", text: `已丢弃草稿 ${o.draft ?? ""}`.trim(), lines: [] };
+  if (cmd === "new" && sub === "--draft") {
+    if (o.partial) {
+      return {
+        tone: "danger",
+        text: `变更 ${o.change_id} 建了，但“${o.failed_step}”这一步没做完`,
+        lines: [String(o.reason ?? ""), ...(o.next ? [`接下来：${o.next}`] : []), "草稿记下了它成了哪个变更，不能再交一次。"].filter(Boolean),
+      };
+    }
+    if (!out.ok) return { tone: "warn", text: "没有交给引擎", lines: [...(Array.isArray(o.problems) ? o.problems.map(String) : []), ...(out.stderr ? [out.stderr] : [])] };
+    return {
+      tone: out.unpushed ? "warn" : "ok",
+      text: `已创建并批准 ${o.change_id}，进入${stageName(o.stage)}`,
+      lines: [...(Array.isArray(o.notes) ? o.notes.map(String) : []), ...(out.unpushed ? ["状态已经在本机提交，还没推到远端，之后的命令会补推。"] : [])],
+    };
   }
   if (cmd === "doctor" && sub === "isolation") return { tone: out.ok ? "ok" : "warn", text: out.ok ? "隔离自检通过" : "隔离自检没通过", lines: [] };
   return null;

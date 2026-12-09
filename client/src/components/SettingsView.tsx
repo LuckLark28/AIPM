@@ -10,8 +10,10 @@ import { useSetupData } from "../hooks/useSetupData";
 import { NEXT_BATCH } from "../model/labels";
 import { pendingView, setupArgv } from "../model/setup";
 import Approvers from "./setup/Approvers";
+import ClaudeCommand from "./setup/ClaudeCommand";
 import ConfigRows from "./setup/ConfigRows";
 import EnvChecks from "./setup/EnvChecks";
+import IsolationSwitches from "./setup/IsolationSwitches";
 import MyKey from "./setup/MyKey";
 import { ErrorLine } from "./setup/parts";
 import Schedule from "./setup/Schedule";
@@ -65,9 +67,28 @@ export default function SettingsView({ engine, project, projectName, version }: 
       <section className="settings-section">
         <h2>项目配置</h2>
         {data.cfg ? (
-          <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch", "commands.test", "agents.command"]} />
+          <>
+            <ConfigRows cfg={data.cfg} actions={actions} onChanged={reload} keys={["base_branch", "commands.test", "agents.command"]} />
+            <ClaudeCommand engine={engine} cfg={data.cfg} actions={actions} onChanged={reload} />
+          </>
         ) : (
           !data.errors.cfg && <p className="muted">正在读取……</p>
+        )}
+      </section>
+
+      <section className="settings-section">
+        <h2>隔离</h2>
+        <p className="small muted">AI 写的代码一旦被执行（测试、检查、会话里的命令）就以你的身份运行。隔离挡住它读私钥和凭据、写工作区之外的地方。</p>
+        {data.cfg && (
+          <IsolationSwitches
+            cfg={data.cfg}
+            actions={actions}
+            onChanged={reload}
+            isolation={isolation}
+            showSelftest
+            onSelftest={() => void runIsolation()}
+            selftestRunning={actions.state("doctor:isolation").running != null}
+          />
         )}
       </section>
 
