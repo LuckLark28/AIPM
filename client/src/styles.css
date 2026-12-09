@@ -323,12 +323,18 @@ ul {
   color: var(--text);
 }
 
+/* 调度器状态、系统健康、设置：固定在左栏底部，列表长了只滚列表（.left 的 16px 下边距由这里补上） */
 .left-foot {
   margin-top: auto;
+  position: sticky;
+  bottom: -16px;
+  margin-bottom: -16px;
+  z-index: 1;
+  background: var(--left-bg);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 12px 6px 0;
+  padding: 12px 6px 16px;
   border-top: 1px solid var(--line);
   font-size: 12.5px;
   color: var(--muted);
