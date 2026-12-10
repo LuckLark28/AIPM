@@ -14,7 +14,7 @@
       "value": [
         {
           "name": "you",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINk+aT3zywEalQo/DQW6rmizmcQhB2g1nKd4CyGpLK/v you@laptop",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG2EhHogoOM/eFDOoTcVn1UJL1sG2O4/GNFQwqoFCqYh you@laptop",
           "can": [
             "all"
           ]

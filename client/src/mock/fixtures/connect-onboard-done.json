@@ -3,10 +3,11 @@
   "needed": false,
   "step": null,
   "attempt": 1,
-  "started_at": "2026-12-10T03:57:47Z",
-  "updated_at": "2026-12-10T03:57:50Z",
-  "finished_at": "2026-12-10T03:57:50Z",
+  "started_at": "2026-12-10T04:38:25Z",
+  "updated_at": "2026-12-10T04:38:28Z",
+  "finished_at": "2026-12-10T04:38:28Z",
   "summary": "一个待办清单的小工具，Python 写的，没有第三方依赖，测试用 pytest。",
+  "todo": [],
   "notes": [
     "README 里的安装步骤是旧的，照着做装不上。"
   ],
@@ -15,13 +16,33 @@
       "value": "python3 -m pytest -q",
       "by": "ai",
       "verified": true,
-      "detail": "在主干 954325e 上通过，0 秒"
+      "detail": "在主干 b8fca55 上通过，0 秒"
     },
     "commands.test_report": {
       "value": "python3 -m pytest -q --junitxml={report} {tests}",
       "by": "ai",
       "verified": true,
-      "detail": "在主干 954325e 上通过，0 秒，样本 tests/unit/test_todo.py 里 1 个用例通过"
+      "detail": "在主干 b8fca55 上通过，0 秒，样本 tests/test_todo.py 里 1 个用例通过"
+    }
+  },
+  "paths": {
+    "paths.src": {
+      "value": [
+        "src/**"
+      ],
+      "by": "default"
+    },
+    "paths.unit_tests": {
+      "value": [
+        "tests/**"
+      ],
+      "by": "ai"
+    },
+    "paths.e2e_tests": {
+      "value": [
+        "tests/e2e/**"
+      ],
+      "by": "default"
     }
   },
   "isolation": {
@@ -32,7 +53,7 @@
     ]
   },
   "problem": null,
-  "log": "/demo/new-project/.aipm/agents/logs/project_surveyor_onboard-2026-12-10T035747Z.log",
+  "log": "/demo/new-project/.aipm/agents/logs/project_surveyor_onboard-2026-12-10T043825Z.log",
   "cost_usd": 1.0,
   "max_attempts": 3
 }

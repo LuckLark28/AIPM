@@ -275,13 +275,13 @@ def without_the_change(change: Change, dest: Path) -> bool:
     from . import checks  # 避免循环导入
 
     project, root, base = change.project, change.workspace, origin_commit(change.status)
-    src = permissions.named(project.config, "src")
+    config = project.config
     if not checks.export(project, root, "HEAD", dest, change=change, purpose="V7 当前的提交"):
         return False
     for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD") or "").split("\0"):
-        if rel and permissions.matches(rel, src):
+        if rel and permissions.is_source(config, rel):
             (dest / rel).unlink(missing_ok=True)
-    old = [rel for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", base) or "").split("\0") if rel and permissions.matches(rel, src)]
+    old = [rel for rel in (git(root, "ls-tree", "-r", "-z", "--name-only", base) or "").split("\0") if rel and permissions.is_source(config, rel)]
     return checks.export(project, root, base, dest, paths=old, change=change, purpose="V7 起点的实现代码")
 
 
@@ -444,9 +444,9 @@ def changed_sources(change: Change) -> dict[str, list[int]]:
     """这次变更动过的实现文件（paths.src，现在还在的）和它们在现在的版本里改过的行号。只删了内容的文件，行号是空的。
     从起点算（repo.origin_commit）：退回再回来时第一轮改过的行也算，合进来的主干的改动不算。"""
     root, base = change.workspace, origin_commit(change.status)
-    src = permissions.named(change.project.config, "src")
+    config = change.project.config
     names = [f for f in (git(root, "diff", "--name-only", "-z", "--diff-filter=AMR", base, "HEAD") or "").split("\0")
-             if f and permissions.matches(f, src)]
+             if f and permissions.is_source(config, f)]
     out: dict[str, list[int]] = {}
     for name in names:
         lines: list[int] = []

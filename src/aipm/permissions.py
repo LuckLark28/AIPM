@@ -70,6 +70,15 @@ def named(config: dict, name: str) -> list[str]:
     return list((config.get("paths") or {}).get(name, []))
 
 
+def is_test(config: dict, rel: str) -> bool:
+    return matches(rel, named(config, "unit_tests") + named(config, "e2e_tests"))
+
+
+def is_source(config: dict, rel: str) -> bool:
+    """实现代码：在 paths.src 里，而且不是测试。测试目录放在源码目录里的项目（pkg/tests），两边都对得上的算测试。"""
+    return matches(rel, named(config, "src")) and not is_test(config, rel)
+
+
 def task_scopes(trace: dict, role: str, task_id: str | None = None, unit: str | None = None) -> list[str] | None:
     """这个会话（角色加单元，单元没写时按旧写法就是角色）的任务、或指定任务允许修改的文件范围。
     单元不存在、和角色对不上，或任务不属于这个单元时返回 None：只能写自己单元的任务的范围（审查报告 G1）。"""
@@ -280,19 +289,19 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
                                    f"aipm cr new --target contract --task <被阻塞的任务> --touches {rel} --claim ... --evidence '出处::原文' --proposed ...")
         return Decision(False, f"{rel} 是契约，只由 architect 在 architect 阶段修改。")
 
-    # 6. 角色的可写范围
-    if not matches(rel, allowed):
+    # 6. 角色的可写范围。测试目录在源码目录里时，dev 的范围也不包括测试
+    if not matches(rel, allowed) or (role == "dev" and is_test(config, rel)):
         upstream = matches(rel, named(config, "contracts")) or matches(rel, named(config, "upstream_docs"))
         # 变更请求是 develop 阶段的机制；更早的阶段只是各写各的文档
         if upstream and ROLE_STAGE.get(role) == "develop":
             hint = (f"{rel} 在当前阶段对 {role} 只读。认为它有问题，请提变更请求："
                     f"aipm cr new --target <tech-plan|contract|spec|intent> --task <被阻塞的任务> "
                     f"--touches {rel} --claim ... --evidence '出处::原文' --proposed ...")
-        elif role == "dev" and matches(rel, named(config, "unit_tests") + named(config, "e2e_tests")):
+        elif role == "dev" and is_test(config, rel):
             hint = (f"dev 不能修改测试（{rel}）。认为测试本身有错，请提 target: test 的变更请求："
                     f"aipm cr new --target test --test <测试 ID> --task <被阻塞的任务> "
                     f"--claim ... --evidence '出处::原文' --proposed ...，证据要引用 spec 或契约的具体条款。")
-        elif role in ("test", "e2e") and matches(rel, named(config, "src")):
+        elif role in ("test", "e2e") and is_source(config, rel):
             hint = f"{role} 不能修改实现代码（{rel}）。测试只依据 spec 和契约编写。"
         else:
             hint = f"{role} 不能写 {rel}。可写范围：{', '.join(allowed) or '无'}。"

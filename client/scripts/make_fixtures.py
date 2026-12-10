@@ -203,7 +203,8 @@ CLAUDE = ("CLAUDE_CODE_PROMPT_CACHE_TTL=5m '/demo/home/Library/Application Suppo
           "--settings \"$AIPM_CLAUDE_SETTINGS\" --output-format stream-json --verbose $AIPM_SESSION_ARGS")
 TESTS = f"{sys.executable} -m pytest -q"
 PROPOSAL = {"summary": "一个待办清单的小工具，Python 写的，没有第三方依赖，测试用 pytest。", "has_tests": True, "test": TESTS,
-            "test_report": TESTS + " --junitxml={report} {tests}", "samples": ["tests/unit/test_todo.py"],
+            "test_report": TESTS + " --junitxml={report} {tests}", "samples": ["tests/test_todo.py"],
+            "paths": {"src": ["src"], "unit_tests": ["tests"], "e2e_tests": []}, "todo": [],
             "notes": ["README 里的安装步骤是旧的，照着做装不上。"]}
 
 
@@ -214,7 +215,7 @@ def capture_connect() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="aipm-connect-")).resolve()
     repo, key, agent = tmp / "new-project", tmp / "keys" / "id_ed25519", tmp / "agent"
     (repo / "src").mkdir(parents=True)
-    (repo / "tests" / "unit").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
     key.parent.mkdir()
     agent.mkdir()
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "you@laptop", "-f", str(key)], check=True)
@@ -222,7 +223,7 @@ def capture_connect() -> None:
     git("init", "-q", "-b", "main")
     (repo / "README.md").write_text("# new-project\n", encoding="utf-8")
     (repo / "src" / "todo.py").write_text("def add(items, text):\n    return [*items, text]\n", encoding="utf-8")
-    (repo / "tests" / "unit" / "test_todo.py").write_text(
+    (repo / "tests" / "test_todo.py").write_text(
         "import sys\nsys.path.insert(0, 'src')\nfrom todo import add\n\n\ndef test_add():\n    assert add([], 'x') == ['x']\n", encoding="utf-8")
     git("add", "-A")
     git("-c", "user.name=demo", "-c", "user.email=demo@example.com", "commit", "-q", "-m", "first")

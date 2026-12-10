@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cr as crs
-from . import cachecost, develop, gates, guard, handoff, history, isolation, maintain, owners, proc, rereview, review, units, workspace
+from . import cachecost, develop, gates, guard, handoff, history, isolation, maintain, owners, permissions, proc, rereview, review, units, workspace
 from .repo import AipmError, Change, Project, append_line, find_work_root, git, load_yaml, now, read_jsonl, resource_root, schema_errors, write_text
 
 LOCAL_DIR = ".aipm/agents"  # 本机的临时文件：锁、提示词、会话日志。调度状态和埋点在状态分支的 agents/ 下
@@ -663,13 +663,13 @@ def running_sessions(project: Project, change_id: str) -> list[dict]:
 
 
 def prompt_for(project: Project, job: Job, resumed: bool = False) -> str:
-    """角色的提示词加上这一次的任务说明。项目的 prompts/ 优先，没有就用引擎自带的。
+    """角色的提示词加上这一次的任务说明。项目的 prompts/ 优先，没有就用引擎自带的；surveyor 只用引擎自带的：它交的东西的格式跟着引擎走。
 
     resumed：接着这个角色上一次的会话继续。提示词和读过的文件已经在会话里，只发这一次的任务。"""
     local = project.root / "prompts" / f"{job.role}.md"
     # 按工作单元的名字单独写的提示词（prompts/units/<单元>.md）优先，其次按角色（单元的种类），最后是引擎自带的
     special = project.root / "prompts" / "units" / f"{job.unit}.md" if job.unit and job.unit != job.role else None
-    base = special if special and special.is_file() else local if local.is_file() \
+    base = special if special and special.is_file() else local if local.is_file() and job.role != permissions.SURVEYOR \
         else resource_root() / "templates" / "prompts" / f"{job.role}.md"
     if not base.is_file():
         raise AipmError(f"没有角色 {job.role} 的提示词（{local}）。")

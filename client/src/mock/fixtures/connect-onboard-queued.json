@@ -4,13 +4,15 @@
   "step": "isolation",
   "attempt": 0,
   "started_at": null,
-  "updated_at": "2026-12-10T03:57:34Z",
+  "updated_at": "2026-12-10T04:38:12Z",
   "finished_at": null,
   "summary": "",
+  "todo": [],
   "notes": [
     "在等调度：这台机器上还没有调度过（装上定时任务，或运行 aipm dispatch）"
   ],
   "commands": {},
+  "paths": {},
   "isolation": {
     "ok": null,
     "lines": []

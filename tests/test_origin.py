@@ -70,6 +70,18 @@ def test_kept_tests_are_checked_against_the_code_before_the_first_round(first_ro
     assert (before / TS2_FILE).is_file()
 
 
+def test_tests_inside_the_source_directory_are_not_taken_back_with_the_code(first_round, tmp_path_factory):
+    """测试目录在源码目录里面：退回实现代码时测试还是现在的，也不算改过的实现。"""
+    ws, _ = first_round
+    back_to_develop(ws, SPEC_FIXED)
+    config = ws.root / "aipm.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace('  src: ["src/**"]', '  src: ["src/**", "tests/**"]'), encoding="utf-8")
+    before, change = tmp_path_factory.mktemp("before") / "tree", Project(ws.root).change(CHG)
+    assert "tests/**" in change.project.config["paths"]["src"] and evidence.without_the_change(change, before)
+    assert (before / TS2_FILE).is_file() and not (before / "src/finish/end.txt").exists()
+    assert set(evidence.changed_sources(change)) == {"src/onboarding/impl.txt", "src/finish/end.txt"}
+
+
 def test_a_hollow_test_is_still_caught_after_coming_back(first_round):
     ws, _ = first_round
     back_to_develop(ws, SPEC_FIXED)

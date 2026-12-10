@@ -250,7 +250,8 @@ def cmd_init(args) -> int:
             (root / d).mkdir()
             created.append(d + "/")
     if not (root / "prompts").exists():
-        shutil.copytree(resource_root() / "templates" / "prompts", root / "prompts")
+        shutil.copytree(resource_root() / "templates" / "prompts", root / "prompts",
+                        ignore=shutil.ignore_patterns(f"{permissions.SURVEYOR}.md"))  # 它只用引擎自带的（agents.prompt_for）
         created.append("prompts/")
     git_repo = (root / ".git").exists()
     if "aipm.yaml" in created and git_repo:
@@ -3198,6 +3199,7 @@ def cmd_onboard_show(args) -> int:
              + ("。还有空着的配置，用 aipm onboard start 开始" if d["needed"] else "")]
     lines += [f"  {x}" for x in (d["summary"], d["problem"] and f"原因：{d['problem']}", *d["isolation"]["lines"]) if x]
     lines += [f"  {k}：{c['value'] or '（空）'}\n    {'验证过' if c['verified'] else '没有验证'}：{c['detail']}" for k, c in d["commands"].items()]
+    lines += [f"  {k}：{'、'.join(p['value'])}" for k, p in d["paths"].items()] + [f"  要你处理：{t}" for t in d["todo"]]
     lines += [f"  注意：{n}" for n in d["notes"]] + ([f"  会话日志：{d['log']}"] if d["log"] else [])
     emit(args, d, "\n".join(lines))
     return 0

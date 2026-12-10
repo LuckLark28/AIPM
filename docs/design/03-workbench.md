@@ -37,7 +37,7 @@
 3. 自动做下面这些，不问人，前几样几秒钟做完就进主窗口，顶上写“项目正在初始化”和现在做到哪一步：`aipm init`；生成签名密钥、登记审批人（不提示）；找 claude、写 `agents.command`；把令牌的名字加进 `agents.env`；打开引擎的隔离，并由它代替 Claude Code 自己的命令沙箱；交给引擎初始化、装定时任务（令牌页上有一句说明，设置里可以移除；先交给引擎再装，装上马上调度的那一次就开始做）；引擎初始化（9.15）：隔离自检、AI 了解项目、补上测试指令并真的运行一遍。
 4. 找不到 claude 时别的照做、进主窗口，但不开始初始化，提示去设置里填启动命令，填了接着做。令牌也没有时先在第 2 步停下：说明先装 Claude，可以重新找，也可以先进主窗口去填。初始化没做成的、定时任务没在运行的写明原因，可以重试。
 
-自动做的只填空着的项，人写过的值不改。以前配好的项目打开时什么都不改。隔离和定时任务每个项目只自动做一次（客户端记着），之后人改了、移除了，不改回去。没有变异检查命令时要不要放弃那项核对（`test_evidence.mutation`）仍由人决定：它放宽的是质量检查，不是准备工作。初始化做完时问一次，不挡着人用面板。
+自动做的只填空着的项，人写过的值不改。初始化做完的提示只有三样：项目是什么、测试指令能不能用、要人处理的事；指令全文、目录和 AI 记下的别的事折叠起来。以前配好的项目打开时什么都不改。隔离和定时任务每个项目只自动做一次（客户端记着），之后人改了、移除了，不改回去。没有变异检查命令时要不要放弃那项核对（`test_evidence.mutation`）仍由人决定：它放宽的是质量检查，不是准备工作。初始化做完时问一次，不挡着人用面板。
 
 **主窗口**分三栏：
 
@@ -476,7 +476,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 
 ### 9.15 项目初始化（已实现）
 
-接入之后由调度器做一次：了解项目，补上测试指令。放在调度器里，不放在客户端里：检查命令以后就在调度器的环境（PATH、隔离、令牌）里运行，在别的环境里验证过不算数；关掉客户端也不中断。代码在 `src/aipm/onboard.py`。
+接入之后由调度器做一次：了解项目，补上测试指令，对上源码和测试目录。放在调度器里，不放在客户端里：检查命令以后就在调度器的环境（PATH、隔离、令牌）里运行，在别的环境里验证过不算数；关掉客户端也不中断。代码在 `src/aipm/onboard.py`。
 
 **命令**
 
@@ -490,14 +490,16 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
  "attempt": 1, "max_attempts": 3,
  "started_at": null, "updated_at": null, "finished_at": null,
  "summary": "AI 对项目的了解，几句话",
- "notes": ["人应当知道的事"],
+ "todo": ["要人处理的事"],
+ "notes": ["别的值得知道的事，不用处理"],
  "commands": {"commands.test": {"value": "…", "by": "ai|human", "verified": true, "detail": "在主干 abc1234 上通过，12 秒"},
               "commands.test_report": {"value": "…", "by": "ai", "verified": true, "detail": "…"}},
+ "paths": {"paths.src": {"value": ["src/**"], "by": "ai|human|default"}, "paths.unit_tests": {"…": "…"}, "paths.e2e_tests": {"…": "…"}},
  "isolation": {"ok": true, "lines": ["检查命令：通过", "会话：通过"]},
  "problem": null, "log": null, "cost_usd": 0.0}
 ```
 
-还没有结果的字段：`summary` 是空字符串，`notes` 是 `[]`，`commands` 是 `{}`，`isolation` 是 `{"ok": null, "lines": []}`。`isolation.ok` 是两样都在隔离里；`mode: warn` 或没有 `isolation` 这一节时是 false，照常做，`lines` 里写明没有隔离。`state` 是 `queued` 时，`notes` 里写明在等什么（额度、还没有调度过、最近一次调度出错）。
+还没有结果的字段：`summary` 是空字符串，`todo`、`notes` 是 `[]`，`commands`、`paths` 是 `{}`，`isolation` 是 `{"ok": null, "lines": []}`。`isolation.ok` 是两样都在隔离里；`mode: warn` 或没有 `isolation` 这一节时是 false，照常做，`lines` 里写明没有隔离。`state` 是 `queued` 时，`notes` 里写明在等什么（额度、还没有调度过、最近一次调度出错）。
 
 `needed`：还没初始化过（`none`），而且 `agents.command`、`commands.test`、`commands.test_report` 有空着的。以前手工配好的项目是 false，打开时不触发初始化。
 
@@ -506,15 +508,18 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 **步骤**（调度器的一轮里，和别的事一样受调度锁、额度、费用记录约束）
 
 1. `isolation`：检查命令和会话的隔离自检。`mode: required` 而用不上时 `blocked`，原因写进 `problem`。
-2. `survey`：启动一个会话，角色 `surveyor`，工作目录 `.aipm/onboard/work/`。主检出只读（和起草候选的 planner 一样），只能写工作目录里的 `proposal.json`（`schemas/onboard-proposal.schema.json`），Bash 里没有项目的程序，也不能运行 `aipm`。能写什么由引擎按角色写死，不看 `aipm.yaml` 的 `roles`。它写：项目的几句话介绍、`has_tests`、两条测试指令、一两个现成的测试文件作样本、要人知道的事。
+2. `survey`：启动一个会话，角色 `surveyor`，工作目录 `.aipm/onboard/work/`。主检出只读（和起草候选的 planner 一样），只能写工作目录里的 `proposal.json`（`schemas/onboard-proposal.schema.json`），Bash 里没有项目的程序，也不能运行 `aipm`。能写什么由引擎按角色写死，不看 `aipm.yaml` 的 `roles`。它写：项目的几句话介绍、`has_tests`、两条测试指令、一两个现成的测试文件作样本、源码和测试各在哪些目录、要人处理的事、别的值得知道的事。提示词只用引擎自带的，不看项目的 `prompts/`：它交的格式跟着引擎走。
 3. `verify`：引擎自己核对，不信会话的话。指令要是一行，`test_report` 要有 `{tests}` 和 `{report}`，样本要是主干上有的文件。然后导出主干的干净副本（每条指令各一份，不是 git 工作区），经 `checks.run` 运行：`test` 退出码为 0；`test_report` 在样本上产出读得懂的结果，而且至少有一个用例通过。都过了才写进 `aipm.yaml`。没过就带着指令的输出再启动一次会话，最多 3 次，用完 `blocked`，写明最后一次的指令和输出。
 
 **规则**
 
-- AI 不改 `aipm.yaml`。会话只交提议，引擎核对之后写，只填空着的项；人已经写了的那一条不动，只拿来验证，验证没过写进 `notes`。写之前重新读一遍文件：初始化期间人填了的以人的为准。
-- 项目还没有测试（`has_tests: false`，引擎自己也核对样本是空的）时，指令没法验证：照样写进去，`verified: false`，说明第一批测试写出来之后才知道对不对。连该用什么指令都说不出的（还没有代码），那一条留空，写进 `notes`。主干的测试目录（`paths`）里其实有文件时也写进 `notes`。
+- AI 不改 `aipm.yaml`。会话只交提议，引擎核对之后写，只填空着的项；人已经写了的那一条不动，只拿来验证，验证没过写进 `todo`。写之前重新读一遍文件：初始化期间人填了的以人的为准。
+- 项目还没有测试（`has_tests: false`，引擎自己也核对样本是空的）时，指令没法验证：照样写进去，`verified: false`，说明第一批测试写出来之后才知道对不对。连该用什么指令都说不出的（还没有代码），那一条留空，写进 `todo`。主干的测试目录（`paths`）里其实有文件时也写进 `todo`。
 - 会话没有启动起来（登录失效、额度用完）不算一次尝试，连续两次就 `blocked`，把会话的原话写进 `problem`。
-- 引擎从不因为初始化去改 `test_evidence`、`paths`、角色权限。源码和测试目录和 `paths` 对不上时写进 `notes`。
+- 源码和测试目录（`paths.src`、`unit_tests`、`e2e_tests`）决定写代码、写测试的 AI 能改哪里。AI 只说目录，引擎核对：主干上真的有；不是整个仓库，不是点开头的；不包括受保护的范围（AI 配置、发布脚本、迁移、契约、上游文档、依赖清单、`always_deny`）；源码目录不在测试目录里面。不合格的和指令没通过一样重来，次数用完时不拖住测试指令：目录不改，写进 `todo`。
+- 目录只在现在的值没包括找到的目录时改，而且只改还是模板原样的、或引擎自己写的；人改过的不动。对不上的写进 `todo`。
+- 测试目录在源码目录里面（`pkg` 和 `pkg/tests`）时，两边都对得上的文件算测试：dev 改不了，V7 退回实现代码时也不退回它。测试和源码混在同一个目录、只靠文件名区分的（Go 的 `x_test.go`），引擎不改源码目录，写进 `todo` 由人定。
+- 引擎从不因为初始化去改 `test_evidence`、角色权限和 `paths` 里别的项。
 - 调度器在中途被停掉，下一次从当前步骤重做，不会一直停在 `running`（没有调度在运行时 `show` 给出 `queued`）。连续 3 次都在中途停掉就 `blocked`。
 - 引擎自己出错（git 判定不了、没有主干、没有 `agents.command`、`aipm.yaml` 的写法只能手工改……）不算 AI 的尝试，直接 `blocked`，原因写进 `problem`。
 - 次数和提醒只有这一套：不按 `max_no_progress` 停，也不另发提醒信号。

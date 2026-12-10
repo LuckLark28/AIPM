@@ -65,14 +65,27 @@ export function stepText(s: OnboardShow): string {
   return "正在检查隔离";
 }
 
-/** 做完的结果：AI 对项目的了解、写好的测试指令（没验证的写明）、要人知道的事。 */
+const PATHS = [
+  ["paths.src", "源码目录"],
+  ["paths.unit_tests", "测试目录"],
+  ["paths.e2e_tests", "端到端测试目录"],
+] as const;
+
+/** 做完的结果。平时只看三样：项目是什么、测试指令能不能用、要人处理的事；指令全文、目录、AI 记下的别的事折叠在 more 里。 */
 export function resultText(s: OnboardShow): { lines: string[]; more: string | null } {
   const commands = COMMANDS.flatMap(([key, name]) => {
     const c = s.commands[key];
-    if (!c?.value) return []; // 空着的引擎在 notes 里说了
-    return [`${name}${c.by === "human" ? "（你填的）" : ""}：${c.value}${c.verified ? "，试过了，能用" : `。还没有验证：${c.detail}`}`];
+    return c?.value ? [{ ...c, name }] : []; // 空着的引擎在 todo 里说了
   });
-  return brief([s.summary, ...commands, ...s.notes].filter(Boolean));
+  const unverified = commands.filter((c) => !c.verified && !s.todo.some((t) => t.includes(c.detail))).map((c) => `测试指令还没有验证：${c.detail}`);
+  const works = commands.length > 0 && commands.every((c) => c.verified) ? ["测试指令试过了，能用。"] : [...new Set(unverified)];
+  const short = brief([s.summary, ...works, ...s.todo.map((t) => `要你处理：${t}`)].filter(Boolean));
+  const detail = [
+    ...commands.map((c) => `${c.name}${c.by === "human" ? "（你填的）" : ""}：${c.value}`),
+    ...PATHS.flatMap(([key, name]) => (s.paths[key]?.value.length ? [`${name}：${s.paths[key].value.join("、")}`] : [])),
+    ...s.notes,
+  ];
+  return { lines: short.lines, more: [short.more, ...detail].filter(Boolean).join("\n\n") || null };
 }
 
 function stopNotice(stop: ConnectStop): Omit<OnboardNotice, "coversDispatcher"> {
@@ -152,7 +165,7 @@ export function onboardNotice(i: OnboardInput): OnboardNotice | null {
       coversDispatcher: false,
     };
   if (s?.state === "done")
-    return i.seen === s.finished_at ? null : { tone: "ok", title: "项目初始化好了", ...resultText(s), buttons: [{ id: "close", label: "知道了" }], coversDispatcher: false };
+    return i.seen === s.finished_at ? null : { tone: s.todo.length ? "warn" : "ok", title: s.todo.length ? `项目初始化好了，还有 ${s.todo.length} 件事要你处理` : "项目初始化好了", ...resultText(s), buttons: [{ id: "close", label: "知道了" }], coversDispatcher: false };
   if (s?.state === "queued") return { ...waiting(i, s), coversDispatcher };
   return i.stop ? { ...stopNotice(i.stop), coversDispatcher } : null;
 }

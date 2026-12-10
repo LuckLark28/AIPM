@@ -25,9 +25,10 @@ PY = f'"{sys.executable}" -B'
 TEST = f"{PY} -m pytest -q -p no:cacheprovider"
 REPORT = TEST + " --junitxml={report} {tests}"
 GOOD = {"summary": "加法的小工具，Python，用 pytest。", "has_tests": True, "test": TEST, "test_report": REPORT,
-        "samples": ["tests/unit/test_calc.py"], "notes": ["测试不用网络"]}
-NO_TESTS = {**GOOD, "has_tests": False, "samples": []}
-FIELDS = {"state", "needed", "step", "attempt", "max_attempts", "started_at", "updated_at", "finished_at", "summary", "notes", "commands",
+        "samples": ["tests/unit/test_calc.py"], "paths": {"src": ["src"], "unit_tests": ["tests/unit"], "e2e_tests": []},
+        "todo": [], "notes": ["测试不用网络"]}
+NO_TESTS = {**GOOD, "has_tests": False, "samples": [], "paths": {"src": ["src"], "unit_tests": [], "e2e_tests": []}}
+FIELDS = {"state", "needed", "step", "attempt", "max_attempts", "started_at", "updated_at", "finished_at", "summary", "todo", "notes", "commands", "paths",
           "isolation", "problem", "log", "cost_usd"}
 
 
@@ -37,7 +38,7 @@ def proj(tmp_path, monkeypatch, capsys) -> DevWorkspace:
     for var in ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     git(tmp_path, "init", "-q", "-b", "main")
-    for name, text in {"src/calc.py": "def add(a, b):\n    return a + b\n",
+    for name, text in {"scripts/tool.py": "", "src/calc.py": "def add(a, b):\n    return a + b\n",
                        "tests/unit/test_calc.py": "import sys\nsys.path.insert(0, 'src')\nfrom calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"}.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
@@ -161,7 +162,7 @@ def test_commands_are_run_on_a_clean_copy_of_trunk_and_then_written(proj, monkey
     before = (proj.root / "aipm.yaml").read_text(encoding="utf-8")
     surveyor(proj, GOOD)
     assert "surveyor" not in config(proj)["roles"]  # 不靠 roles 配置
-    (proj.root / "prompts" / "surveyor.md").unlink()  # 旧项目没有这份提示词：用引擎自带的
+    (proj.root / "prompts" / "surveyor.md").write_text("接入时拷进来的旧提示词", encoding="utf-8")  # 只用引擎自带的
     (proj.root / "src" / "calc.py").write_text("没提交的改动\n", encoding="utf-8")
     seen, original = [], checks.run
 
@@ -275,6 +276,11 @@ def test_three_failures_block_with_the_last_command_and_output_and_nothing_else_
     ({**GOOD, "samples": ["../../etc/passwd"]}, "在主干上不是一个文件"),
     ({**GOOD, "samples": []}, "samples 要有"),
     ({**GOOD, "has_tests": False}, "samples 却不是空的"),
+    ({k: v for k, v in GOOD.items() if k != "paths"}, "格式不对"),
+    *[({**GOOD, "paths": {**GOOD["paths"], "src": [p]}}, why) for p, why in (
+        (".", "不能用"), ("", "格式不对"), ("**", "不能用"), ("src/*", "不能用"), ("../x", "不能用"), ("/etc", "不能用"), (".github", "不能用"),
+        ("nope", "在主干上不存在"), ("prompts", "受保护的"), ("aipm.yaml", "受保护的"), ("scripts", "scripts/release/**"),
+        ("tests/unit", "在测试目录里面"))],
 ])
 def test_an_invalid_proposal_costs_an_attempt_and_runs_nothing(proj, monkeypatch, proposal, why):
     monkeypatch.setattr(checks, "run", lambda *a, **kw: pytest.fail("不合法的提议不运行"))
@@ -310,7 +316,7 @@ def test_a_value_the_human_wrote_is_only_verified(proj):
     assert config(proj)["commands"] | {"test": "echo 人写的坏指令; exit 1", "test_report": REPORT} == config(proj)["commands"]
     mine, ai = d["commands"]["commands.test"], d["commands"]["commands.test_report"]
     assert (mine["by"], mine["verified"], ai["by"], ai["verified"]) == ("human", False, "ai", True)
-    assert any("commands.test 没有通过，引擎没有改它" in n and "人写的坏指令" in n for n in d["notes"])
+    assert any("commands.test 没有通过，引擎没有改它" in n and "人写的坏指令" in n for n in d["todo"])
     # 重新做：上一次引擎写的那条仍然记成 AI 的，不重写
     start(proj, "--again")
     go(proj)
@@ -379,23 +385,106 @@ def test_claiming_no_tests_or_unknown_commands_is_told_to_the_human(proj):
     go(proj)
     d = show(proj)
     assert d["state"] == "done" and config(proj)["commands"]["test"] == ""
-    assert any("commands.test 还空着" in n for n in d["notes"]) and any("主干的测试目录里有 1 个文件" in n for n in d["notes"])
+    assert any("commands.test 还空着" in n for n in d["todo"]) and any("测试目录里有 1 个文件" in n for n in d["todo"])
 
 
-def test_paths_that_do_not_fit_are_noted_and_not_changed(proj):
-    git(proj.root, "mv", "src", "lib")
-    (proj.root / "spec").mkdir()
-    git(proj.root, "mv", "tests/unit/test_calc.py", "spec/test_calc.py")
-    (proj.root / "spec" / "test_calc.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
-    git(proj.root, "add", "-A")
-    git(proj.root, "commit", "-q", "-m", "换了目录")
-    before = {k: v for k, v in config(proj).items() if k not in ("commands", "agents")}
-    surveyor(proj, {**GOOD, "samples": ["spec/test_calc.py"]})
+def lay_out(ws, *files: str) -> None:
+    """把主干换成这几个文件：测试文件里有一个通过的用例。"""
+    git(ws.root, "rm", "-rq", "src", "tests", "scripts")
+    for name in files:
+        (ws.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws.root / name).write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    git(ws.root, "add", "-A")
+    git(ws.root, "commit", "-q", "-m", "换了目录")
+
+
+def found(sample: str, src=(), unit=(), e2e=()) -> dict:
+    return {**GOOD, "samples": [sample], "paths": {"src": list(src), "unit_tests": list(unit), "e2e_tests": list(e2e)}}
+
+
+def may_write(ws, role: str, rel: str) -> bool:
+    """只看角色的可写范围（permissions.decide 第 6 条用的两样）。"""
+    c = config(ws)
+    return permissions.matches(rel, permissions.expand(c["roles"][role]["write"], c["paths"])) and not (role == "dev" and permissions.is_test(c, rel))
+
+
+def test_the_directories_are_found_and_written(proj):
+    """tomli 的样子：测试直接在 tests/ 下。只动那一行，别的（注释、角色、敏感路径）不变。"""
+    lay_out(proj, "src/calc/core.py", "tests/test_calc.py", "tests/data/a.json")
+    surveyor(proj, found("tests/test_calc.py", src=["src/calc/"], unit=["./tests"]))
+    before = config(proj)
+    start(proj)
+    go(proj)
+    d, after = show(proj), config(proj)
+    assert d["state"] == "done" and d["todo"] == [] and d["notes"] == GOOD["notes"]
+    assert d["paths"] == {"paths.src": {"value": ["src/**"], "by": "default"}, "paths.unit_tests": {"value": ["tests/**"], "by": "ai"},
+                          "paths.e2e_tests": {"value": ["tests/e2e/**"], "by": "default"}}
+    assert after["paths"] == {**before["paths"], "unit_tests": ["tests/**"]}  # src/** 已经包括 src/calc：不改窄
+    assert {k: v for k, v in after.items() if k not in ("paths", "commands")} == {k: v for k, v in before.items() if k not in ("paths", "commands")}
+    assert may_write(proj, "test", "tests/test_calc.py") and not may_write(proj, "dev", "tests/test_calc.py")
+    # 重新了解：项目挪了目录，引擎自己写的能再改
+    lay_out_again = {"src/calc/core.py": "lib/core.py", "tests/test_calc.py": "spec/test_calc.py"}
+    for old, new in lay_out_again.items():
+        (proj.root / new).parent.mkdir(parents=True, exist_ok=True)
+        git(proj.root, "mv", old, new)
+    git(proj.root, "commit", "-q", "-m", "挪目录")
+    (proj.root / ".aipm" / "fake" / "proposal-1.json").write_text(json.dumps(found("spec/test_calc.py", src=["lib"], unit=["spec"])), encoding="utf-8")
+    start(proj, "--again")
+    go(proj)
+    assert config(proj)["paths"]["src"] == ["lib/**"] and config(proj)["paths"]["unit_tests"] == ["spec/**", "tests/**"]  # tests/data 还在
+
+
+def test_directories_the_human_wrote_are_not_changed(proj):
+    lay_out(proj, "lib/core.py", "spec/test_calc.py")
+    set_config(proj, 'unit_tests: ["tests/unit/**", "tests/integration/**"]', 'unit_tests: ["mine/**"]')
+    surveyor(proj, found("spec/test_calc.py", src=["lib"], unit=["spec"]))
     start(proj)
     go(proj)
     d = show(proj)
-    assert d["state"] == "done" and any("spec/test_calc.py 不在" in n for n in d["notes"]) and any("paths.src" in n for n in d["notes"])
-    assert {k: v for k, v in config(proj).items() if k not in ("commands", "agents")} == before
+    assert d["state"] == "done" and config(proj)["paths"]["unit_tests"] == ["mine/**"] and config(proj)["paths"]["src"] == ["lib/**"]
+    assert d["paths"]["paths.unit_tests"] == {"value": ["mine/**"], "by": "human"} and ["spec/test_calc.py" in t for t in d["todo"]] == [True]
+
+
+def test_tests_inside_the_source_directory_stay_out_of_reach_for_dev(proj):
+    lay_out(proj, "pkg/core.py", "pkg/tests/test_core.py")
+    surveyor(proj, found("pkg/tests/test_core.py", src=["pkg"], unit=["pkg/tests"]))
+    start(proj)
+    go(proj)
+    assert show(proj)["state"] == "done" and show(proj)["todo"] == []
+    assert may_write(proj, "dev", "pkg/core.py") and not may_write(proj, "dev", "pkg/tests/test_core.py")
+    assert may_write(proj, "test", "pkg/tests/test_core.py") and not may_write(proj, "test", "pkg/core.py")
+    c = config(proj)
+    assert permissions.is_source(c, "pkg/core.py") and not permissions.is_source(c, "pkg/tests/test_core.py")
+
+
+@pytest.mark.parametrize("unit", [[], ["other"]])
+def test_tests_mixed_with_the_source_are_left_to_the_human(proj, unit):
+    """写上源码目录就等于让 dev 也能改测试：不写。AI 把测试目录说成源码的也是这样。"""
+    lay_out(proj, "lib/core.py", "lib/test_core.py", "other/test_x.py")
+    surveyor(proj, found("lib/test_core.py", src=["lib"], unit=unit))
+    start(proj)
+    go(proj)
+    d = show(proj)
+    assert d["state"] == "done" and config(proj)["paths"]["src"] == ["src/**"] and "放在同一个目录里" in d["todo"][0]
+    assert not may_write(proj, "dev", "lib/test_core.py")
+
+
+def test_unusable_directories_do_not_hold_up_the_commands(proj):
+    surveyor(proj, {**GOOD, "paths": {**GOOD["paths"], "src": ["prompts", "src"]}})
+    before = config(proj)["paths"]
+    start(proj)
+    go(proj, "--rounds", "3")
+    d = show(proj)
+    assert (d["state"], d["attempt"]) == ("done", 3) and config(proj)["commands"]["test"] == TEST
+    assert config(proj)["paths"] == before and "引擎没有改" in d["todo"][0]
+
+
+def test_source_files_in_the_root_are_listed_one_by_one(proj):
+    lay_out(proj, "calc.py", "tests/unit/test_calc.py")
+    surveyor(proj, found("tests/unit/test_calc.py", src=["calc.py"], unit=["tests"]))
+    start(proj)
+    go(proj)
+    assert config(proj)["paths"]["src"] == ["calc.py"] and any("不能在根目录里新建" in n for n in show(proj)["notes"])
 
 
 # ---------- 会话启动不了、隔离用不上、额度 ----------

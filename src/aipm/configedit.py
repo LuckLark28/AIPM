@@ -732,6 +732,12 @@ def set_value(project: Project, key: str, value: str) -> tuple[object, str | boo
     return old, new
 
 
+@_locked
+def set_paths(project: Project, name: str, globs: list[str]) -> None:
+    """改 paths 里的一项（源码、测试目录）。只给项目初始化用：它决定角色能写哪里，值由 onboard 核对过。"""
+    write(project, set_scalar(_read_text(project), f"paths.{name}", globs))
+
+
 def _approvers(text: str) -> list:
     found = _get(parse_yaml(text) or {}, "approvals.approvers")
     return found if isinstance(found, list) else []

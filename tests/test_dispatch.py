@@ -598,7 +598,7 @@ def test_missing_role_script_is_a_failure(ws):
 def test_prompts_are_copied_on_init_and_project_copy_wins(ws):
     prompts = sorted(p.name for p in (ws.root / "prompts").glob("*.md"))
     assert prompts == ["arbiter.md", "architect.md", "designer.md", "dev.md", "e2e.md", "planner.md", "releaser.md",
-                       "reviewer.md", "surveyor.md", "test.md", "triager.md"]
+                       "reviewer.md", "test.md", "triager.md"]
     ingest(ws, "引导太长")
     (ws.root / "prompts" / "triager.md").write_text("# 项目自己的 triager 提示词\n", encoding="utf-8")
     use_agents(ws, {"triager": "true"})

@@ -1,9 +1,10 @@
-"""项目初始化（03-workbench.md 9.15）：接入之后由调度器做一次，了解项目、补上测试指令。
+"""项目初始化（03-workbench.md 9.15）：接入之后由调度器做一次，了解项目、补上测试指令、对上源码和测试目录。
 
 - 人（客户端）用 aipm onboard start 记下要做，调度器的一轮里做：isolation（隔离自检）→ survey（surveyor 会话交一份提议）→
   verify（引擎在主干的干净副本里真的运行提议的指令，通过了才写进 aipm.yaml）。
 - 会话只写 .aipm/onboard/work/proposal.json（permissions.decide 写死，不看 roles 配置），读不到也写不了这里的 state.json。
-- 只填空着的项：人写了的只拿来验证。不碰 test_evidence、paths、roles、lanes。
+- 指令只填空着的项：人写了的只拿来验证。paths 只改源码和测试目录三项，而且只改还是模板原样的、或引擎自己写的。
+  不碰 test_evidence、roles、lanes 和 paths 里别的项。
 - 状态不会没有原因地停住：每条出路都是 done、blocked（写明 problem）或回到 queued（下一次调度重做）；出错也算一条出路。
   调度器中途被停掉时状态还记着 running，下一次从那一步重做（resume）。
 """
@@ -17,18 +18,21 @@ import uuid
 from pathlib import Path
 
 from . import agents, checks, configedit, evidence, inbox, isolation, permissions
-from .repo import AipmError, Project, git, held_lock, now, schema_errors, write_text
+from .repo import AipmError, Project, git, held_lock, load_yaml, now, resource_root, schema_errors, write_text
 
 DIR = ".aipm/onboard"
 KEY = "project:surveyor:onboard"
 COMMANDS = ("commands.test", "commands.test_report")
+PATHS = ("src", "unit_tests", "e2e_tests")  # 初始化会改的 paths
+PATH_NAMES = {"src": "源码目录", "unit_tests": "测试目录", "e2e_tests": "端到端测试目录"}
+PROTECTED = ("ai_config", "release_scripts", "migrations", "contracts", "upstream_docs", "dependency_manifests")  # 源码和测试目录不能包括的
 MAX_ATTEMPTS = 3       # surveyor 最多交几次提议
 MAX_UNSTARTED = 2      # 会话连续几次没有启动起来就停下
 MAX_INTERRUPTED = 3    # 调度器连续几次在中途停掉就停下：可能就是这一步让它停的
 TOOLS = ("python3", "uv", "poetry", "node", "npm", "pnpm", "yarn", "bun", "deno", "go", "cargo", "java", "mvn", "gradle", "make", "cmake",
          "ruby", "bundle", "php", "composer", "dotnet", "swift")
 INSTALLED = (".venv", "venv", "node_modules", "vendor", "target", "build", "dist")  # 主检出里可能有、干净副本里没有的
-PUBLIC = ("state", "step", "attempt", "started_at", "updated_at", "finished_at", "summary", "notes", "commands", "isolation", "problem",
+PUBLIC = ("state", "step", "attempt", "started_at", "updated_at", "finished_at", "summary", "todo", "notes", "commands", "paths", "isolation", "problem",
           "log", "cost_usd")
 
 
@@ -36,7 +40,7 @@ PUBLIC = ("state", "step", "attempt", "started_at", "updated_at", "finished_at",
 
 def _blank() -> dict:
     return {"state": "none", "step": None, "attempt": 0, "started_at": None, "updated_at": None, "finished_at": None, "summary": "",
-            "notes": [], "commands": {}, "isolation": {"ok": None, "lines": []}, "problem": None, "log": None, "cost_usd": 0.0,
+            "todo": [], "notes": [], "commands": {}, "paths": {}, "isolation": {"ok": None, "lines": []}, "problem": None, "log": None, "cost_usd": 0.0,
             # 只给引擎自己用的：这一次的编号（--again 换一个，之前那次的结果就不作数）、上一次没通过的说明、连续没启动起来和中途停掉的次数、
             # 引擎写进 aipm.yaml 的值（重做时分得出哪些是人写的）
             "id": None, "feedback": [], "unstarted": 0, "interrupted": 0, "written": {}}
@@ -199,7 +203,7 @@ def finish(project: Project, job: agents.Job, result: dict) -> str:
             return _block(project, run, f"AI 会话连续 {times} 次没有启动起来：{why}", **spent)
         return _leave(project, run, f"会话没有启动起来（{why}），不算一次尝试，下一次调度再试", state="queued",
                       notes=[f"上一次 AI 会话没有启动起来：{why}。下一次调度再试"], **spent)
-    if not _update(project, run, step="verify", unstarted=0, notes=[], **spent):
+    if not _update(project, run, step="verify", unstarted=0, todo=[], notes=[], **spent):
         return AGAIN
     ended = "会话超时" if result["timed_out"] else "会话正常结束" if result["ok"] else f"会话失败，退出码 {result['exit']}"
     return verify(project, run, ended)
@@ -303,17 +307,59 @@ def _try(project: Project, key: str, command: str, samples: list[str], commit: s
     return True, f"{where}通过，{ran.seconds:.0f} 秒" + (f"，样本 {'、'.join(samples)} 里 {passed} 个用例通过" if cases else "")
 
 
-def _path_notes(project: Project, proposal: dict, files: set[str]) -> list[str]:
-    """源码和测试目录跟 paths 对不上：引擎不改 paths，告诉人。"""
-    src = permissions.named(project.config, "src")
-    tests = permissions.named(project.config, "unit_tests") + permissions.named(project.config, "e2e_tests")
-    stray = [s for s in proposal["samples"] if not permissions.matches(s, tests)]
-    there = sorted(f for f in files if permissions.matches(f, tests)) if not proposal["has_tests"] else []
-    return [*([f"测试文件 {'、'.join(stray)} 不在 aipm.yaml 的 paths.unit_tests、paths.e2e_tests（{'、'.join(tests)}）里：写测试的 AI 写不到那里，"
-               "要改 paths"] if stray else []),
-            *([f"aipm.yaml 的 paths.src（{'、'.join(src)}）在主干上一个文件都没对上：源码在别处的话要改 paths，不然写代码的 AI 写不到那里"]
-              if not any(permissions.matches(f, src) for f in files) else []),
-            *([f"AI 说项目还没有测试，但主干的测试目录里有 {len(there)} 个文件（例如 {there[0]}），请看一下"] if there else [])]
+# ---------- 源码和测试目录（aipm.yaml 的 paths） ----------
+# 它们决定写代码、写测试的 AI 能写哪里，所以 AI 只说是哪几个目录，能不能用由引擎核对，写成什么样由引擎定。
+
+def _glob(config: dict, entry: str, files: set[str]) -> tuple[str, str]:
+    """AI 说的一个目录（或文件）写成 paths 里的样子。返回（写法，不能用的原因）。"""
+    name = entry.strip().removeprefix("./").rstrip("/")
+    if not name or any(c in name for c in "*?\\") or not name.isprintable() or any(part.startswith(".") or not part for part in name.split("/")):
+        return "", f"paths 里的 {entry!r} 不能用：写仓库里的一个目录或文件（相对仓库根目录，不用通配符，不能是整个仓库或点开头的）"
+    inside = [f for f in files if f.startswith(name + "/")]
+    if name not in files and not inside:
+        return "", f"paths 里的 {entry} 在主干上不存在"
+    globs = permissions.expand([*[f"@{p}" for p in PROTECTED], *(config.get("always_deny") or [])], config.get("paths") or {})
+    # 现在就包括的，和以后会放到里面的（scripts 包括了 scripts/release/**）；本来就在里面的单个文件由别的规则保护，不因此拒绝整个目录
+    hit = next((g for g in globs if g.startswith(name + "/") or permissions.matches(name if name in files else name + "/x", [g])), None)
+    return ("", f"paths 里的 {entry} 不能用：它包括受保护的 {hit}。写更小的目录") if hit else (name if name in files else name + "/**", "")
+
+
+def _paths(config: dict, proposal: dict, files: set[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """提议的目录写成 paths 的样子，和不能用的原因。"""
+    out, wrong = {}, []
+    for name in PATHS:
+        found = [_glob(config, e, files) for e in proposal["paths"][name]]
+        out[name] = list(dict.fromkeys(g for g, _ in found if g))
+        wrong += [why for _, why in found if why]
+    tests = out["unit_tests"] + out["e2e_tests"]
+    wrong += [f"源码目录 {g.removesuffix('/**')} 在测试目录里面：分不开写代码和写测试的范围，重新写清楚哪些是源码、哪些是测试"
+              for g in out["src"] if permissions.matches(g.replace("**", "x"), tests)]
+    return out, wrong
+
+
+def _choose(project: Project, found: dict[str, list[str]], files: set[str], written: dict) -> dict[str, dict]:
+    """每一项现在的值、谁定的、要改成什么（want，None 是不改）。人改过的不改；已经包括了找到的目录的也不改。"""
+    template, out = (load_yaml(resource_root() / "templates" / "config" / "aipm.yaml") or {})["paths"], {}
+    for name in PATHS:
+        now_, key = permissions.named(project.config, name), f"paths.{name}"
+        by = "ai" if now_ and now_ == written.get(key) else "default" if now_ in ([], template[name]) else "human"
+        fits = all(permissions.matches(f, now_) for f in files if permissions.matches(f, found[name]))
+        want = None
+        if by != "human" and not fits:  # 原来的里面还对得上别的文件的留着
+            want = found[name] + [g for g in now_ if any(permissions.matches(f, [g]) and not permissions.matches(f, found[name]) for f in files)]
+        out[name] = {"value": now_, "by": by, "want": want}
+    return out
+
+
+def _path_todo(project: Project, samples: list[str], has_tests: bool, files: set[str]) -> list[str]:
+    """写完之后还对不上的，只能由人处理。"""
+    config = project.config
+    stray = [s for s in samples if not permissions.is_test(config, s)]
+    there = sorted(f for f in files if permissions.is_test(config, f)) if not has_tests else []
+    return [*([f"测试文件 {'、'.join(stray)} 不在测试目录里，写测试的 AI 改不了它。在 aipm.yaml 的 paths.unit_tests 里写上测试在哪里"] if stray else []),
+            *(["源码目录在主干上一个文件都没对上，写代码的 AI 改不了现有的代码。在 aipm.yaml 的 paths.src 里写上源码在哪里"]
+              if files and not any(permissions.is_source(config, f) for f in files) else []),
+            *([f"AI 说项目还没有测试，但测试目录里有 {len(there)} 个文件（例如 {there[0]}），请看一下"] if there else [])]
 
 
 def _verify(project: Project, run: str, ended: str) -> str:
@@ -324,11 +370,22 @@ def _verify(project: Project, run: str, ended: str) -> str:
     commit = _trunk(project)
     files = {f for f in (git(project.root, "ls-tree", "-r", "-z", "--name-only", commit) or "").split("\0") if f}
     filled = {k: _value(project, k) for k in COMMANDS}
-    said = {"summary": proposal["summary"].strip()[:2000], "notes": [n.strip()[:1000] for n in proposal["notes"] if n.strip()][:20]}
+    said = {"summary": proposal["summary"].strip()[:2000], **{k: [n.strip()[:1000] for n in proposal[k] if n.strip()][:20] for k in ("todo", "notes")}}
     wrong = _wrong(proposal, filled, files)
+    found, bad = _paths(project.config, proposal, files)
+    if bad and st["attempt"] < MAX_ATTEMPTS:
+        wrong += bad
     if wrong:
         return _failed(project, run, wrong, **said)
-    notes, commands, failed = said["notes"], {}, []
+    todo, commands, failed = said["todo"], {}, []
+    if bad:  # 次数用完了：目录的事不拖住测试指令，这几项不改，交给人
+        found = {name: [] for name in PATHS}
+        todo.append("AI 找到的源码和测试目录不能用，引擎没有改：" + "；".join(bad))
+    mixed = [s for s in proposal["samples"] if permissions.matches(s, found["src"]) and not permissions.matches(s, found["unit_tests"] + found["e2e_tests"])]
+    if mixed:  # 测试文件和源码混在同一个目录里：写上源码目录就等于让写代码的 AI 也能改测试，不替人决定
+        found["src"] = []
+        todo.append(f"测试文件和源码放在同一个目录里（例如 {mixed[0]}），引擎分不开写代码和写测试的 AI 各能改哪些，没有改源码目录。"
+                    "在 aipm.yaml 的 paths 里写清楚源码和测试各是哪些文件")
     for key in COMMANDS:
         value = filled[key] or proposal[key.split(".")[1]].strip()
         by = "human" if filled[key] and st["written"].get(key) != filled[key] else "ai"
@@ -340,21 +397,24 @@ def _verify(project: Project, run: str, ended: str) -> str:
         if not ok and not filled[key] and proposal["has_tests"]:
             failed.append(detail)
         elif not ok and proposal["has_tests"]:
-            notes.append(f"aipm.yaml 里已经有的 {key} 没有通过，引擎没有改它：{detail}")
+            todo.append(f"aipm.yaml 里已经有的 {key} 没有通过，引擎没有改它：{detail}")
         elif not value:
-            notes.append(f"{key} 还空着：{detail}")
-    notes += _path_notes(project, proposal, files)
+            todo.append(f"{key} 还空着：{detail}")
     said["commands"] = commands
     if failed:
         return _failed(project, run, failed, **said)
-    mine = {k: c["value"] for k, c in commands.items() if c["value"] and not filled[k]}
+    paths = _choose(project, found, files, st["written"])
+    if any("/" not in g for g in paths["src"]["want"] or []):
+        said["notes"].append("有源码直接放在仓库的根目录：AI 能改现有的这些文件，不能在根目录里新建文件")
+    mine = {**{k: c["value"] for k, c in commands.items() if c["value"] and not filled[k]},
+            **{f"paths.{k}": p["want"] for k, p in paths.items() if p["want"]}}
     if not _update(project, run, written={**st["written"], **mine}, **said):  # 先记下哪些是引擎写的：写到一半停了也分得出
         return AGAIN
-    return _write(project, run, filled, commands, said)
+    return _write(project, run, filled, commands, paths, said, lambda: _path_todo(project, [s for s in proposal["samples"] if s not in mixed], proposal["has_tests"], files))
 
 
-def _write(project: Project, run: str, filled: dict, commands: dict, said: dict) -> str:
-    """把核对过的指令写进 aipm.yaml，只填空着的。写之前重新读文件：初始化期间人改了的以人的为准。"""
+def _write(project: Project, run: str, filled: dict, commands: dict, paths: dict, said: dict, left) -> str:
+    """把核对过的指令和目录写进 aipm.yaml。写之前重新读文件：初始化期间人改了的以人的为准。left：写完之后还对不上的目录。"""
     with configedit.lock(project):  # 看是不是空着和写是一步：人正在改的等他改完再看
         for key, item in commands.items():
             live, value = _value(project, key), item["value"]
@@ -367,5 +427,17 @@ def _write(project: Project, run: str, filled: dict, commands: dict, said: dict)
                 configedit.set_value(project, key, value)
             except (AipmError, OSError) as e:
                 return _block(project, run, f"{key} 写不进 aipm.yaml：{e}\n要写的值是：{value}", **said)
+        for name, p in paths.items():
+            live, want = permissions.named(project.config, name), p.pop("want")
+            if live != p["value"]:
+                p.update(value=live, by="human")
+            elif want:
+                try:
+                    configedit.set_paths(project, name, want)
+                    p.update(value=want, by="ai")
+                except (AipmError, OSError) as e:  # 测试指令已经能用：不因为目录停下
+                    said["todo"].append(f"{PATH_NAMES[name]}写不进 aipm.yaml：{e}\n要写的值是：{'、'.join(want)}")
+    said["paths"] = {f"paths.{name}": p for name, p in paths.items()}
+    said["todo"] += left()
     return _leave(project, run, "做完了：" + "；".join(f"{k} {'验证过' if c['verified'] else '没有验证'}" for k, c in commands.items()),
                   state="done", step=None, problem=None, finished_at=now(), feedback=[], **said)

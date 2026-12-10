@@ -66,12 +66,17 @@ describe("项目初始化的提示条", () => {
     expect(n.more).toContain("unrecognized arguments");
   });
 
-  it("做完了：对项目的了解、测试指令、要知道的事；关掉之后不再出现，重新做一次又有", () => {
+  it("做完了：只说项目是什么、测试指令能不能用、要人处理的事，别的折叠；关掉之后不再出现，重新做一次又有", () => {
     const n = notice({ show: done })!;
-    expect([n.tone, ids(n), n.more]).toEqual(["ok", ["close"], null]);
-    expect(n.lines).toEqual([done.summary, expect.stringMatching(/^测试指令：.*能用$/), expect.stringMatching(/^逐个用例的测试指令：.*能用$/), ...done.notes]);
-    const unverified = { ...done, commands: { "commands.test": { value: "make test", by: "human" as const, verified: false, detail: "没有试运行" } } };
-    expect(notice({ show: unverified })!.lines[1]).toBe("测试指令（你填的）：make test。还没有验证：没有试运行");
+    expect([n.tone, n.title, ids(n)]).toEqual(["ok", "项目初始化好了", ["close"]]);
+    expect(n.lines).toEqual([done.summary, "测试指令试过了，能用。"]);
+    for (const part of [done.commands["commands.test_report"]!.value, "测试目录：tests/**", ...done.notes]) expect(n.more).toContain(part);
+    const mine = { value: "make test", by: "human" as const, verified: false, detail: "没有试运行" };
+    const unverified = notice({ show: { ...done, commands: { "commands.test": mine, "commands.test_report": mine } } })!;
+    expect(unverified.lines).toEqual([done.summary, "测试指令还没有验证：没有试运行"]);
+    expect(unverified.more).toContain("测试指令（你填的）：make test");
+    const todo = notice({ show: { ...done, commands: { "commands.test": mine }, todo: ["commands.test 没有通过：没有试运行"] } })!;
+    expect([todo.tone, todo.title, todo.lines]).toEqual(["warn", "项目初始化好了，还有 1 件事要你处理", [done.summary, "要你处理：测试指令 没有通过：没有试运行"]]);
     expect(notice({ show: done, seen: done.finished_at })).toBeNull();
     expect(notice({ show: { ...done, finished_at: after(9999) }, seen: done.finished_at })).not.toBeNull();
   });

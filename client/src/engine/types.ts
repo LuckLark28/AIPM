@@ -462,7 +462,12 @@ export interface OnboardShow {
   updated_at: string | null;
   finished_at: string | null;
   summary: string;
+  /** 要人处理的事 */
+  todo: string[];
+  /** 别的值得知道的事，不用处理 */
   notes: string[];
+  /** 源码和测试目录。default：模板原样的，已经对得上 */
+  paths: Partial<Record<"paths.src" | "paths.unit_tests" | "paths.e2e_tests", { value: string[]; by: "ai" | "human" | "default" }>>;
   commands: Partial<Record<"commands.test" | "commands.test_report", OnboardCommand>>;
   isolation: { ok: boolean | null; lines: string[] };
   problem: string | null;

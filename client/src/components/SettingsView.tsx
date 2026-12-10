@@ -161,7 +161,7 @@ function LastOnboard({ show, actions }: { show: OnboardShow; actions: Actions })
   return (
     <section className="settings-section">
       <h2>项目初始化</h2>
-      <p className="small muted">AI 读一遍项目，找出怎么运行它的测试；引擎真的跑一遍，能用才填进上面空着的测试命令。你填过的不改。</p>
+      <p className="small muted">AI 读一遍项目，找出怎么运行它的测试、源码和测试各在哪里。引擎核对过，能用才写进配置；你改过的不动。</p>
       <CheckRow tone={now.tone} text={now.text} detail={show.finished_at ? clock(show.finished_at) : null}>
         {said.lines.map((l, i) => (
           <span key={i} className="small">
