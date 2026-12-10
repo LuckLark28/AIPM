@@ -1,0 +1,25 @@
+{
+  "state": "running",
+  "needed": false,
+  "step": "survey",
+  "attempt": 1,
+  "started_at": "2026-12-10T04:38:13Z",
+  "updated_at": "2026-12-10T04:38:14Z",
+  "finished_at": null,
+  "summary": "",
+  "todo": [],
+  "notes": [],
+  "commands": {},
+  "paths": {},
+  "isolation": {
+    "ok": true,
+    "lines": [
+      "检查命令：通过",
+      "会话：通过"
+    ]
+  },
+  "problem": null,
+  "log": null,
+  "cost_usd": 0.0,
+  "max_attempts": 3
+}

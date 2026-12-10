@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -133,7 +134,7 @@ def test_agent_sessions_do_not_touch_the_network_for_numbers(two, monkeypatch):
     real = subprocess.run
 
     def run(argv, *x, **k):
-        if isinstance(argv, list) and argv[:1] == ["git"] and ("ls-remote" in argv or "push" in argv):
+        if isinstance(argv, list) and argv and os.path.basename(argv[0]) == "git" and ("ls-remote" in argv or "push" in argv):
             seen.append(argv)
         return real(argv, *x, **k)
     monkeypatch.setattr(subprocess, "run", run)
@@ -174,7 +175,7 @@ def test_without_a_remote_numbers_are_local_and_no_network_is_touched(tmp_path, 
     real = subprocess.run
 
     def run(argv, *x, **k):
-        if isinstance(argv, list) and argv[:1] == ["git"] and ("ls-remote" in argv or "push" in argv or "fetch" in argv):
+        if isinstance(argv, list) and argv and os.path.basename(argv[0]) == "git" and ("ls-remote" in argv or "push" in argv or "fetch" in argv):
             seen.append(argv)
         return real(argv, *x, **k)
     monkeypatch.setattr(subprocess, "run", run)

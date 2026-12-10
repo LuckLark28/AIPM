@@ -121,6 +121,25 @@ def merge(ws) -> dict:
     return result
 
 
+def fixed_and_merged(ws, monkeypatch, merged: bool = True) -> None:
+    """outage 夹具刚给出的状态上：事故、回滚，各角色做完修复（scope_and_work 的默认做法），merged 时再合并、过 develop 闸门。
+    走完的状态存成快照，别的测试直接复制。之前改过什么的测试不能用它，照旧逐步调用。"""
+    def work():
+        incident_and_rollback(ws)
+        scope_and_work(ws, monkeypatch)
+
+    if not merged:
+        cached_state("outage-fixed", ws.root, work)
+        return
+
+    def build():
+        fixed_and_merged(ws, monkeypatch, merged=False)
+        result = merge(ws)
+        assert result["ok"], result["note"]
+
+    cached_state("outage-merged", ws.root, build)
+
+
 def releaser(ws, monkeypatch, before_submit=None) -> tuple[int, str]:
     """releaser 写发布方案（引用项目里已有的脚本）并提交。"""
     f = fix(ws)
@@ -237,8 +256,7 @@ def test_reproduction_is_checked_on_the_bad_commit_by_the_engine(outage, monkeyp
 
 def test_a_test_that_cannot_run_on_the_bad_commit_is_not_a_reproduction(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
+    fixed_and_merged(ws, monkeypatch, merged=False)
     change = Project(ws.root).change(FIX)
     from aipm import incident
     develop_ok = merge(ws)
@@ -253,9 +271,7 @@ def test_a_test_that_cannot_run_on_the_bad_commit_is_not_a_reproduction(outage, 
 
 def test_a_fix_that_breaks_production_again_is_rolled_back_and_handed_over(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     assert releaser(ws, monkeypatch)[0] == 0
     (ws.root / ".aipm" / "still-broken").write_text("x", encoding="utf-8")  # 修复上线之后仍然不可用
     [result] = dispatch(ws, "--change", FIX)[0]["results"]
@@ -325,9 +341,7 @@ def test_without_the_policy_the_fix_waits_for_a_human_and_someone_is_told(outage
 ])
 def test_an_unmet_condition_means_a_human_confirms_and_is_told(outage, monkeypatch, spoil, condition):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     code, out = releaser(ws, monkeypatch, spoil)
     assert code == 0 and f"按策略自动发布的条件 {condition} 没有满足" in out and "已用 monitoring.on_urgent 通知人" in out
     f = status_of(ws, FIX)
@@ -344,7 +358,7 @@ def test_a_failed_minor_release_is_not_done(minor, monkeypatch):
     from test_lanes import fill_minor
     fill_minor(minor)
     minor.commit_all("方案")
-    assert minor.run("submit")[0] == 0 and minor.run("approve", "--by", "alice")[0] == 0
+    assert minor.run("submit")[0] == 0 and minor.status()["stage"] == "develop"  # 需求已在 plan 批过，技术方案不等人
     assert minor.run("develop", "start")[0] == 0
     minor.finish_all_work(monkeypatch)
     assert minor.run("develop", "merge")[0] == 0
@@ -366,9 +380,7 @@ def test_a_failed_minor_release_is_not_done(minor, monkeypatch):
 
 def test_policy_changed_after_the_decision_voids_it_and_a_human_confirms(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     assert releaser(ws, monkeypatch)[0] == 0 and status_of(ws, FIX)["state"] == "awaiting_release"
     lanes = ws.root / "lanes.yaml"
     lanes.write_text(lanes.read_text(encoding="utf-8").replace("max_files_changed: 10", "max_files_changed: 9"), encoding="utf-8")
@@ -399,9 +411,7 @@ def submit_as_releaser(ws, monkeypatch) -> tuple[int, str]:
 @pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_after_a_human_rejects_the_release_policy_never_confirms_it(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     releaser(ws, monkeypatch, lambda f: (f.work / "notes.txt").write_text("x\n", encoding="utf-8"))  # 条件不满足，转给人
     assert status_of(ws, FIX)["state"] == "awaiting_approval"
     assert fix(ws).run("reject", "--change", FIX, "--reason", "这个修复方向不对，不要发布", "--by", "alice")[0] == 0
@@ -423,9 +433,8 @@ def test_after_a_human_rejects_the_release_policy_never_confirms_it(outage, monk
 def test_a_policy_decision_is_used_for_one_release_attempt_only(outage, monkeypatch):
     """按策略发布的修复又引起事故、被回滚、交给人。人恢复它：不能回到等待发布、原样再自动发布一次。"""
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"] and releaser(ws, monkeypatch)[0] == 0
+    fixed_and_merged(ws, monkeypatch)
+    assert releaser(ws, monkeypatch)[0] == 0
     (ws.root / ".aipm" / "still-broken").write_text("x", encoding="utf-8")
     dispatch(ws, "--change", FIX)
     ws.run("health", "check")
@@ -452,9 +461,7 @@ def test_a_policy_decision_is_used_for_one_release_attempt_only(outage, monkeypa
 def test_a_policy_confirmation_with_a_new_rehearsal_command_is_not_run_by_the_engine(outage, monkeypatch):
     """releaser 在发布方案里加了一条演练命令：方案里引擎会执行的内容和事故里那次不同，要人确认；调度器不执行它。"""
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     f = fix(ws)
     plan = yaml.safe_load((ws.work / "changes" / CHG / "deploy-plan.yaml").read_text(encoding="utf-8"))
     plan["change_id"] = FIX
@@ -472,9 +479,7 @@ def test_a_policy_confirmation_with_a_new_rehearsal_command_is_not_run_by_the_en
 
 def test_policy_scripts_are_compared_as_committed_not_as_in_the_workspace(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     f = fix(ws)
     commit_file(f.work, "scripts/release/deploy.sh", "改发布脚本", "#!/bin/sh\necho 不一样\n")
     (f.work / "scripts/release/deploy.sh").write_text((ws.work / "scripts/release/deploy.sh").read_text(), encoding="utf-8")
@@ -523,9 +528,8 @@ def test_a_human_can_withdraw_a_confirmed_release(deploying):
 
 def test_a_human_can_stop_a_policy_release_before_the_engine_runs_it(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"] and releaser(ws, monkeypatch)[0] == 0
+    fixed_and_merged(ws, monkeypatch)
+    assert releaser(ws, monkeypatch)[0] == 0
     assert [j["action"] for j in dispatch(ws, "--dry-run", "--change", FIX)[0]["jobs"]] == ["auto_release"]
     code, out = fix(ws).run("reject", "--change", FIX, "--reason", "先别发", "--by", "alice")
     assert code == 0 and status_of(ws, FIX)["state"] == "in_progress"
@@ -572,9 +576,8 @@ def test_without_auto_fix_the_incident_is_handed_over(outage):
 
 def test_a_failed_fix_release_is_not_retried_and_is_handed_over(outage, monkeypatch):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"] and releaser(ws, monkeypatch)[0] == 0
+    fixed_and_merged(ws, monkeypatch)
+    assert releaser(ws, monkeypatch)[0] == 0
     fail(ws, "deploy")
     [result] = dispatch(ws, "--change", FIX)[0]["results"]
     assert not result["ok"]
@@ -638,9 +641,7 @@ def test_a_forged_policy_decision_on_an_ordinary_change_is_rejected(deploying):
 @pytest.mark.tampers_state  # 直接改状态文件，伪造按策略的决定
 def test_tampered_policy_records_do_not_count(outage, monkeypatch, tamper, expected):
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     f = fix(ws)
     head = git(f.work, "rev-parse", "HEAD")
     record = forged(ws, head, FIX)
@@ -655,9 +656,7 @@ def test_a_forged_decision_whose_facts_are_false_is_caught_before_release(outage
     """记录写得天衣无缝（来源确实是事故、条件都写着满足、是第一条确认），但事实不满足：复现测试在出问题的提交上也通过。
     G3 只做不运行测试的核对，看不出来；发布之前的重新判定拦住它，作废确认、回去重新确认。"""
     ws = outage
-    incident_and_rollback(ws)
-    scope_and_work(ws, monkeypatch)
-    assert merge(ws)["ok"]
+    fixed_and_merged(ws, monkeypatch)
     f = fix(ws)
     plan = yaml.safe_load((ws.work / "changes" / CHG / "deploy-plan.yaml").read_text(encoding="utf-8"))
     plan["change_id"] = FIX

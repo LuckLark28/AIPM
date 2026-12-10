@@ -93,6 +93,32 @@ def behind(change: Change) -> bool:
     return bool(trunk and tip) and not _contains(project, trunk, tip)
 
 
+def follow_trunk(change: Change, status: dict) -> str | None:
+    """起点（status.origin_commit）跟上合进变更分支的主干。返回给人看的说明；不用移时返回 None。
+
+    变更分支和主干的分叉点（变更分支上合进来的最新的主干提交）不在起点里，说明起点之后又合进了主干：引擎跟上主干，
+    或者人解决冲突时自己合并的。起点移到这个主干提交：“没有这次变更的代码”于是含主干新来的实现（别人的改动不算成这次变更的），
+    又不含这次变更自己的实现（它还没发布，主干上没有）。起点只用来取实现代码、看改过哪些文件，不含这次变更的文档没有关系。
+    主干已经有这次变更自己的提交（这个变更发布过、被回滚之后重新打开）时不移：那个分叉点上有这次变更自己的实现。
+    “自己的提交”按变更分支自己这条线认（起点之后的 first-parent：合进来的主干提交是合并提交的第二个父提交，不在这条线上），
+    不按“主干包含起点”认：直接从 develop 开始的通道，起点本身就是一个主干提交，主干当然包含它，那不说明变更发布过。
+    读不出来时不移（宁可把改动之前的代码算窄，多核对，不能把这次变更的实现算进去）。"""
+    origin = status.get("origin_commit")
+    project = change.project
+    if not origin or not project.uses_git or not (change.workspace / ".git").exists():
+        return None
+    trunk = _ref(project, f"refs/heads/{project.base}")
+    fork = git(change.workspace, "merge-base", "HEAD", trunk) if trunk else None
+    if not fork or fork == origin or _contains(project, fork, origin):
+        return None  # 起点之后没有合进新的主干
+    own = git(change.workspace, "rev-list", "--first-parent", f"{origin}..HEAD")
+    theirs = git(change.workspace, "rev-list", f"{origin}..{fork}")
+    if own is None or theirs is None or set(own.split()) & set(theirs.split()):
+        return None
+    status["origin_commit"] = fork
+    return f"改动之前的代码的起点随合进来的主干移到 {fork[:10]}（原来是 {origin[:10]}）"
+
+
 def catch_up(change: Change) -> str:
     """把主干合进变更的工作区。冲突时撤销这次合并，报告冲突的文件：这不是哪个角色能修的，交给人。"""
     project, ws = change.project, change.workspace

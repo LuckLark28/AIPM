@@ -203,7 +203,8 @@
                     "pattern": "^TS-[0-9]{2,}$"
                   }
                 }
-              }
+              },
+              "description": "被作废、回到待办的任务和测试。L3、L4 同意时按追溯链算（scope 里写明依据），或由人用 --redo-task、--redo-test 指定"
             },
             "applied_at": {
               "oneOf": [
@@ -270,6 +271,226 @@
             "applied_by": {
               "type": "string",
               "description": "落实的人或角色"
+            },
+            "scope": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "L3、L4 同意时作废范围的依据（03-workbench.md 9.13，02-engine.md 第 6 节“L3、L4 被同意时作废的范围”）：basis 是 computed（按追溯链算）、all（算不清楚，全部作废，why 写明原因）或 human（人用 --redo-task、--redo-test 指定）；acs 是受影响的验收标准，by_ac 是每条验收标准为什么受影响、关联的任务和测试；kept 是保留了状态的任务和测试；baseline 是同意时每条验收标准、成功标准、任务、测试的内容摘要和关联，回到 develop 时据此对比；reapproval 是回到 develop 时对比的结果和另外作废的",
+              "properties": {
+                "basis": {
+                  "enum": [
+                    "computed",
+                    "all",
+                    "human"
+                  ]
+                },
+                "why": {
+                  "type": "string"
+                },
+                "acs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "by_ac": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "tasks",
+                      "tests",
+                      "why"
+                    ],
+                    "properties": {
+                      "tasks": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "tests": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "why": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "kept": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "tests": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "baseline": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "acs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "scs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "links": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "tasks": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "tests": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "tasks": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "tests": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "reapproval": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "basis",
+                    "why",
+                    "acs",
+                    "tasks",
+                    "tests",
+                    "kept"
+                  ],
+                  "description": "回到 develop 时对比重新批准前后的验收标准：新增、删掉、内容变了的（acs），因此另外作废的任务和测试，新出现的任务和测试（new，本来就是待办），保留了状态的（kept）",
+                  "properties": {
+                    "basis": {
+                      "enum": [
+                        "computed",
+                        "all"
+                      ]
+                    },
+                    "why": {
+                      "type": "string"
+                    },
+                    "acs": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "removed": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "changed": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "tests": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "new": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "tasks": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "tests": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "kept": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "tasks": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "tests": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }

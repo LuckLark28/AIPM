@@ -55,7 +55,7 @@ flowchart LR
 | 通道 | plan | design | architect | deploy |
 |---|---|---|---|---|
 | hotfix | 无此阶段 | 无此阶段 | 无此阶段 | 人确认 |
-| minor | 自动 | 无此阶段 | 人审批（intent 和技术方案一起审） | 人确认 |
+| minor | 人审批（简版 intent） | 无此阶段 | 自动（靠独立审查和闸门）；新增外部依赖、任务数超过阈值时人审批 | 人确认 |
 | feature | 人审批 | 人审批 | 按条件触发 | 人确认 |
 | critical | 人审批 | 人审批 | 人审批 | 人确认 |
 
@@ -71,14 +71,23 @@ stateDiagram-v2
     in_progress --> next: submit，闸门通过且无需人审批
     awaiting_approval --> next: approve
     awaiting_approval --> in_progress: reject
+    awaiting_approval --> signed_waiting: approve，唯一没通过的是“审查之后内容变了”（design、architect）
+    signed_waiting --> next: 重新审查通过，引擎核对后按这次签名批准
+    signed_waiting --> awaiting_approval: 审查不通过 / 内容又变 / 签名用不了 / 撤回签名（签名作废）
+    signed_waiting --> in_progress: reject（撤回签名并退回）
     in_progress --> blocked: L3 或 L4 变更请求 / 熔断 / 修复次数两次用完
     blocked --> in_progress: 驳回变更请求 / resume
+    in_progress --> blocked: suspend（人暂缓，awaiting_approval、awaiting_release、blocked 也能暂缓）
+    blocked --> in_progress: 从暂缓 resume，回到暂缓之前的状态
     blocked --> earlier: 采纳变更请求 / regress
     in_progress --> cancelled: cancel
     blocked --> cancelled: cancel
     next: 下一阶段 in_progress，最后一个阶段之后为 done
     earlier: 更早的阶段 in_progress
+    signed_waiting: awaiting_approval，已签名，等重新审查（只启动审查者，文档只读）
 ```
+
+`signed_waiting` 不是一个新的状态：`status.yaml` 的 `state` 仍是 `awaiting_approval`，另记一条 `rereview`。这期间暂缓、暂停、退回、取消、改通道，签名都作废，按那个动作的规则流转。规则见 [02-engine.md](02-engine.md) 16.1。
 
 ## 4. architect 出口：技术方案要不要人审
 
@@ -87,14 +96,15 @@ flowchart TD
     S["aipm submit"] --> G{"机器闸门<br/>A1–A6 通过？"}
     G -->|"否"| FIX["留在 architect，修改后重新提交"]
     G -->|"是"| L{"通道"}
-    L -->|"critical / minor"| HUMAN["等待人审批"]
+    L -->|"critical"| HUMAN["等待人审批"]
     L -->|"feature"| C{"命中任一条件？<br/>修改了契约<br/>有不向后兼容的改动<br/>新增外部依赖或服务<br/>任务数超过阈值<br/>判定不了"}
     C -->|"是"| HUMAN
     C -->|"否"| CLEAN{"上游文档和契约<br/>都已提交？"}
+    L -->|"minor"| CLEAN
     HUMAN -->|"approve"| CLEAN
     HUMAN -.->|"reject"| FIX
     CLEAN -->|"否"| COMMIT["拒绝推进，列出未提交的文件"]
-    CLEAN -->|"是"| DEV(["进入 develop<br/>记录 baseline 提交"])
+    CLEAN -->|"是"| DEV(["进入 develop<br/>记录这一轮的 baseline 提交<br/>（第一次进入时也记下起点）"])
 ```
 
 ## 5. develop 内部：三个角色并行
@@ -150,11 +160,13 @@ flowchart TD
     L3 --> PAUSE["变更暂停，所有 agent 停止写入"]
     L4 --> PAUSE
     PAUSE --> R34{"人裁决"}
-    R34 -->|"驳回"| RESTORE
-    R34 -->|"采纳 L3"| BACKD(["退回 design"])
-    R34 -->|"采纳 L4"| BACKP(["退回 plan"])
-    BACKD --> AGAIN["按正常流程修改并重新审批<br/>回到 develop 时变更请求自动标记为已落实"]
+    R34 -->|"驳回（写理由）"| RESTORE
+    R34 -->|"采纳（写理由）"| SCOPE["引擎按追溯链算作废的范围<br/>改到的验收标准关联的任务、测试和依赖它们的任务<br/>算不清楚就全部作废"]
+    SCOPE -->|"L3"| BACKD(["退回 design"])
+    SCOPE -->|"L4"| BACKP(["退回 plan"])
+    BACKD --> AGAIN["按正常流程修改并重新审批"]
     BACKP --> AGAIN
+    AGAIN --> REDEV["回到 develop：变更请求自动标记为已落实<br/>对比批准前后的验收标准，变了的关联的任务、测试也作废<br/>其余保留原状态"]
 ```
 
 ## 7. 测试失败的处理和仲裁
@@ -259,12 +271,16 @@ flowchart TD
     HOTFIX --> CANDS
     POOL --> TRIAGE["triager 整理<br/>去重、合并、注明被否决过的相似候选"]
     TRIAGE --> CANDS["候选池<br/>按固定公式算出的优先级排序"]
-    CANDS --> H{"人批量处理"}
-    H -->|"批准"| NEWCHG(["创建新变更，进入 plan"])
+    CANDS --> DRAFT["planner 在候选旁边起草需求文档<br/>aipm candidate draft，P1–P3 通过才存下"]
+    DRAFT --> QA["人回答文档里的待定问题<br/>aipm open-question resolve --candidate"]
+    QA --> H{"人批量处理"}
+    H -->|"批准：一次签名"| NEWCHG(["建变更、放文档、提交、批准需求<br/>进入 design（minor 进入 architect）"])
     H -->|"否决，必须写理由"| REJ["理由留给下一次整理参考"]
 ```
 
-hotfix 的复盘候选带有时限。超过时限没有被人批准或否决，就不能再开新的 hotfix。
+hotfix 的复盘候选带有时限。超过时限没有被人批准或否决，就不能再开新的 hotfix。复盘的需求文档由引擎放一份初稿，planner 补全。
+
+批准的是候选连同它的需求文档，所以变更建出来时需求已经批准，不再为它启动 planner。几条一起批准时各自独立，一条不行不影响别的。被合并的候选的文档丢掉，留下的那条按合并后的来源重写；否决时还没起草好的不再起草。人自己提的需求也可以先在本机的草稿（`aipm draft`）里写好，用 `aipm new --draft` 同样一次签名建变更、批准需求。规则见 [02-engine.md](02-engine.md) 第 28 节。
 
 ## 11. 调度器：流程怎么自己往前走
 
@@ -275,6 +291,7 @@ flowchart TD
     CRON["定时任务或 CI<br/>aipm dispatch"] --> READ["读仓库状态<br/>按固定的对应关系判定该做什么"]
     READ --> KIND{"这件事由谁做？"}
     KIND -->|"等人审批、评估、裁决<br/>或已暂停"| WAIT["不启动，列在“等待”里"]
+    KIND -->|"已签名、等重新审查"| REV["只启动审查者；有结论后<br/>引擎核对，生效或作废签名"]
     KIND -->|"建工作区、合并并提交"| ENGINE["引擎自己做<br/>确定性动作，不需要 agent"]
     KIND -->|"写文档、写代码、审查、仲裁、整理信号"| LOCK{"同一件事<br/>已有会话在跑？"}
     LOCK -->|"是"| SKIP["跳过"]

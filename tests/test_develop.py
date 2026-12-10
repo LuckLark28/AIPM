@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from aipm import cli
+from aipm.repo import spawn_fast
 
 from conftest import PLAN_BODY, Workspace, cached_state
 
@@ -19,8 +20,8 @@ TEST_COMMAND = "test -f src/onboarding/impl.txt && test -f tests/unit/onboarding
 
 
 def git(root, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                       capture_output=True, text=True)
+    argv, fast = spawn_fast(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
+    r = subprocess.run(argv, capture_output=True, text=True, **fast)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 
@@ -238,6 +239,17 @@ def test_guard_reads_live_state_from_main_checkout_inside_a_worktree(started, mo
     assert started.run("guard", "write", "--path", str(started.dir / "change-requests/CR-001.yaml"))[0] == 2
     code, out = started.run("guard", "write", "--path", str(started.state_dir / "status.yaml"))
     assert code == 2 and "引擎状态" in out
+
+
+def test_dev_cannot_write_tests_that_sit_inside_the_source_directory(started, monkeypatch):
+    config = started.root / "aipm.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace('  src: ["src/**"]', '  src: ["src/**", "tests/**"]'), encoding="utf-8")
+    wt = started.wt("dev")
+    monkeypatch.chdir(wt)
+    started.as_role(monkeypatch, "dev")
+    assert started.run("guard", "write", "--path", str(wt / "src/onboarding/impl.txt"))[0] == 0
+    code, out = started.run("guard", "write", "--path", str(wt / "tests/unit/onboarding/a.txt"))
+    assert code == 2 and "dev 不能修改测试" in out
 
 
 # ---------- 任务状态 ----------

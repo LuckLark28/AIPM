@@ -5,18 +5,27 @@ import atexit
 import contextlib
 import copy
 import fcntl
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 
-from aipm import cli, md
+# 环境要求不写字节码（PYTHONDONTWRITEBYTECODE）时，pytest 改写过断言的测试模块和引擎的模块每次、每个并行进程都要重新编译。
+# 改成写到源码目录之外的缓存目录：源码目录里照样不出现 __pycache__，编译过的不用再编译。
+if sys.dont_write_bytecode and sys.pycache_prefix is None:
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), f"aipm-tests-pycache-{os.getuid()}")
+    sys.dont_write_bytecode = False
+
+from aipm import cli, md  # noqa: E402
+from aipm.repo import spawn_fast
 
 INTENT_BODY = """
 # Intent：新手引导
@@ -219,6 +228,44 @@ def _signing(monkeypatch):
 # 很多测试需要“已经走到某个阶段”的仓库，从头建一次要上百次 git 调用。
 # 每种状态在一次测试运行里只真正建一次，存成快照；之后的测试（包括别的并行进程里的）直接复制快照。
 
+def _clonefile():
+    """macOS 的 clonefile(2)：APFS 上写时复制，一次调用复制整棵目录，不复制数据。别的系统上没有，返回 None。"""
+    try:
+        import ctypes
+        fn = ctypes.CDLL(None, use_errno=True).clonefile
+    except (OSError, AttributeError):
+        return None
+    fn.argtypes, fn.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
+    return fn
+
+
+_CLONE = _clonefile()
+_CLONE_NOFOLLOW = 0x0001  # 符号链接本身复制成符号链接
+
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    """把 src 下的全部内容复制进 dst（dst 不存在就建）。能用 clonefile 就用（快几十倍），用不了（别的文件系统、跨卷）时逐个文件复制。"""
+    dst.mkdir(parents=True, exist_ok=True)
+    for child in src.iterdir():
+        target = dst / child.name
+        if _CLONE is not None and _CLONE(bytes(child), bytes(target), _CLONE_NOFOLLOW) == 0:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.copytree(child, target, symlinks=True)
+        else:
+            shutil.copy2(child, target, follow_symlinks=False)
+
+
+def _clear(root: Path) -> None:
+    """清空 root。旧的内容改名搬到旁边（测试的临时目录里），和每个测试留下的临时目录一样由 pytest 以后清理：改名不用逐个文件删除。"""
+    children = list(root.iterdir())
+    if not children:
+        return
+    aside = Path(tempfile.mkdtemp(prefix=f"{root.name}-replaced-", dir=root.parent))
+    for child in children:
+        child.rename(aside / child.name)
+
+
 def cached_state(name: str, root: Path, build) -> None:
     """让 root 处于名为 name 的状态。build() 负责从 root 的当前状态走到那个状态，整次测试运行里只被调用一次
     （并行时别的进程等它建完，直接复制快照）。"""
@@ -228,17 +275,17 @@ def cached_state(name: str, root: Path, build) -> None:
             if not snapshot.is_dir():
                 build()
                 partial = _shared / f"snap-{name}.partial"
-                shutil.copytree(root, partial, symlinks=True)
+                _copy_tree(root, partial)
                 partial.rename(snapshot)  # 改名是原子的：别的进程看到的要么没有，要么是完整的
                 return
-    for child in root.iterdir():
-        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
-    shutil.copytree(snapshot, root, symlinks=True, dirs_exist_ok=True)
+    _clear(root)
+    _copy_tree(snapshot, root)
     # git 在 worktree 的元数据里记了绝对路径，复制到新位置后要修正。状态分支的工作区也是一个 worktree
     worktrees = [str(p) for p in (root / ".aipm" / "worktrees").glob("*/*") if p.is_dir()]
     worktrees += [str(root / ".aipm" / "state")] if (root / ".aipm" / "state" / ".git").is_file() else []
     if worktrees:
-        subprocess.run(["git", "-C", str(root), "worktree", "repair", *worktrees], capture_output=True, check=True)
+        argv, fast = spawn_fast(["git", "-C", str(root), "worktree", "repair", *worktrees])
+        subprocess.run(argv, capture_output=True, check=True, **fast)
 
 
 class Workspace:
@@ -388,6 +435,61 @@ def ws(tmp_path, monkeypatch, capsys) -> Workspace:
     return Workspace(tmp_path, capsys)
 
 
+# ---------- agent 的身份：每个测试之后核对没有留在进程里 ----------
+# 测试都在同一个进程里调用引擎，角色靠环境变量（AIPM_ROLE 等）。一个测试结束时把它留在了进程里，后面没有主动清它的测试里，
+# 人的命令（approve 等）会被当成 agent 拒绝：失败的是后面的测试，而且只在两个测试正好排到同一个进程时才出现。
+# 所以在每个测试的全部清理做完之后核对一次：留下了就恢复环境，并把这个测试记为出错，直接点出是谁。
+
+AGENT_ENV = ("AIPM_ROLE", "AIPM_CHANGE", "AIPM_TASK", "AIPM_UNIT", "AIPM_CANDIDATE", "AIPM_DRAFT", "AIPM_DISCUSSION", "AIPM_STATE_ROOT",
+             "AIPM_WORK_ROOT")
+_OUTER_ENV = {k: os.environ.get(k) for k in AGENT_ENV}  # 启动测试时就有的（在 agent 会话里跑测试）不算谁留下的
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    try:
+        return (yield)
+    finally:
+        left = {k: os.environ.get(k) for k in AGENT_ENV if os.environ.get(k) != _OUTER_ENV[k]}
+        for k in left:
+            os.environ.pop(k, None) if _OUTER_ENV[k] is None else os.environ.__setitem__(k, _OUTER_ENV[k])
+        if left:
+            pytest.fail(f"{item.nodeid} 结束时把 agent 的身份留在了进程的环境变量里：{left}。已经恢复。"
+                        "切换角色用 Workspace.run_as，或者把恢复放进 finally", pytrace=False)
+
+
+# ---------- 测试的临时目录：通过的测试的目录在进程退出时交给后台删 ----------
+# 每个测试的临时目录里是一个完整的仓库（几百个文件），全量一轮六十多万个文件。pytest 默认全部留下，到之后某一次 pytest
+# 结束时才在一个进程里逐个删除三次之前那一轮的目录，要几分钟，落在哪一次运行上说不准（同一个用户的 pytest 共用这个目录）。
+# 在测试进行中删又和测试抢系统资源。所以记下通过的测试的目录，进程退出时交给几个低优先级、不等它结束的 rm：
+# 不占这一轮的时间，之后的 pytest 也不用再删它们。没通过的测试留着目录，方便查看。
+
+_TMP = pytest.StashKey[Path]()
+_FAILED = pytest.StashKey[bool]()
+_passed_dirs: list[Path] = []
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.when == "setup" and isinstance((getattr(item, "funcargs", None) or {}).get("tmp_path"), Path):
+        item.stash[_TMP] = item.funcargs["tmp_path"]
+    if report.failed:
+        item.stash[_FAILED] = True
+    tmp = item.stash.get(_TMP, None)
+    if report.when == "teardown" and tmp is not None and not item.stash.get(_FAILED, False):
+        _passed_dirs.extend([tmp, *tmp.parent.glob(f"{tmp.name}-replaced-*")])  # 连同换快照时搬到旁边的旧内容（_clear）
+    return report
+
+
+def pytest_unconfigure(config):
+    rm = [*(["nice", "-n", "19"] if shutil.which("nice") else []), "rm", "-rf", "--"]
+    for i in range(0, len(_passed_dirs), 200):
+        subprocess.Popen([*rm, *map(str, _passed_dirs[i:i + 200])], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    _passed_dirs.clear()
+
+
 # ---------- 流转记录：每个测试之后核对 ----------
 
 def pytest_configure(config):
@@ -397,18 +499,31 @@ def pytest_configure(config):
 
 def record_problems(root: Path, strict: bool = True) -> list[str]:
     """一个项目的流转记录：每个变更从记录重放出来的通道、阶段、状态等于 status.yaml 里的；新格式的每一行符合 schema。"""
-    from jsonschema import Draft202012Validator
-
     from aipm import history
-    from aipm.repo import Project, resource_root
-    schema = json.loads((resource_root() / "schemas" / "event.schema.json").read_text(encoding="utf-8"))
-    validator = Draft202012Validator(schema)
+    from aipm.repo import Project
     project = Project(root)
     problems = history.replay_problems(project, strict=strict)
     for n, e in enumerate(history.read(project), 1):
         if e.get("v"):
-            problems += [f"第 {n} 行（{e.get('type')}）不符合格式：{err.message}" for err in validator.iter_errors(e)]
+            key = json.dumps(e, sort_keys=True, ensure_ascii=False)
+            if key in _valid_events:  # 从快照复制来的记录，在别的测试里已经核对过同一行
+                continue
+            errors = [f"第 {n} 行（{e.get('type')}）不符合格式：{err.message}" for err in _event_validator().iter_errors(e)]
+            problems += errors
+            if not errors:
+                _valid_events.add(key)
     return problems
+
+
+_valid_events: set[str] = set()
+
+
+@functools.cache
+def _event_validator():
+    from jsonschema import Draft202012Validator
+
+    from aipm.repo import resource_root
+    return Draft202012Validator(json.loads((resource_root() / "schemas" / "event.schema.json").read_text(encoding="utf-8")))
 
 
 @pytest.fixture(autouse=True)

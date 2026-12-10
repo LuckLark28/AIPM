@@ -120,6 +120,13 @@
         "null"
       ]
     },
+    "origin_commit": {
+      "description": "改动之前的代码的起点：第一次进入 develop 时记下，退回再进入不变，只随合进变更分支的主干移动。没有时用 baseline_commit（02-engine.md 第 6 节）",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "approvals": {
       "type": "array",
       "items": {
@@ -266,6 +273,62 @@
               },
               "submitted_at": {
                 "type": "string"
+              }
+            }
+          },
+          "created_from": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "trace_sha256"
+            ],
+            "description": "这条批准是和建变更一起做的（aipm new --draft、aipm candidate approve，02-engine.md 第 28 节）：需求文档从哪里来（草稿或候选的编号）和放进变更时 trace.yaml（成功标准）的哈希。和别的字段一起在签名里",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "draft",
+                  "candidate"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "trace_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "after_review": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "review",
+              "fingerprint",
+              "round",
+              "effective_at"
+            ],
+            "description": "先签名、重新审查通过后才生效的批准（03-workbench.md 9.4，02-engine.md 16.1）：哪种审查（spec 或 plan）、签名时被审内容的指纹、审查记录里通过的是第几轮、引擎核对后生效的时间。签名的内容里有同样的 after_review（审查种类和指纹），G3 核对两边一致、那一轮在签名之后完成、对这份内容、每一条都满足。at 是签名的时间",
+            "properties": {
+              "review": {
+                "enum": [
+                  "spec",
+                  "plan"
+                ]
+              },
+              "fingerprint": {
+                "type": "string",
+                "minLength": 1
+              },
+              "round": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "effective_at": {
+                "$ref": "#/$defs/timestamp"
               }
             }
           }
@@ -685,7 +748,7 @@
         "gate": {
           "type": "string",
           "minLength": 1,
-          "description": "闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚"
+          "description": "闸门编号；不是闸门引起的写触发它的事：上报、无进展、费用上限、审查轮数、熔断、变更请求、修复次数、合并、跟上主干、回滚；人主动暂缓写暂缓"
         },
         "quote": {
           "type": "string"
@@ -698,11 +761,42 @@
           "minItems": 1
         },
         "signal": {
-          "type": "string",
-          "pattern": "^SIG-[0-9]{4,}$"
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^SIG-[0-9]{4,}$",
+          "description": "发给人的提醒信号。人主动暂缓（gate 暂缓）不发提醒，是 null"
         },
         "at": {
           "$ref": "#/$defs/timestamp"
+        },
+        "by": {
+          "type": "string",
+          "description": "人主动暂缓时：谁暂缓的（签名对应的审批人）"
+        },
+        "held": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "人主动暂缓一个本来就暂停着的变更时：原来的暂停记录和暂停原因，恢复时原样放回去",
+          "properties": {
+            "paused": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/properties/paused"
+                }
+              ]
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
         },
         "from": {
           "enum": [
@@ -717,7 +811,7 @@
         },
         "key": {
           "type": "string",
-          "description": "和别的对象的联系：等哪个变更请求的裁决（CR-001）、熔断（circuit_breaker）、上报的问题（Q-1）"
+          "description": "和别的对象的联系：等哪个变更请求的裁决（CR-001）、熔断（circuit_breaker）、上报的问题（Q-1）；人主动暂缓是 suspended"
         }
       }
     },
@@ -918,6 +1012,113 @@
         },
         "pid": {
           "type": "integer"
+        }
+      }
+    },
+    "rereview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "stage",
+        "review",
+        "lane",
+        "by",
+        "signed_at",
+        "artifacts",
+        "fingerprint"
+      ],
+      "description": "已签名、等重新审查的批准（03-workbench.md 9.4，02-engine.md 16.1）。等审批时被审内容在独立审查之后改过（唯一没通过的闸门是 D4 或 A4 的“审查之后内容变了”），人仍然可以 aipm approve：签名记在这里，状态仍是 awaiting_approval，引擎请 reviewer 重新审查，有结论后由引擎处理。state: waiting 是在等；voided 是作废了（原因在 void_reason），留着给人看，变更离开这个阶段、结束或下一次进入等审批时去掉。只由引擎写",
+      "properties": {
+        "state": {
+          "enum": [
+            "waiting",
+            "voided"
+          ]
+        },
+        "stage": {
+          "enum": [
+            "design",
+            "architect"
+          ]
+        },
+        "review": {
+          "enum": [
+            "spec",
+            "plan"
+          ]
+        },
+        "lane": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signed_at": {
+          "$ref": "#/$defs/timestamp",
+          "description": "被签的内容里的时间；生效时审批记录的 at 就是它"
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "description": "签名绑定的文档和它们签名时的 sha256。生效时逐字节核对现在的文档和它相同"
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "签名时被审内容的指纹（review.fingerprint）。重新审查要对这份内容"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "签名时下一轮审查的轮次（审查记录里第几轮）"
+        },
+        "signed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "payload",
+            "signature"
+          ],
+          "description": "签名（同 approvals 的 signed）。只在 waiting 时有；作废时去掉",
+          "properties": {
+            "payload": {
+              "type": "string"
+            },
+            "signature": {
+              "type": "string"
+            }
+          }
+        },
+        "voided_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "void_reason": {
+          "enum": [
+            "review_failed",
+            "content_changed",
+            "signature_invalid",
+            "gates_failed",
+            "withdrawn",
+            "rejected",
+            "paused",
+            "suspended",
+            "cancelled",
+            "stage_changed",
+            "lane_changed",
+            "state_changed"
+          ],
+          "description": "作废的原因：重新审查没通过、签名之后内容又变了、签名核对不过或签名人已无权批准、审查通过但别的闸门不通过、人撤回、人撤回并驳回、暂停交给人、人暂缓、取消、离开这个阶段、改通道、不再等审批"
+        },
+        "void_detail": {
+          "type": "string"
         }
       }
     }

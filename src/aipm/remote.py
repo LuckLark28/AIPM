@@ -30,7 +30,7 @@ _unpushed: list[str] = []  # 这条命令里没推上去的（变更分支、主
 
 
 def settings(project: Project) -> dict:
-    conf = project.config.get("remote") or {}
+    conf = project.setting("remote") or {}
     try:
         timeout = max(1.0, float(conf.get("timeout_seconds") or 60))
     except (TypeError, ValueError):

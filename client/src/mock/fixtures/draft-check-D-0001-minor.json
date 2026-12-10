@@ -1,0 +1,37 @@
+{
+  "draft": "D-0001",
+  "ready": true,
+  "gates": [
+    {
+      "id": "P1",
+      "title": "intent.md 四个必答问题有内容",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "P2",
+      "title": "每条成功标准可度量，或说明了为何不可度量",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "P3",
+      "title": "intent.md 有“假设”和“待定问题”两节",
+      "status": "pass",
+      "messages": []
+    }
+  ],
+  "structure": [],
+  "lane": {
+    "lane": "minor",
+    "holds": true,
+    "would_become": null,
+    "unconfirmed": [],
+    "why": null
+  },
+  "open_questions": {
+    "count": 0,
+    "items": []
+  },
+  "problems": []
+}

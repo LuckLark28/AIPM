@@ -223,8 +223,11 @@ BLOCKING = [re.compile(r'\[\s*["\']state["\']\s*\](?:\s*,[^=\n]*)?\s*=(?!=)[^\n]
 
 def test_only_handoff_pause_sets_a_change_to_blocked():
     found = []
+    # 项目初始化的 blocked 是它自己的状态（.aipm/onboard/state.json，03-workbench.md 9.15），不是变更的：它不能碰变更
+    own = (SRC / "onboard.py").read_text(encoding="utf-8")
+    assert not re.search(r"\.change\(|change_ids|locked_status|status\.yaml", own)
     for path in sorted(SRC.glob("*.py")):
-        if path.name == "handoff.py":
+        if path.name in ("handoff.py", "onboard.py"):
             continue
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]

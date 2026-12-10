@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "approvers": [
+    "you"
+  ],
+  "key": "~/.ssh/aipm_workbench_ed25519",
+  "ok": true,
+  "name": "you",
+  "can": [
+    "all"
+  ],
+  "problem": null
+}

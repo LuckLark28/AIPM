@@ -1,0 +1,50 @@
+{
+  "change_id": "CHG-0005",
+  "stage": "plan",
+  "passed": true,
+  "checks": [
+    {
+      "id": "G0",
+      "title": "status.yaml 和 trace.yaml 结构合法",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G1",
+      "title": "已批准的文档未被改动",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G3",
+      "title": "审批记录有审批人的有效签名，要人批准的阶段都批准过",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "G2",
+      "title": "变更符合当前通道的规则",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "P1",
+      "title": "intent.md 四个必答问题有内容",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "P2",
+      "title": "每条成功标准可度量，或说明了为何不可度量",
+      "status": "pass",
+      "messages": []
+    },
+    {
+      "id": "P3",
+      "title": "intent.md 有“假设”和“待定问题”两节",
+      "status": "pass",
+      "messages": []
+    }
+  ],
+  "approve_after_review": null
+}

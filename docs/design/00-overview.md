@@ -29,7 +29,7 @@ maintain 的产出回到 plan，形成循环。plan 的入口不止这一个：�
 |---|---|---|---|
 | 协议层 | 目录结构、文件格式、状态机、通道规则、变更请求规则 | 仓库里的文件和 schema | [01-protocol.md](01-protocol.md) |
 | 引擎层 | 推进阶段、调度 agent、执行闸门、通道升级、熔断 | CLI + hooks + CI 检查 | [02-engine.md](02-engine.md) |
-| 工作台 | 仓库状态的视图，加上审批操作 | Web 界面 | [03-workbench.md](03-workbench.md)（仅界面清单） |
+| 工作台 | 仓库状态的视图，加上人的操作：提需求、和 AI 讨论、批准文档、处理等人决定的事 | 桌面客户端（macOS、Linux），还没有实现 | [03-workbench.md](03-workbench.md) |
 
 依赖方向是单向的：工作台读写引擎，引擎读写协议文件。工作台不存业务数据。
 

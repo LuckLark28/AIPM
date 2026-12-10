@@ -85,17 +85,21 @@ def test_candidates_are_listed_by_priority_and_can_be_merged(ws):
 
 
 def test_approving_a_candidate_starts_a_change_and_closes_the_loop(ws):
+    """批准的是候选的需求文档（第 28 节）：建变更、放进起草好的文档、批准需求一次做完，进入 design。"""
+    from test_candidate_docs import draft_candidate
     a = ingest(ws, "引导太长", type="metrics")
     new_candidate(ws, a, extra=("--lane", "feature"))
+    assert draft_candidate(ws, "CAND-0001")[0] == 0
     code, out = ws.run("candidate", "approve", "CAND-0001", "--by", "alice")
-    assert code == 0 and "已批准 CAND-0001" in out and "CHG-0002" in out
+    assert code == 0 and "CAND-0001：已批准" in out and "CHG-0002" in out
     c = cand(ws, "CAND-0001")
     assert c["status"] == "approved" and c["decision"]["change_id"] == "CHG-0002"
     status = yaml.safe_load((ws.state / "changes" / "CHG-0002" / "status.yaml").read_text(encoding="utf-8"))
-    assert status["origin"] == {"type": "metrics", "refs": [a]} and (status["stage"], status["lane"]) == ("plan", "feature")
+    assert status["origin"] == {"type": "metrics", "refs": [a]} and (status["stage"], status["lane"]) == ("design", "feature")
     intent = (ws.root / "changes" / "CHG-0002" / "intent.md").read_text(encoding="utf-8")
-    assert "origin: metrics" in intent and "来自候选 CAND-0001" in intent and "缩短到两步" in intent
-    assert ws.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 2
+    assert "origin: metrics" in intent and "首周留存" in intent and "origin_refs: [SIG-0001]" in intent
+    code, out = ws.run("candidate", "approve", "CAND-0001", "--by", "alice")
+    assert code == 1 and "状态是 approved" in out
 
 
 def test_rejection_needs_a_reason_and_is_shown_to_the_triager(ws):
@@ -189,6 +193,8 @@ def test_unmet_criterion_at_window_end_becomes_a_signal(live):
     # 关闭之后不再监控；这条信号进入候选池，循环闭合
     assert live.run("monitor", "run", "--at", "2026-04-02T00:00:00Z")[1].strip() == "没有处于 maintain 阶段的变更。"
     assert new_candidate(live, signal["id"], title="留存没有达标", extra=("--related-change", CHG))[0] == 0
+    from test_candidate_docs import draft_candidate
+    assert draft_candidate(live, "CAND-0001")[0] == 0
     code, out = live.run("candidate", "approve", "CAND-0001", "--by", "alice")
     assert code == 0 and "CHG-0002" in out
 
@@ -276,7 +282,10 @@ def test_overdue_postmortem_freezes_new_hotfixes_until_handled(hotfix, monkeypat
     code, out = hotfix.run(*HOTFIX)
     assert code == 2 and "复盘超过时限" in out and "CAND-0001" in out
     assert hotfix.run("new", "--title", "普通需求", "--by", "alice")[0] == 0  # 其他通道不受影响
-    # 处理复盘之后解除
+    # 处理复盘之后解除：planner 在引擎的初稿上补全，人批准它的需求文档（第 28 节）
+    from test_candidate_docs import LITE_CONFIRMED, draft_candidate
+    from test_lanes import LITE_SC
+    assert draft_candidate(hotfix, "CAND-0001", LITE_CONFIRMED, LITE_SC, lane="minor")[0] == 0
     assert hotfix.run("candidate", "approve", "CAND-0001", "--by", "alice")[0] == 0
     created = cand(hotfix, "CAND-0001")["decision"]["change_id"]
     status = yaml.safe_load((hotfix.state / "changes" / created / "status.yaml").read_text(encoding="utf-8"))

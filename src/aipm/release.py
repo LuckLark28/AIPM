@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import posixpath
 import re
 import shlex
 import socket
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -232,7 +234,10 @@ def void(change: Change, why: str) -> bool:
     return voided
 
 
-def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = 3600, reap: bool = False) -> tuple[bool, str]:
+STEP_TIMEOUT = 3600  # 发布、发布后检查、回滚每条命令各自的上限（秒）
+
+
+def _execute(change: Change, command: str, tree: Path, commit: str, timeout: int = STEP_TIMEOUT, reap: bool = False) -> tuple[bool, str]:
     """在停在被确认的提交上的临时工作区里执行。主检出和变更的工作区的位置在环境变量里。
 
     发布和回滚命令可能有意启动长期运行的服务，正常结束时不清理它留下的进程（reap=False），只在超时时结束整个进程组。"""
@@ -328,6 +333,133 @@ def recorded_result(change: Change, signal: str, since: str) -> dict | None:
         if r["action"] == "rollback" and r.get("incident") == signal and r["at"] >= since:
             return r
     return None
+
+
+# ---------- 发布正在执行 ----------
+# 发布期间变更的状态一直是 awaiting_release，最长能有几小时：同一台机器上再来一次 aipm deploy run 会和它同时执行。
+# 执行期间持有这个变更的发布锁，锁文件里写着谁在什么时候开始发布哪个提交；正常结束（不论成败）清空它。
+# 锁没有人拿着、内容还在：上一次发布在有结果之前中断了，不知道发布命令执行到哪一步。引擎不替人决定要不要再执行，只如实给出来。
+
+class ReleaseBusy(AipmError):
+    """另一个进程正在发布这个变更：不能再执行一次，也不能在它执行期间改这个变更的去向。"""
+
+
+def _deploy_lock_path(change: Change) -> Path:
+    return change.project.root / ".aipm" / "locks" / f"deploy-{change.id}.lock"
+
+
+@contextmanager
+def executing(change: Change, by: str):
+    """执行发布期间（发布、发布后检查、失败时的回滚、记录结果）拿着发布锁。已经有人拿着时抛 ReleaseBusy。"""
+    path = _deploy_lock_path(change)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as f:  # 不能用 w：没拿到锁就会清空正在执行的那一次的记录
+        for attempt in range(5):
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == 4:
+                    raise ReleaseBusy(busy_text(change)) from None
+                time.sleep(0.1)  # aipm status 看锁的那一瞬间也占着它
+        status = change.status
+        if (status["stage"], status["state"]) != ("deploy", "awaiting_release"):  # 等锁、签名期间别的进程发布过、撤回了
+            raise AipmError(f"{change.id} 现在是 {status['stage']} / {status['state']}，已经不在等待发布的状态，没有执行发布命令。")
+        f.truncate(0)
+        f.write(json.dumps({"at": now(), "by": by, "commit": (confirmation(status) or {}).get("commit"),
+                            "host": socket.gethostname()[:100], "pid": os.getpid()}, ensure_ascii=False))
+        f.flush()
+        yield
+        f.truncate(0)  # 有结果了。中途抛出的错误不到这里：记录留着，和进程没了一样算中断
+
+
+def _deploy_marker(change: Change) -> tuple[bool, dict | None]:
+    """（有没有进程正在发布它，锁文件里的记录）。"""
+    path = _deploy_lock_path(change)
+    try:
+        with path.open("r") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                held = False
+            except BlockingIOError:
+                held = True
+            text = f.read()
+    except OSError:
+        return False, None
+    try:
+        data = json.loads(text) if text.strip() else None
+    except ValueError:
+        data = None
+    return held, data if isinstance(data, dict) else None
+
+
+def deploying(change: Change) -> bool:
+    """这台机器上有没有进程正在发布这个变更。"""
+    return _deploy_marker(change)[0]
+
+
+def busy_text(change: Change) -> str:
+    found = _deploy_marker(change)[1] or {}
+    who = f"{found.get('by')} 在 {found.get('at')} 开始，进程 {found.get('pid')}" if found else "刚开始"
+    return f"{change.id} 正在发布（{who}）：等它的结果，现在不能再执行一次，也不能撤回、退回、暂缓、取消或回滚"
+
+
+def progress(change: Change, status: dict) -> dict | None:
+    """正在这台机器上执行的、或开始了却没有结果的发布和回滚；都没有时 None。给 aipm status --json 用，只读。
+
+    running 为 False 时是中断了：不知道命令执行到哪一步。回滚的记录在状态里，能看到别的机器上的，那时判断不了有没有在执行，running 是 None。"""
+    found = status.get(PENDING)
+    if found:
+        here = found.get("host") == socket.gethostname()[:100]
+        return {"action": "rollback", "running": running(change) if here else None,
+                **{k: found.get(k) for k in ("at", "by", "commit", "host", "pid")}}
+    held, data = _deploy_marker(change)
+    if held:
+        return {"action": "deploy", "running": True, **{k: (data or {}).get(k) for k in ("at", "by", "commit", "host", "pid")}}
+    confirmed = confirmation(status)
+    # 中断的记录只在还等着发布同一个提交时有意义：撤回、回滚、重新确认之后就过去了
+    if data and status["state"] == "awaiting_release" and confirmed and confirmed.get("commit") == data.get("commit"):
+        return {"action": "deploy", "running": False, **{k: data.get(k) for k in ("at", "by", "commit", "host", "pid")}}
+    return None
+
+
+def live(status: dict) -> dict | None:
+    """这个变更现在算在线上的那次发布：最后一次成功的发布，之后没有成功回滚过。没有就是 None。"""
+    last = last_deploy(status)
+    if last is None:
+        return None
+    releases = status.get("releases") or []
+    after = releases[max(i for i, r in enumerate(releases) if r is last) + 1:]
+    return None if any(r["action"] == "rollback" and r["ok"] for r in after) else last
+
+
+def sheet(change: Change) -> dict:
+    """发布审核单的内容（aipm deploy show），只读：不运行闸门，不作废确认。有发布确认时是被确认的提交里的方案（发布和回滚执行的就是它），
+    还没确认时是变更分支现在的提交里的（aipm approve 确认的就是它）。"""
+    status, root = change.status, change.project.root
+    confirmed = confirmation(status)
+    commit = confirmed["commit"] if confirmed else target(change) if change.project.uses_git else None
+    plan, problem = None, None
+    if commit is None:
+        problem = "找不到要发布的提交"
+    else:
+        plan = load_plan(change, commit)
+        errors = schema_errors(plan, "deploy-plan") if plan else []
+        if plan is None:
+            problem = f"提交 {commit[:8]} 里没有发布方案（{PLAN}）"
+        elif errors:
+            plan, problem = None, f"提交 {commit[:8]} 里的发布方案不合法：" + "；".join(str(e) for e in errors[:3])
+    size = None
+    if commit and not live(status):  # 发布之后主干已经包含它，和主干比没有意义
+        stat = git(root, "diff", "--numstat", f"refs/heads/{change.project.base}...{commit}")
+        if stat is not None:
+            rows = [r.split("\t") for r in stat.splitlines() if r.count("\t") >= 2]
+            count = lambda i: sum(int(r[i]) for r in rows if r[i].isdigit())  # noqa: E731（二进制文件是 -）
+            size = {"files": len(rows), "insertions": count(0), "deletions": count(1)}
+    return {"change_id": change.id, "stage": status["stage"], "state": status["state"], "commit": commit,
+            "confirmation": {k: confirmed.get(k) for k in ("by", "at", "via", "commit")} if confirmed else None,
+            "plan": plan, "problem": problem, "size": size, "live": live(status), "step_timeout_seconds": STEP_TIMEOUT,
+            "release_run": progress(change, status)}
 
 
 def rollback_plan_problem(change: Change, commit: str) -> str | None:

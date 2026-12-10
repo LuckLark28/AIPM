@@ -577,10 +577,11 @@ CHANGES = [
             impl=module(WORD_COUNT, SLUGIFY_3, TRUNCATE_WORDS), tests={"tests/unit/test_truncate_words.py": TEST_TRUNCATE_WORDS}),
     },
     {
-        # 这个变更不由人写需求：一条用户反馈进来，经 triager 整理成候选、人批准后由 planner 起草 intent。
+        # 这个变更不由人写需求：一条用户反馈进来，经 triager 整理成候选，planner 在候选旁边起草 intent，人批准候选时一起批准需求。
         # 它推翻了第一个变更里“空字符串返回空字符串”的决定，旧测试必须跟着改
         "key": "empty-placeholder", "title": "slugify 结果为空时给出占位值", "faults": ["hollow-test"], "source": "signal",
-        # 这个变更的需求由 planner 起草，它每次列出的待定问题措辞都不一样。人的决定是固定的，写在这里，脚本代人填进文档
+        # 这个变更的需求由 planner 起草，它每次列出的待定问题措辞都不一样。人的决定是固定的，写在这里，脚本代人回答
+        # （批准候选之前用 aipm open-question resolve --candidate；之后的 spec 里的问题照旧填进文档）
         "decisions": [
             "通道：升级到 feature，按完整流程走。可以改写 CHG-0001:AC-2，可以新增验收标准。",
             "不同标题的占位结果要互不相同：由标题内容推导（例如哈希片段），同一个标题每次得到相同的结果。不要求绝对不相撞，在文档字符串里如实说明。",

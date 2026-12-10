@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aipm.local/schemas/onboard-proposal.schema.json",
+  "title": "项目初始化时 surveyor 交的提议（.aipm/onboard/work/proposal.json）",
+  "description": "只是提议：引擎核对、真的运行之后才写进 aipm.yaml。规则见 docs/design/03-workbench.md 9.15。",
+  "type": "object",
+  "required": ["summary", "has_tests", "test", "test_report", "samples", "paths", "todo", "notes"],
+  "properties": {
+    "summary": {"type": "string", "minLength": 1, "description": "项目是什么，几句话"},
+    "has_tests": {"type": "boolean", "description": "主干上现在有没有能运行的测试"},
+    "test": {"type": "string", "description": "commands.test：运行全部测试，一行。没有测试、也说不出以后怎么跑时可以是空的"},
+    "test_report": {"type": "string", "description": "commands.test_report：只跑 {tests}，结果写到 {report}，一行"},
+    "samples": {"type": "array", "maxItems": 5, "items": {"type": "string", "minLength": 1}, "description": "一两个主干上现成的测试文件，相对仓库根目录"},
+    "paths": {
+      "type": "object",
+      "required": ["src", "unit_tests", "e2e_tests"],
+      "description": "源码和测试在哪里：主干上有的目录或文件，相对仓库根目录，不用通配符。没有的写空列表",
+      "properties": {
+        "src": {"$ref": "#/$defs/places"},
+        "unit_tests": {"$ref": "#/$defs/places"},
+        "e2e_tests": {"$ref": "#/$defs/places"}
+      }
+    },
+    "todo": {"type": "array", "items": {"type": "string"}, "description": "人必须动手做的事，不做测试就跑不起来。没有就是空的"},
+    "notes": {"type": "array", "items": {"type": "string"}, "description": "别的值得记下的事，人不用处理"}
+  },
+  "$defs": {"places": {"type": "array", "maxItems": 30, "items": {"type": "string", "minLength": 1}}}
+}

@@ -1,7 +1,8 @@
 """maintain 阶段：信号、intent 候选池、线上监控。
 
 - 信号（signals/）：监控、用户反馈、工单、事故、复盘产生的原始输入。
-- 候选（candidates/）：由信号整理出的 intent 草稿，等人批量审批；批准后成为一个新变更。
+- 候选（candidates/）：由信号整理出的需求，调度器为每个候选启动 planner 起草需求文档（存在候选的旁边，reqdoc.py）；
+  人批准候选就是批准它的需求文档，一次签名建出变更并越过需求阶段。
 - 监控：确定性地按 trace.yaml 里的监控项取数，对比目标和事故阈值。
 
 这两类文件在状态分支上（.aipm/state/），只由引擎写。整理信号的 triager agent 通过 aipm candidate 命令操作。
@@ -167,6 +168,9 @@ def new_candidate(project: Project, *, title: str, signal_ids: list[str], proble
                          "severity": severity, "confidence": confidence},
             "due_at": due_at, "status": "pending", "decision": None,
         }
+        # 需求文档（03-workbench.md 9.10）：调度器接着为它启动 planner 起草，存在候选的旁边（reqdoc.py）
+        item["doc"] = {"state": "not_started", "lane": None, "lane_reason": None, "by": None, "at": None,
+                       "intent_sha256": None, "trace_sha256": None, "since": item["created_at"], "reason": None}
         _save(project, "candidate", item)
         for sid in signal_ids:
             _set_signal(project, sid, status="triaged", candidate=item["id"])
@@ -190,6 +194,12 @@ def merge(project: Project, keep_id: str, absorb_id: str) -> dict:
         if absorb.get("due_at") and (not keep.get("due_at") or absorb["due_at"] < keep["due_at"]):
             keep["due_at"] = absorb["due_at"]
         absorb.update(status="merged", decision={"by": "engine", "at": now(), "reason": f"合并进 {keep_id}", "change_id": None})
+        # 需求文档：留下的那个按合并后的来源重写（回到起草中，已有的文档是起点），被合并的那个的文档丢掉
+        from . import reqdoc  # 避免循环导入
+        keep["doc"] = {**reqdoc.doc_meta(keep), "state": "drafting", "since": now(), "reason": f"合并了 {absorb_id}，按合并后的来源重写"}
+        absorb["doc"] = {**reqdoc.doc_meta(absorb), "state": "discarded", "since": now(), "reason": f"合并进 {keep_id}，文档丢掉",
+                         "intent_sha256": None, "trace_sha256": None}
+        reqdoc.discard_stored(project, absorb_id)
         _save(project, "candidate", keep)
         _save(project, "candidate", absorb)
         for s in absorb["sources"]:
@@ -204,6 +214,10 @@ def decide(project: Project, cand_id: str, *, approved: bool, by: str, reason: s
             raise AipmError(f"{cand_id} 的状态是 {item['status']}，不能再处理。")
         item["status"] = "approved" if approved else "rejected"
         item["decision"] = {"by": by, "at": now(), "reason": reason, "change_id": change_id}
+        from . import reqdoc  # 避免循环导入
+        meta = reqdoc.doc_meta(item)
+        if not approved and meta["state"] != "drafted":  # 否决：不再起草。起草好了的文档留着，是当时的记录
+            item["doc"] = {**meta, "state": "stopped", "since": now(), "reason": "候选被否决，不再起草"}
         _save(project, "candidate", item)
     return item
 
@@ -223,12 +237,16 @@ def open_postmortem(project: Project, change: Change, by: str) -> dict:
     due = (parse_time(now()) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     sig = ingest(project, type="postmortem", summary=f"hotfix {change.id} 已发布：{status['title']}",
                  source="engine", change=change.id, severity="high")
-    return new_candidate(
+    item = new_candidate(
         project, title=f"复盘：{status['title']}", signal_ids=[sig["id"]],
         problem=f"{change.id} 是一次临时修复。需要查明根因，判断这个修复是否足够。来源：{', '.join(status['origin']['refs']) or '未记录'}",
         proposal="补充根因分析；说明临时修复做了什么；判断是否需要正式修复，以及能否加一个回归任务防止再次发生",
         lane="minor", users="unknown", severity="high", confidence="high",
         related_changes=[change.id], previously_rejected=[], created_by=by, due_at=due)
+    # 引擎起草的初稿放在和别的候选一样的位置（reqdoc.py），planner 补全，人批准的是补全之后的需求文档
+    from . import reqdoc  # 避免循环导入
+    reqdoc.seed_postmortem(project, item["id"], change.id, item["title"], item["problem"], item["proposal"])
+    return candidate(project, item["id"])
 
 
 # ---------- 监控 ----------

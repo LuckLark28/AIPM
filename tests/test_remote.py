@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import time
@@ -71,7 +72,7 @@ def pushes(monkeypatch):
     real = subprocess.run
 
     def run(argv, *a, **kw):
-        engine = isinstance(argv, list) and argv and argv[0] == "git" and "user.name=t" not in argv  # 测试自己的 git 带着这个身份
+        engine = isinstance(argv, list) and argv and os.path.basename(argv[0]) == "git" and "user.name=t" not in argv  # 测试自己的 git 带着这个身份
         if engine and ("push" in argv or "fetch" in argv):
             seen.append((list(argv), dict(kw.get("env") or {})))
         return real(argv, *a, **kw)
@@ -308,6 +309,8 @@ def test_a_dead_remote_does_not_stop_ordinary_commands(linked, monkeypatch):
     assert code == 4 and "没推上去" in out, out  # 做完了、没推上去：退出码 4，和“命令出错”（2）分开（第 25.6 节）
     assert ws.status()["state"] == "awaiting_approval"  # 命令本身做完了
     assert "提示：从 origin 取回" in out or "拉取状态分支" in out
+    # agent 的命令不推送，也不能把同一个进程里上一条命令“没推上去”的记录算成自己的（测试都在一个进程里跑，会一个连累一个）
+    assert ws.run_as("dev", "status")[0] == 0
 
 
 # ---------- CI 的调度作业没有发布凭据：--no-release ----------

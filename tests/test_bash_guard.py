@@ -11,6 +11,7 @@ import pytest
 
 from aipm import cli, guard
 from aipm.repo import Project
+from conftest import cached_state
 from test_develop import CHG, commit_file, dev, git, started  # noqa: F401
 
 IMPL, CASE = "src/onboarding/impl.txt", "tests/unit/onboarding/case.txt"
@@ -19,14 +20,17 @@ IMPL, CASE = "src/onboarding/impl.txt", "tests/unit/onboarding/case.txt"
 @pytest.fixture
 def merged(started, monkeypatch):
     """dev 写了实现、test 写了测试，引擎把两边合并进了变更分支。test 的工作区里仍然没有实现。"""
-    started.finish_all_work(monkeypatch)
-    code, out = started.run("develop", "merge")
-    assert code == 0, out
-    config = started.root / "aipm.yaml"
-    text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace("    dev: []                      # 例如", '    dev: ["python3 -m pytest"]  # 例如')
-                      .replace("    test: []                     # test、e2e", '    test: ["python3 -m pytest"]  # test、e2e'),
-                      encoding="utf-8")
+    def build():
+        started.finish_all_work(monkeypatch)
+        code, out = started.run("develop", "merge")
+        assert code == 0, out
+        config = started.root / "aipm.yaml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text.replace("    dev: []                      # 例如", '    dev: ["python3 -m pytest"]  # 例如')
+                          .replace("    test: []                     # test、e2e", '    test: ["python3 -m pytest"]  # test、e2e'),
+                          encoding="utf-8")
+
+    cached_state("bash-guard-merged", started.root, build)
     return started
 
 
@@ -60,7 +64,9 @@ def test_everyday_commands_in_the_own_workspace_pass(merged):
                     "aipm test result TS-01 fail", "aipm review show", "python3 -m pytest -q tests", "python3 -m pytest tests 2>&1",
                     "git status > /dev/null", "cd ./tests && git status", f"cd {t.wt('test')} && git log -1", "pwd", "echo 好了",
                     "git status && git diff", "git log --oneline | git status", "git diff --stat; git status",
-                    "git log --grep='修复' --author=agent", "git log -p wt/CHG-0001/test^!", "git rev-parse --show-toplevel"):
+                    "git log --grep='修复' --author=agent", "git log -p wt/CHG-0001/test^!", "git rev-parse --show-toplevel",
+                    "aipm inbox", "aipm inbox --json", "aipm metrics --json --since 2026-01-01", "aipm config get",
+                    "aipm config get approvals.approvers --json"):
         ok(t, "test", command)
 
 
@@ -293,11 +299,33 @@ def test_triager_in_the_main_checkout_cannot_reach_engine_files(merged):
     "aipm outcome set SC-1 met --note x", "aipm candidate approve CAND-0001", "aipm candidate reject CAND-0001 --reason x",
     "aipm dispatch", "aipm new --title x", "aipm init", "aipm develop merge", "aipm develop sync", "aipm guard bash --command x",
     "aipm eval run", "aipm health check", "aipm monitor run", "aipm verify", "aipm signal ingest --type feedback --summary x --source y",
-    "aipm", "aipm --json approve",
+    "aipm", "aipm --json approve", "aipm config set commands.test x", "aipm config set base_branch main",
+    "aipm config approver add --name m --public-key k --can all", "aipm config approver remove --name alice",
+    "aipm config approver update --name alice --can all", "aipm config", "aipm --json config set agents.command x",
+    "aipm new --draft D-0001", "aipm --json new --draft D-0001 --key k", "aipm draft new --title x", "aipm draft discard D-0001",
+    "aipm candidate approve CAND-0001 CAND-0002", "aipm open-question resolve intent.md:1 --candidate CAND-0001 --text x",
 ])
 def test_human_and_engine_commands_are_refused_before_they_run(merged, command):
     reason = no(merged, "test", command)
     assert "只能由人执行" in reason or "不是 agent 能运行的命令" in reason, reason
+
+
+def test_draft_reading_is_open_and_candidate_draft_is_only_for_that_candidates_planner(merged):
+    """草稿的 list、show、check 只读，谁都能运行；交候选的需求文档只有为那个候选启动的 planner（02-engine.md 第 28 节）。"""
+    for command in ("aipm draft list", "aipm draft show D-0001", "aipm draft check D-0001 --json"):
+        ok(merged, "test", command)
+    for role in ("test", "planner"):  # 带着变更的会话不能交候选的需求文档
+        assert "只由引擎为一个候选启动的 planner" in no(merged, role, "aipm candidate draft CAND-0001 --lane feature --reason x")
+    project = Project(merged.root)
+    work = merged.root / ".aipm" / "candidates" / "CAND-0001"
+    work.mkdir(parents=True)
+    planner = guard.Who(project, "planner", None, None, work, work, candidate="CAND-0001")
+    assert guard.decide_bash(planner, "aipm candidate draft CAND-0001 --lane feature --reason x") is None
+    assert "只能交它的" in guard.decide_bash(planner, "aipm candidate draft CAND-0002 --lane feature --reason x")
+    assert "不能对 CHG-0001" in guard.decide_bash(planner, "aipm status --change CHG-0001")
+    for command in ("aipm candidate approve CAND-0001", "aipm new --draft D-0001", "cat ../CAND-0002/intent.md",
+                    f"cat {merged.root}/aipm.yaml", "cd ../../drafts"):
+        assert guard.decide_bash(planner, command) is not None, command
 
 
 def test_engine_commands_only_for_the_own_change(merged):
@@ -444,8 +472,9 @@ def test_engine_executes_queued_commands_only_for_the_own_change(started, monkey
     ran = []
 
     def run(argv):
-        monkeypatch.setenv("AIPM_ROLE", "test")
-        monkeypatch.setenv("AIPM_CHANGE", CHG)
+        # 身份由 drain 按待办箱的记录设好、执行完恢复。这里不能再用 monkeypatch 设：它会把 drain 设的值当成“原来的值”，
+        # 测试结束时恢复回去，角色就留在了进程里，连累后面的测试
+        assert (os.environ.get("AIPM_ROLE"), os.environ.get("AIPM_CHANGE")) == ("test", CHG)
         code = cli.main(argv)
         ran.append(code)
         return code, ""

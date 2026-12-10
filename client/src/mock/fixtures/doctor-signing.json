@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "approvers": [
+    "scenario-approver"
+  ],
+  "key": null,
+  "ok": false,
+  "name": null,
+  "can": [],
+  "problem": "这是只能由人执行的操作，要用你登记在 aipm.yaml（approvals.approvers）里的 SSH 密钥签名：加 --key <私钥文件，或在 ssh-agent 里的密钥对应的公钥文件>，或者设置环境变量 AIPM_SIGNING_KEY。"
+}

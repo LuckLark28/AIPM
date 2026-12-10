@@ -524,7 +524,7 @@ def conformance(change: Change) -> tuple[list[str], list[str]]:
         for base in (b for b in bases if b.is_dir() and b != root):
             for path in base.rglob("*"):
                 rel = path.relative_to(root).as_posix()
-                if path.is_file() and permissions.matches(rel, src_globs) and path.stat().st_size < 2_000_000:
+                if path.is_file() and permissions.is_source(config, rel) and path.stat().st_size < 2_000_000:
                     haystack.append(path.read_text(encoding="utf-8", errors="ignore"))
         blob = "\n".join(haystack)
         missing = [t for t in ids if t not in blob]

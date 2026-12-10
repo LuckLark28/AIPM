@@ -14,6 +14,8 @@
 - 同一个小节出现几次时，读内容的地方把它们合在一起看（待定问题都算、回答“是”的都算）；读必填字段的地方当作没填。
 - 待定问题不只看标着 @open-questions 的那一节：文档里任何地方没勾的、有文字的复选框（@lite-confirm 那一节除外）都算待定问题。
   把标识挂在一个空小节上、真正的问题写在别处，问题照样算。
+- @open-questions 里每个复选框是一个问题，下面可以有候选答案（@option，可以写几次）、AI 的建议（@suggestion，要和一个候选相同）、
+  答案（@answer，引擎回答时写）。这几个字段只能写在某个问题下面（02-engine.md 24.2.1，读写在 questions.py）。
 """
 from __future__ import annotations
 
@@ -49,7 +51,11 @@ FIELDS = {
     "new-dependencies": ("contract-changes", ["新增外部依赖或服务"]),
     "migration-steps": ("migration-rollback", ["迁移步骤"]), "rollback-steps": ("migration-rollback", ["回滚步骤"]),
     "staged-rollout": ("migration-rollback", ["灰度步骤"]),
+    # 待定问题下面的候选答案、AI 的建议、人的答案（写在 @open-questions 里某个问题的复选框下面，见 questions.py）
+    "option": ("open-questions", ["候选"]), "suggestion": ("open-questions", ["AI 的建议"]), "answer": ("open-questions", ["答案"]),
 }
+QUESTION_FIELDS = ("option", "suggestion", "answer")
+REPEATABLE = ("option",)  # 同一个问题下面可以写几次的字段
 # 有勾选含义、不是待定问题的复选框所在的小节
 CHECKLISTS = ("open-questions", "lite-confirm")
 DOC_NAMES = tuple(SECTIONS)
@@ -62,6 +68,8 @@ _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _NUMBER = re.compile(r"^\s*[\d.]+[.、)]?\s*")
 _BLOCK = re.compile(r"^###\s+((AC|SC)-\d+)\b")
 _CHECK = re.compile(r"^\s*[-*]\s+\[ \]\s*(\S.*)$")
+_QUESTION = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s*(.*)$")  # @open-questions 里的一个问题（勾了的、没勾的都算）
+QUESTION_BLOCK = "?"  # 问题在解析时当作一个条目（和 `### AC-n` 一样），条目名是 ?1、?2……
 LEGACY_VOCABULARY = {"yes": ["是"], "no": ["否"], "none": ["无", "没有", "none", "None", "无。"]}
 
 
@@ -75,6 +83,17 @@ class Section:
     @property
     def content(self) -> str:
         return "\n".join(line for line, _, _ in self.lines)
+
+
+@dataclass
+class Question:
+    """@open-questions 里的一个问题。answer 是引擎写回的答案（@answer）；人手工写在问题后面的旧写法读不出答案，只知道勾了。"""
+    block: str                  # ?1、?2……：文档里第几个问题
+    text: str                   # 问题的原文（去掉复选框）
+    checked: bool
+    options: list[str] = field(default_factory=list)   # 候选答案（@option），空值不算
+    suggestion: str | None = None                        # AI 的建议（@suggestion）
+    answer: str | None = None                            # 答案（@answer）
 
 
 class Doc:
@@ -105,6 +124,7 @@ class Doc:
         body = _COMMENT.sub(keep, body)
         current: Section | None = None
         block = None
+        asked = 0
         for raw in body.splitlines():
             marks = _FOUND.findall(raw)
             line = _FOUND.sub("", raw).rstrip()
@@ -125,6 +145,9 @@ class Doc:
             if raw.startswith("### "):
                 found = _BLOCK.match(line)
                 block = found.group(1) if found else None
+            elif current is not None and current.sid == "open-questions" and _QUESTION.match(line):
+                asked += 1  # 待定问题一节里的每个复选框是一个条目：下面的候选答案、建议、答案属于它
+                block = f"{QUESTION_BLOCK}{asked}"
             fid = None
             if mark:
                 fid = self._field_mark(mark, line, current, block)
@@ -132,6 +155,7 @@ class Doc:
                 fid = self._legacy_field(line, current, block)
             (self.head if current is None else current).lines.append((line, fid, block))
         self._check_duplicates()
+        self._check_questions()
 
     def _unknown(self, mark: str, what: str) -> str:
         known = "、".join(f"@{x}" for x in SECTIONS[self.name])
@@ -156,6 +180,9 @@ class Doc:
         elif current is None or current.sid != home:
             self.problems.append(f"{self.name}：字段 @{mark} 只能写在 @{home} 那一节里，写在了“{current.title if current else '文档开头'}”：{line.strip()[:60]}")
             return None
+        elif mark in QUESTION_FIELDS and not (block or "").startswith(QUESTION_BLOCK):
+            self.problems.append(f"{self.name}：字段 @{mark} 只能写在某个待定问题（`- [ ] 问题`）的下面，这一行前面没有问题：{line.strip()[:60]}")
+            return None
         return mark
 
     def _legacy(self, title: str) -> str | None:
@@ -176,7 +203,8 @@ class Doc:
             if home in ("AC", "SC"):
                 if (block or "").startswith(home + "-"):
                     return fid
-            elif current is not None and current.sid == home:
+            elif current is not None and current.sid == home and (
+                    fid not in QUESTION_FIELDS or (block or "").startswith(QUESTION_BLOCK)):
                 return fid
         return None
 
@@ -192,11 +220,19 @@ class Doc:
         for s in [self.head, *self.sections]:
             places: dict[tuple, int] = {}
             for _, fid, block in s.lines:
-                if fid:
+                if fid and fid not in REPEATABLE:
                     places[(fid, block)] = places.get((fid, block), 0) + 1
             for (fid, block), n in places.items():
                 if n > 1:
-                    self.problems.append(f"{self.name}：字段 @{fid} 在{('条目 ' + block) if block else '“' + s.title + '”'}里出现了 {n} 次")
+                    where = (f"第 {block[1:]} 个待定问题" if block.startswith(QUESTION_BLOCK) else "条目 " + block) if block else "“" + s.title + "”"
+                    self.problems.append(f"{self.name}：字段 @{fid} 在{where}里出现了 {n} 次")
+
+    def _check_questions(self) -> None:
+        """AI 的建议写了、又列了候选答案时，建议必须是其中一个（界面上把那个候选标成建议）。"""
+        for q in self.questions():
+            if q.suggestion and q.options and q.suggestion not in q.options:
+                self.problems.append(f"{self.name}：待定问题“{q.text[:40]}”的 AI 的建议（@suggestion）“{q.suggestion[:40]}”"
+                                     "不是它的候选答案（@option）之一：建议要和其中一个候选一字不差")
 
     # ---------- 读 ----------
 
@@ -248,6 +284,33 @@ class Doc:
             out += [m.group(1).strip() for line, _, _ in s.lines if (m := _CHECK.match(line))]
         out += [m.group(1).strip() for line, _, _ in self.head.lines if (m := _CHECK.match(line))]
         return list(dict.fromkeys(out))
+
+    def questions(self) -> list[Question]:
+        """@open-questions 那一节里的问题（勾了的、没勾的），连同每个问题下面的候选答案、AI 的建议、答案。没有文字的复选框不算。
+        同一个问题下面 @suggestion、@answer 写了几次时按没写处理（重复本身记在 problems 里）。"""
+        out: list[Question] = []
+        current: Question | None = None
+        seen: dict[str, int] = {}
+        for s in self.all("open-questions"):
+            for line, fid, block in s.lines:
+                if not (block or "").startswith(QUESTION_BLOCK):
+                    continue
+                m = _QUESTION.match(line)
+                if m and (current is None or current.block != block):
+                    current, seen = Question(block, m.group(2).strip(), m.group(1) != " "), {}
+                    out.append(current)
+                    continue
+                if current is None or current.block != block or fid not in QUESTION_FIELDS:
+                    continue
+                value = md._FIELD.match(line).group(2).strip()
+                if md.is_blank_value(value):
+                    continue
+                if fid == "option":
+                    current.options.append(value)
+                else:
+                    seen[fid] = seen.get(fid, 0) + 1
+                    setattr(current, fid, value if seen[fid] == 1 else None)
+        return [q for q in out if q.text]
 
 
 def _is_field(line: str) -> bool:
@@ -309,6 +372,20 @@ def vocabulary(project: Project | None) -> dict[str, list[str]]:
         extra = (data or {}).get(key)
         out[key] += [_word(x) for x in (extra if isinstance(extra, list) else []) if _word(x).strip()]
     return out
+
+
+def answer_label(project: Project | None) -> str:
+    """引擎写回待定问题的答案时用的字段名：配置的模板目录里 vocabulary.yaml 的 answer（第一个词），没有时是“答案”。
+    字段本身靠标识（@answer）认，字段名只是给人看的。"""
+    try:
+        path = template_dir(project) / "vocabulary.yaml"
+    except AipmError:
+        return FIELDS["answer"][1][0]
+    data = load_yaml(path) if path.is_file() else None
+    words = (data or {}).get("answer") if isinstance(data, dict) else None
+    words = [str(w).strip() for w in (words if isinstance(words, list) else [words] if words else []) if str(w).strip()]
+    ok = [w for w in words if not re.search(r"[：:<>\n]", w)]
+    return ok[0] if ok else FIELDS["answer"][1][0]
 
 
 def _word(x) -> str:

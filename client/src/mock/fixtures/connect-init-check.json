@@ -1,0 +1,27 @@
+{
+  "root": "/demo/new-project",
+  "initialized": false,
+  "inside_project": null,
+  "git": {
+    "available": true,
+    "version": "git version 2.50.1 (Apple Git-155)",
+    "repo": true,
+    "toplevel": "/demo/new-project",
+    "branch": "main",
+    "commits": true,
+    "dirty": 0
+  },
+  "base_branch": "main",
+  "ok": true,
+  "problems": [],
+  "notes": [],
+  "creates": [
+    "aipm.yaml",
+    "lanes.yaml",
+    "prompts/",
+    "changes/",
+    "contracts/",
+    ".gitignore 里加 .aipm/",
+    "状态分支 aipm-state（检出在 .aipm/state/）"
+  ]
+}

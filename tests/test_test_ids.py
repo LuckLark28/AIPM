@@ -42,7 +42,7 @@ def earlier_in_same_file(ws) -> None:
     for role in ("dev", "test"):
         git(ws.wt(role), "reset", "-q", "--hard", base)
     with Project(ws.root).change(CHG).locked_status() as status:
-        status["baseline_commit"] = base
+        status["baseline_commit"] = status["origin_commit"] = base  # 这一轮的基准和起点（02-engine.md 第 6 节）都在它发布之后
 
 
 def finish_with(ws, monkeypatch, content: str) -> None:

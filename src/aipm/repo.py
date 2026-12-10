@@ -7,12 +7,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -82,10 +83,14 @@ def _owning_checkout(work: Path) -> Path | None:
     return main
 
 
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
 def command_env(project: "Project", change: "Change | None" = None, **extra: str) -> dict:
     """运行发布类命令（发布、发布后检查、回滚、健康探测、取数、on_incident、on_urgent）时的环境变量：完整的环境
-    （发布凭据就在这里），加上找到主检出和变更工作区的几个。检查命令（测试、演练……）不用它，用 checks.env（白名单）。"""
-    env = {**os.environ, "AIPM_PROJECT_ROOT": str(project.root), "AIPM_BASE_BRANCH": project.base}
+    （发布凭据就在这里），加上找到主检出和变更工作区的几个。检查命令（测试、演练……）不用它，用 checks.env（白名单）。
+    Claude 的登录令牌去掉：它是给 AI 会话的（agents.env），工作台的启动脚本会放进调度器的环境，项目的脚本用不着。"""
+    env = {**{k: v for k, v in os.environ.items() if k != CLAUDE_TOKEN_ENV}, "AIPM_PROJECT_ROOT": str(project.root), "AIPM_BASE_BRANCH": project.base}
     if change is not None:
         env.update(AIPM_CHANGE=change.id, AIPM_WORKSPACE=str(change.workspace))
     env.update(extra)
@@ -112,13 +117,32 @@ def parse_yaml(text: str | bytes):
     return yaml.load(text, Loader=_Loader)
 
 
-def load_yaml(path: Path):
+def _load_yaml_shared(path: Path):
+    """解析结果本身，和别的调用方共用：只能读，不能改。"""
     raw = path.read_bytes()
     hit = _parsed.get(str(path))
     if hit is None or hit[0] != raw:
         hit = (raw, parse_yaml(raw))
         _parsed[str(path)] = hit
-    return copy.deepcopy(hit[1])  # 调用方会修改返回值，不能共用同一个对象
+    return hit[1]
+
+
+def load_yaml(path: Path):
+    return _copy(_load_yaml_shared(path))  # 调用方会修改返回值，不能共用同一个对象
+
+
+_IMMUTABLE = (str, int, float, bool, type(None), bytes, date)  # datetime 是 date 的子类
+
+
+def _copy(value):
+    """解析结果的深拷贝。YAML 里出来的几乎只有字典、列表和不可变的值，逐层复制比 copy.deepcopy 快几倍；别的类型交给它。"""
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy(v) for v in value]
+    if isinstance(value, _IMMUTABLE):
+        return value
+    return copy.deepcopy(value)
 
 
 _writes = 0  # 这个进程写过几次文件。没写过的命令不用去提交，也就不用调用 git
@@ -261,12 +285,25 @@ def set_git_timeout(seconds, retries=None) -> None:
         pass
 
 
+@lru_cache(maxsize=8)
+def _which(program: str, path: str | None) -> str:
+    return shutil.which(program, path=path) or program
+
+
+def spawn_fast(argv: list[str]) -> tuple[list[str], dict]:
+    """引擎频繁运行的短命令（git、ssh-keygen）：程序名换成完整路径，不逐个关闭文件描述符。两样都满足时 macOS 上用 posix_spawn
+    启动，不用 fork：fork 要复制整个进程的内存映射，进程越大越慢（调度器、测试进程里一次 git 从十几毫秒变成几十毫秒）。
+    不关闭文件描述符不会泄漏：Python 打开的文件描述符默认不可继承（PEP 446），子进程拿不到。按调用时的 PATH 找程序。"""
+    return [_which(argv[0], os.environ.get("PATH")), *argv[1:]], {"close_fds": False}
+
+
 def _spawn_git(argv: list[str], *, input=None, binary: bool = False, timeout: float, env: dict | None = None):
     """引擎运行 git 的唯一一处（测试把它换成超时、出错）。信息取英文，好认出“不存在”；不读标准输入，要凭据时直接失败。"""
     full = {**(env or os.environ), "LC_ALL": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}
     kwargs = {} if binary else {"text": True, "errors": "replace"}
+    argv, fast = spawn_fast(argv)
     return subprocess.run(argv, input=input, capture_output=True, timeout=timeout, env=full,
-                          stdin=None if input is not None else subprocess.DEVNULL, **kwargs)
+                          stdin=None if input is not None else subprocess.DEVNULL, **kwargs, **fast)
 
 
 def git_run(root: Path, *args: str, input=None, binary: bool = False, timeout: float | None = None,
@@ -351,7 +388,7 @@ class Project:
     def __post_init__(self) -> None:
         # git 查询的超时（aipm.yaml 的 git.timeout_seconds）。每条命令开始时建一次 Project，按主检出的配置设置
         try:
-            conf = self.config.get("git") or {}
+            conf = self.setting("git") or {}
             set_git_timeout(conf.get("timeout_seconds") or 60, conf.get("timeout_retries"))
         except (OSError, yaml.YAMLError, AttributeError):
             pass
@@ -359,6 +396,13 @@ class Project:
     @property
     def config(self) -> dict:
         return with_contract_files(load_yaml(self.root / "aipm.yaml") or {})
+
+    def setting(self, key: str, default=None):
+        """aipm.yaml 顶层的一项，复制一份返回。只读一项时用它，不用复制整份配置（配置有几十 KB，一条命令要读上千次）。"""
+        raw = _load_yaml_shared(self.root / "aipm.yaml") or {}
+        if key == "paths":
+            raw = with_contract_files(raw)
+        return _copy(raw.get(key, default))
 
     @property
     def lanes(self) -> dict:
@@ -374,11 +418,11 @@ class Project:
 
     @property
     def base(self) -> str:
-        return self.config.get("base_branch", "main")
+        return self.setting("base_branch", "main")
 
     @property
     def worktrees_root(self) -> Path:
-        return self.root / (self.config.get("worktrees_dir") or WORKTREES_DIR)
+        return self.root / (self.setting("worktrees_dir") or WORKTREES_DIR)
 
     @property
     def state_root(self) -> Path:
@@ -438,6 +482,16 @@ class Project:
         raise AipmError(f"有多个进行中的变更（{', '.join(active)}），请用 --change 指定，或在那个变更的工作区里运行。")
 
 
+def origin_commit(status: dict) -> str | None:
+    """“没有这次变更的代码”从哪个提交算（起点，02-engine.md 第 6 节“起点和基准”）：所有“对照改动之前”的判断都用它
+    （V7 摆出改动之前的代码、变异检查看这次改过的行、V8、V6、偶发失败分这次改过的文件、代码审查的改动范围）。
+
+    第一次进入 develop 时记下，退回上游、再进入 develop 都不变，只随合进变更分支的主干移动（workspace.follow_trunk）。
+    baseline_commit 是这一轮开发的基准（每次进入 develop 重设），给工作区从哪里切出、V4、V5 用。
+    没有这个字段的旧状态文件用 baseline_commit，和以前一样。"""
+    return status.get("origin_commit") or status.get("baseline_commit")
+
+
 @dataclass
 class Change:
     project: Project
@@ -492,17 +546,20 @@ class Change:
     def save_status(self, status: dict) -> None:
         """保存 status.yaml，这是它唯一的写入途径。流转记录在这里产生（history.status_events）：
         和保存前的内容比较，阶段或状态变了记一条流转，新的审批、其余字段的变化各记一条，和状态在同一把锁里、同一次写入里。"""
-        from . import history  # 避免循环导入
+        from . import history, rereview  # 避免循环导入
 
         status["updated_at"] = now()
         if status.get("state") != "blocked":
             status.pop("paused", None)  # 暂停记录只在暂停时有意义（handoff.pause 写下它），解除暂停的各条路径不用各自去掉
-        errs = schema_errors(status, "status")
-        if errs:
-            raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
         path = self.state_dir / "status.yaml"
         with self._lock():
             before = load_yaml(path) if path.is_file() else None
+            # 已签名、等重新审查的批准（03-workbench.md 9.4）：变更离开等审批、离开这个阶段、换了通道，等着的签名就作废。
+            # 和 paused 一样在唯一的写入途径里做，暂缓、暂停、退回、取消、改通道的各条路径不用各自记得
+            rereview.normalize(before if isinstance(before, dict) else None, status)
+            errs = schema_errors(status, "status")
+            if errs:
+                raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
             history.save(self.project, path, yaml_text(status), history.status_events(self.id, before, status))
 
     def _lock(self):

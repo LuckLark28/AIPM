@@ -1,0 +1,432 @@
+{
+  "change": "CHG-0003",
+  "changes": [
+    "CHG-0003"
+  ],
+  "objects": [
+    "SIG-0002"
+  ],
+  "unrecorded_before": {},
+  "events": [
+    {
+      "at": "2026-12-09T16:47:00Z",
+      "type": "created",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "创建时指定",
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "title": "slugify 的分隔符可以选下划线",
+      "origin": "human",
+      "cmd": "aipm new",
+      "op": "4f095fd9",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "gates",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "stage": "plan",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "3ffccb06b9de1642529b4e9a89c77ca81bbc94b5",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.101
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "3ffccb06b9de1642529b4e9a89c77ca81bbc94b5"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "247b5b12",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "transition",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "247b5b12",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "human",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "1da354f039dc43f9",
+      "stage": "plan",
+      "decision": "approved",
+      "cmd": "aipm approve",
+      "op": "440919ca",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "gates",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "3ffccb06b9de1642529b4e9a89c77ca81bbc94b5",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.104
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "3ffccb06b9de1642529b4e9a89c77ca81bbc94b5"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "440919ca",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "approval",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "decision": "approved",
+      "by": "scenario-approver",
+      "artifacts": [
+        "intent.md"
+      ],
+      "audit": "1da354f039dc43f9",
+      "cmd": "aipm approve",
+      "op": "440919ca",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:01Z",
+      "type": "transition",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 批准 plan",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "in_progress"
+      },
+      "cmd": "aipm approve",
+      "op": "440919ca",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "update",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "engine"
+      },
+      "fields": {
+        "rework": {
+          "from": null,
+          "to": {
+            "designer": {
+              "attempts": 0,
+              "kind": "gates",
+              "reasons": [
+                "D1：没有被任何验收标准覆盖的成功标准：SC-1",
+                "D2：spec.md 里有、trace.yaml 里没有的验收标准：AC-1, AC-2",
+                "D2：AC-1 没有名称",
+                "D2：AC-1 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）",
+                "D2：AC-2 没有名称",
+                "D2：AC-2 缺少：前置条件、操作、预期结果（@precondition、@action、@expected）"
+              ]
+            }
+          }
+        }
+      },
+      "cmd": "aipm dispatch",
+      "op": "f0ae302e",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "update",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "role",
+        "name": "designer"
+      },
+      "fields": {
+        "questions": {
+          "from": null,
+          "to": [
+            {
+              "id": "Q-1",
+              "stage": "design",
+              "role": "designer",
+              "at": "2026-12-09T16:47:02Z",
+              "text": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+              "answer": null
+            }
+          ]
+        }
+      },
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "question",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "role",
+        "name": "designer"
+      },
+      "why": "designer 上报：intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "question": "Q-1",
+      "stage": "design",
+      "text": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "signal",
+      "subject": "SIG-0002",
+      "actor": {
+        "kind": "role",
+        "name": "designer"
+      },
+      "created": true,
+      "fields": {
+        "id": "SIG-0002",
+        "type": "reminder",
+        "at": "2026-12-09T16:47:02Z",
+        "summary": "CHG-0003：designer 在 design 阶段上报了要人决定的问题 Q-1：intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定。下一步：aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答之后回到上报时的状态继续，回答带给接着干活的角色）；aipm regress --change CHG-0003 --to <plan|design|architect> …（截断，原长 314 字）",
+        "source": "engine",
+        "change": "CHG-0003",
+        "monitor": null,
+        "severity": "high",
+        "status": "new",
+        "candidate": null
+      },
+      "refs": {
+        "changes": [
+          "CHG-0003"
+        ]
+      },
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "pause",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "role",
+        "name": "designer"
+      },
+      "why": "designer 在 design 阶段上报了要人决定的问题 Q-1：intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "gate": "上报",
+      "signal": "SIG-0002",
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "transition",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "designer 在 design 阶段上报了要人决定的问题 Q-1：intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "from": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "blocked"
+      },
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "update",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "engine"
+      },
+      "why": "designer 在 design 阶段上报了要人决定的问题 Q-1：intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+      "fields": {
+        "paused": {
+          "from": null,
+          "to": {
+            "gate": "上报",
+            "quote": "intent 说分隔符只有连字符和下划线两种，但最小场景里的调用方是拿结果当文件名用的：文件名里连字符和下划线都合法，要不要顺带把“分隔符为空字符串”（直接拼接）也算进来？这会改变允许的取值集合，我倾向不算，但这是产品决定",
+            "commands": [
+              "aipm answer Q-1 --change CHG-0003 --text \"<回答>\"（要签名；回答之后回到上报时的状态继续，回答带给接着干活的角色）",
+              "aipm regress --change CHG-0003 --to <plan|design|architect> --reason \"<理由>\"",
+              "aipm cancel --change CHG-0003 --reason \"<理由>\""
+            ],
+            "signal": "SIG-0002",
+            "at": "2026-12-09T16:47:02Z",
+            "key": "Q-1",
+            "from": "in_progress"
+          }
+        }
+      },
+      "cmd": "aipm escalate",
+      "op": "ea660f48",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:02Z",
+      "type": "session",
+      "change": "CHG-0003",
+      "actor": {
+        "kind": "engine"
+      },
+      "key": "CHG-0003:designer:draft",
+      "role": "designer",
+      "reason": "根据 intent 编写 spec",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "progressed": true,
+      "resumed": false,
+      "fresh_reason": "not_resumable",
+      "seconds": 1,
+      "turns": 1,
+      "cost_usd": 0,
+      "model": "fake-agent",
+      "model_configured": "opus",
+      "effort": "medium",
+      "lane": "feature",
+      "stage": "design",
+      "log": "/demo/textkit/.aipm/agents/logs/CHG-0003_designer_draft-2026-12-09T164702Z.log",
+      "usage": "read",
+      "guarded": false,
+      "isolation": "legacy",
+      "started_at": "2026-12-09T16:47:02Z",
+      "ended_at": "2026-12-09T16:47:02Z",
+      "stage_after": "design",
+      "no_progress": 0,
+      "cmd": "aipm dispatch",
+      "op": "f0ae302e",
+      "v": 2
+    }
+  ]
+}

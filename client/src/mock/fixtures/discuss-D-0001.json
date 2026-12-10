@@ -1,0 +1,243 @@
+{
+  "opened": {
+    "type": "opened",
+    "at": "2026-12-09T16:47:11.808Z",
+    "discussion": "0950ed4f2b7c",
+    "target": "D-0001",
+    "kind": "draft",
+    "role": "planner",
+    "stage": null,
+    "change_id": null,
+    "candidate": null,
+    "draft": "D-0001",
+    "cwd": "/demo/textkit/.aipm/drafts/D-0001",
+    "protocol": "aipm-discuss/1",
+    "session": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
+    "resumed": false,
+    "fresh_reason": "first",
+    "cache_ttl": "1h",
+    "turn_minutes": 15.0,
+    "idle_minutes": 60.0,
+    "expires_at": "2026-12-09T17:47:11Z",
+    "guarded": true,
+    "isolation": "legacy",
+    "spent_usd": 0.0,
+    "limit_usd": 10,
+    "read_only": false,
+    "paused": false
+  },
+  "turn": [
+    {
+      "type": "accepted",
+      "at": "2026-12-09T16:47:11.810Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "sent_at": "2026-12-09T16:47:11.809Z"
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:11.871Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 1,
+      "arrived_at": "2026-12-09T16:47:11.871Z",
+      "kind": "system",
+      "text": "init",
+      "data": {
+        "type": "system",
+        "subtype": "init",
+        "session_id": "547e3830-ac5b-481e-b2a6-a8a48e860aed"
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:11.926Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 2,
+      "arrived_at": "2026-12-09T16:47:11.926Z",
+      "kind": "text",
+      "text": "（假 agent，演示用）收到第 1 条：“运营同事想把词频统计放进表格里做图，现在只能在终端里看、手工抄。希望能导出成 C……”。",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_547e3830_1_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "（假 agent，演示用）收到第 1 条：“运营同事想把词频统计放进表格里做图，现在只能在终端里看、手工抄。希望能导出成 C……”。"
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:11.978Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 3,
+      "arrived_at": "2026-12-09T16:47:11.978Z",
+      "kind": "tool",
+      "text": "Edit",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_547e3830_1_2",
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Edit",
+              "input": {
+                "file_path": "/demo/textkit/.aipm/drafts/D-0001/intent.md"
+              }
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:12.030Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 4,
+      "arrived_at": "2026-12-09T16:47:12.030Z",
+      "kind": "text",
+      "text": "已把问题、依据、成功标准 SC-1 和假设写进左边的需求文档。改动小、不新增验收标准，我建议 minor 通道。你看一下，没问题就可以交给引擎。",
+      "data": {
+        "type": "assistant",
+        "message": {
+          "id": "msg_547e3830_1_3",
+          "content": [
+            {
+              "type": "text",
+              "text": "已把问题、依据、成功标准 SC-1 和假设写进左边的需求文档。改动小、不新增验收标准，我建议 minor 通道。你看一下，没问题就可以交给引擎。"
+            }
+          ],
+          "usage": {
+            "input_tokens": 3,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1200,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 1200
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:12.136Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 5,
+      "arrived_at": "2026-12-09T16:47:12.136Z",
+      "kind": "raw",
+      "text": null,
+      "data": {
+        "format": "aipm-usage/1",
+        "cost_usd": 0.01,
+        "turns": 1,
+        "model": "fake-discuss"
+      }
+    },
+    {
+      "type": "output",
+      "at": "2026-12-09T16:47:12.137Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "seq": 6,
+      "arrived_at": "2026-12-09T16:47:12.137Z",
+      "kind": "result",
+      "text": "假 agent 演示完",
+      "data": {
+        "type": "result",
+        "subtype": "success",
+        "result": "假 agent 演示完",
+        "total_cost_usd": 0.01,
+        "num_turns": 1,
+        "is_error": false,
+        "session_id": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
+        "usage": {
+          "input_tokens": 3,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 1200,
+          "output_tokens": 40
+        },
+        "modelUsage": {
+          "fake-discuss": {}
+        }
+      }
+    },
+    {
+      "type": "turn_done",
+      "at": "2026-12-09T16:47:12.200Z",
+      "discussion": "0950ed4f2b7c",
+      "message_id": "c1",
+      "ok": true,
+      "exit": 0,
+      "timed_out": false,
+      "interrupted": false,
+      "sent_at": "2026-12-09T16:47:11.809Z",
+      "first_output_at": "2026-12-09T16:47:11.871Z",
+      "last_output_at": "2026-12-09T16:47:12.137Z",
+      "ended_at": "2026-12-09T16:47:12.193Z",
+      "seconds": 0,
+      "cost_usd": 0.01,
+      "usage": "read",
+      "usage_problem": null,
+      "cost_assumed_usd": null,
+      "tokens": null,
+      "turns": 1,
+      "model": "fake-discuss",
+      "model_configured": "fable",
+      "cache": {
+        "ttl": "1h",
+        "ttl_observed": "1h",
+        "first": {
+          "read": 0,
+          "write": 1200,
+          "write_5m": 0,
+          "write_1h": 1200,
+          "input": 3
+        },
+        "read": 0,
+        "write": 1200,
+        "write_5m": 0,
+        "write_1h": 3600,
+        "requests": 3,
+        "first_request_at": "2026-12-09T16:47:11.926Z",
+        "last_request_at": "2026-12-09T16:47:12.030Z",
+        "request_at": [
+          "2026-12-09T16:47:11.926Z",
+          "2026-12-09T16:47:11.978Z",
+          "2026-12-09T16:47:12.030Z"
+        ]
+      },
+      "session": "547e3830-ac5b-481e-b2a6-a8a48e860aed",
+      "resumed": false,
+      "charged_usd": 0.01,
+      "outbox": []
+    }
+  ]
+}

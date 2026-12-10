@@ -4,3 +4,4 @@
 "yes": ["yes"]
 "no": ["no"]
 "none": ["none", "n/a", "no new dependencies"]
+"answer": ["Answer"]   # the field name the engine writes when it records the answer to an open question

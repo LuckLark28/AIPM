@@ -16,7 +16,7 @@ import yaml
 
 from aipm import archive, cli, guard, history, repo
 from aipm.repo import GitFailure, Project
-from conftest import register_approvers, signing_key, INTENT_BODY, TRACE_SC
+from conftest import cached_state, register_approvers, signing_key, INTENT_BODY, TRACE_SC
 from test_deploy import deploying, set_config  # noqa: F401
 from test_develop import CHG, dev, git, started  # noqa: F401
 from test_health import break_production, go_live
@@ -37,7 +37,7 @@ def test_exit_codes_are_documented_and_distinct():
 
 def test_exit_codes_for_done_negative_error(deploying):
     ws = deploying
-    go_live(ws)
+    go_live(ws, cache=True)
     assert ws.run("health", "check")[0] == cli.EXIT_OK
     break_production(ws)
     assert ws.run("health", "check")[0] == cli.EXIT_NO          # 做完了，结果是否定的（服务不可用）
@@ -47,7 +47,7 @@ def test_exit_codes_for_done_negative_error(deploying):
 def test_done_but_not_pushed_is_4_and_negative_and_not_pushed_is_5(deploying, tmp_path_factory, monkeypatch):
     from test_forge import connect
     ws = deploying
-    go_live(ws)
+    go_live(ws, cache=True)
     connect(ws, tmp_path_factory.mktemp("remote"), monkeypatch, forge_on=False)
     assert ws.run("status")[0] == 0  # 推上去一次
     git(ws.root, "remote", "set-url", "origin", str(ws.root.parent / "no-such-remote.git"))
@@ -134,12 +134,16 @@ def _rows(ws, change=None) -> list[dict]:
 def busy(deploying):
     """有流转记录、探测和事故记录的项目：上线，几次探测（含一次事故和回滚）。时间写在过去，归档有东西可搬。"""
     ws = deploying
-    go_live(ws)
-    day = ws.status()["releases"][0]["at"][:10]
-    for clock, broken in (("23:50", False), ("23:51", True), ("23:52", True), ("23:53", False)):
-        if broken != (ws.root / ".aipm" / "broken").exists():
-            break_production(ws, broken)
-        ws.run("health", "check", "--at", f"{day}T{clock}:00Z")
+
+    def build():
+        go_live(ws, cache=True)
+        day = ws.status()["releases"][0]["at"][:10]
+        for clock, broken in (("23:50", False), ("23:51", True), ("23:52", True), ("23:53", False)):
+            if broken != (ws.root / ".aipm" / "broken").exists():
+                break_production(ws, broken)
+            ws.run("health", "check", "--at", f"{day}T{clock}:00Z")
+
+    cached_state("busy", ws.root, build)
     return ws
 
 
@@ -302,6 +306,19 @@ def test_upgrade_reports_gaps_stages_new_templates_and_changes_nothing(dev):
     assert git(dev.root, "status", "--porcelain", "--untracked-files=all", "--", "prompts", "aipm.yaml", "lanes.yaml") != "" or True
     [c] = r["changes"]
     assert c["change"] == CHG and c["redo"] == "可以接着做，不用重做"
+
+
+def test_upgrade_stages_the_lanes_template_when_minor_still_approves_at_architect(dev):
+    """minor 的审批点从技术方案出口移到了需求：老项目的 lanes.yaml 不会被改，升级时把新模板放进待对照目录，由人决定。"""
+    lanes = dev.root / "lanes.yaml"
+    old = lanes.read_text(encoding="utf-8").replace("human_gates: [plan, deploy]", "human_gates: [architect, deploy]", 1)
+    lanes.write_text(old, encoding="utf-8")
+    code, out = dev.run("upgrade", "--json")
+    assert code == 0, out
+    assert "lanes.yaml" in {t["file"] for t in json.loads(out)["templates"]}
+    staged = (dev.root / ".aipm" / "upgrade" / "lanes.yaml").read_text(encoding="utf-8")
+    assert yaml.safe_load(staged)["lanes"]["minor"]["human_gates"] == ["plan", "deploy"]
+    assert lanes.read_text(encoding="utf-8") == old  # 项目自己的文件没动
 
 
 @pytest.mark.tampers_state

@@ -221,8 +221,12 @@ def test_a_spec_review_survives_only_a_humans_answers_while_awaiting_approval(ws
     # 改了别的地方（即使在等审批）：作废
     ws.write_body("spec.md", SPEC_BODY.replace("- [ ]", "- [x] 引导要不要支持跳过？要").replace("共三步", "共五步"))
     assert ws.check()["D4"]["status"] == "fail"
+    # 9.4 之前这里批准被拒绝；现在人可以先签名，签名等重新审查通过才生效，阶段不动（02-engine.md 16.1）
     code, out = ws.run("approve", "--by", "alice")
-    assert code == 1 and "D4" in out
+    s = ws.status()
+    assert code == 0, out
+    assert (s["stage"], s["state"], s["rereview"]["state"]) == ("design", "awaiting_approval", "waiting")
+    assert not any(a["stage"] == "design" and a["decision"] == "approved" for a in s["approvals"])
 
 
 def test_editing_the_review_file_directly_is_caught(started, monkeypatch):

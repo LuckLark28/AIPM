@@ -388,7 +388,8 @@ def _transition_why(before: dict, after: dict, approvals: list[dict]) -> str | N
         a = approvals[-1]
         word = {"approved": "批准", "rejected": "驳回", "superseded": "作废"}.get(a["decision"], a["decision"])
         via = {"policy": "引擎按 auto_release 策略", "engine": "引擎", "cr": "变更请求落实，引擎"}.get(a.get("via") or "", f"{a.get('by')} ")
-        return f"{via}{word} {a['stage']}" + (f"：{a['comment']}" if a.get("comment") else "")
+        later = f"（{a['at']} 签名，经第 {a['after_review']['round']} 轮重新审查后生效）" if a.get("after_review") else ""
+        return f"{via}{word} {a['stage']}{later}" + (f"：{a['comment']}" if a.get("comment") else "")
     if after.get("lane") != before.get("lane") and after.get("lane_history"):
         return f"通道 {before.get('lane')} → {after.get('lane')}：{after['lane_history'][-1].get('reason')}"
     reason = _reason()
@@ -417,7 +418,12 @@ def _approval_events(change_id: str, records: list[dict]) -> list[dict]:
                          stage=stage, decision=decision, by=by, via=via, artifacts=[a.get("artifact") for a in items], commit=commit,
                          audit=hashlib.sha256(signed["signature"].encode()).hexdigest()[:16] if signed else None,
                          policy=((items[0].get("policy") or {}).get("hash") if via == "policy" else None),
-                         refs=_refs(commits=commit)))
+                         created_from=next((a["created_from"] for a in items if a.get("created_from")), None),  # 和建变更一起批准的（第 28 节）
+                         # 先签名、重新审查通过后才生效的批准（03-workbench.md 9.4）：哪种审查、第几轮、什么时候生效
+                         after_review=next(({k: a["after_review"][k] for k in ("review", "round", "effective_at")}
+                                            for a in items if a.get("after_review")), None),
+                         refs=_refs(commits=commit, candidates=next((a["created_from"]["id"] for a in items
+                                                                     if (a.get("created_from") or {}).get("kind") == "candidate"), None))))
     return out
 
 
@@ -429,8 +435,9 @@ def _status_refs(after: dict, diff) -> dict:
         commits.append(r.get("commit") if isinstance(r, dict) else None)
     for v in (d.get("merged") or {}).values() if isinstance(d.get("merged"), dict) else []:
         commits.append(v.get("to") if isinstance(v, dict) else None)
-    if "baseline_commit" in d:
-        commits.append(after.get("baseline_commit"))
+    for key in ("baseline_commit", "origin_commit"):  # 这一轮开发的基准、改动之前的代码的起点（02-engine.md 第 6 节）
+        if key in d:
+            commits.append(after.get(key))
     if "change_requests" in d:
         crs += [f"{after.get('change_id')}/{c}" for c in ((after.get("change_requests") or {}).get("open") or [])]
     if "incident" in d and after.get("incident"):
@@ -440,7 +447,37 @@ def _status_refs(after: dict, diff) -> dict:
     return _refs(commits=commits, crs=crs, signals=signals, changes=changes)
 
 
-STATUS_SKIP = {"updated_at", "stage", "state", "lane", "lane_history", "approvals"}
+STATUS_SKIP = {"updated_at", "stage", "state", "lane", "lane_history", "approvals", "rereview"}
+
+
+def _rereview_events(change_id: str, before: dict, after: dict, added: list[dict]) -> list[dict]:
+    """已签名、等重新审查的批准（03-workbench.md 9.4）的变化：签名（signed）、作废（voided，带原因）、生效（effective）。
+    被签的内容和签名不进这条记录（在 status.yaml 和 audit/human.jsonl 里），只记谁、什么时候签的、绑定了哪些文档。"""
+    from . import rereview  # 避免循环导入
+
+    old, new = before.get("rereview"), after.get("rereview")
+    was = old if isinstance(old, dict) and old.get("state") == "waiting" else None
+    now_ = new if isinstance(new, dict) and new.get("state") == "waiting" else None
+    same = lambda a, b: a is not None and b is not None and a.get("signed_at") == b.get("signed_at") and a.get("by") == b.get("by")
+    out = []
+    if was and not same(was, now_):
+        base = {"stage": was.get("stage"), "review": was.get("review"), "by": was.get("by"), "signed_at": was.get("signed_at")}
+        if any(a.get("after_review") for a in added):
+            out.append(entry("rereview", change=change_id, event="effective", why="签名之后经重新审查生效", **base,
+                             effective_at=next(a["after_review"]["effective_at"] for a in added if a.get("after_review"))))
+        else:
+            if isinstance(new, dict) and new.get("state") == "voided" and same(was, new):
+                reason, detail = new.get("void_reason"), new.get("void_detail")
+            else:  # 记录随着离开这个阶段（或结束）一起去掉了：原因从状态本身看
+                reason, detail = rereview.implied_void(after, was) or ("state_changed", None)
+            out.append(entry("rereview", change=change_id, event="voided", reason=reason,
+                             why=detail or rereview.VOID_REASONS.get(reason, reason), **base))
+    if now_ and not same(was, now_):
+        out.append(entry("rereview", change=change_id, event="signed", why="已签名，等重新审查", stage=now_.get("stage"),
+                         review=now_.get("review"), by=now_.get("by"), signed_at=now_.get("signed_at"),
+                         artifacts=sorted(now_.get("artifacts") or {}), audit=hashlib.sha256(now_["signed"]["signature"].encode()).hexdigest()[:16]
+                         if now_.get("signed") else None))
+    return out
 
 
 def status_events(change_id: str, before: dict | None, after: dict) -> list[dict]:
@@ -460,6 +497,7 @@ def status_events(change_id: str, before: dict | None, after: dict) -> list[dict
     old, new = before.get("approvals") or [], after.get("approvals") or []
     added = new[len(old):] if new[:len(old)] == old else []
     out += _approval_events(change_id, added)
+    out += _rereview_events(change_id, before, after, added)
     moved = _place(before) != _place(after)
     if moved:
         fields = {"from": _place(before), "to": _place(after)}
@@ -771,8 +809,12 @@ def describe(e: dict) -> str:
     if t == "transition":
         return f"{_fmt(e.get('from'))} → {_fmt(e.get('to'))}" + tail
     if t == "approval":
+        made = e.get("created_from") or {}
         return (f"审批记录 {e.get('stage')} {e.get('decision')}（{'、'.join(e.get('artifacts') or [])}）"
-                + (f"，提交 {e['commit'][:10]}" if e.get("commit") else "") + tail)
+                + (f"，提交 {e['commit'][:10]}" if e.get("commit") else "")
+                + (f"，建变更时一起批准（{'草稿' if made.get('kind') == 'draft' else '候选'} {made.get('id')} 的需求文档）" if made else "")
+                + (f"，签名之后经第 {e['after_review'].get('round')} 轮重新审查于 {e['after_review'].get('effective_at')} 生效"
+                   if isinstance(e.get("after_review"), dict) else "") + tail)
     if t == "human":
         what = "，".join(f"{k} {e[k]}" for k in ("stage", "decision", "operation", "task", "criterion", "verdict", "lane", "to_stage") if e.get(k) is not None)
         return f"人的动作 {e.get('action')}" + (f"（{what}）" if what else "") + tail
@@ -786,6 +828,16 @@ def describe(e: dict) -> str:
         return f"上报问题 {e.get('question')}" + (f"（{e.get('stage')} 阶段）" if e.get("stage") else "") + f"：{e.get('text')}"
     if t == "answer":
         return f"回答 {e.get('question')}：{e.get('text')}"
+    if t == "rereview":
+        word = {"signed": "已签名，等重新审查", "voided": f"签名作废（{e.get('reason')}）",
+                "effective": "签名经重新审查生效"}.get(e.get("event"), e.get("event"))
+        return f"{e.get('stage')} 阶段 {e.get('by')} 在 {e.get('signed_at')} 的签名：{word}" + tail
+    if t == "suspend":
+        return f"人主动暂缓（暂缓之前是 {e.get('before')}）" + tail
+    if t == "unsuspend":
+        return f"从暂缓恢复，回到暂缓之前的状态 {e.get('before')}" + tail
+    if t == "open_question":
+        return f"回答待定问题 {e.get('question')}（{e.get('stage')} 阶段）：{e.get('text')} → {e.get('answer')}"
     if t == "flaky":
         word = {"let_through": "放过", "sent_back": "退回写它的角色", "handed_over": "交给人"}.get(e.get("verdict"), e.get("verdict"))
         return (f"{e.get('gate')} 偶发失败 {e.get('test')}：失败 {e.get('failed')} 次、通过 {e.get('passed')} 次"

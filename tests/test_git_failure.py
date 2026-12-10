@@ -176,7 +176,7 @@ def test_a_git_failure_while_reading_the_rollback_plan_is_a_failed_rollback_not_
     from test_release import log
 
     ws = deploying
-    go_live(ws)
+    go_live(ws, cache=True)
     released = ws.status()["releases"][0]["at"][:10]
     assert check(ws, f"{released}T23:50:00Z")[0] == 0
     break_production(ws)
@@ -207,7 +207,7 @@ def test_an_engine_error_in_the_middle_of_a_rollback_still_hands_the_incident_to
     from test_health import break_production, check, go_live
 
     ws = deploying
-    go_live(ws)
+    go_live(ws, cache=True)
     released = ws.status()["releases"][0]["at"][:10]
     assert check(ws, f"{released}T23:50:00Z")[0] == 0
     break_production(ws)
@@ -227,7 +227,7 @@ def test_a_git_failure_while_cleaning_up_after_the_rollback_does_not_turn_it_int
     from test_release import log
 
     ws = deploying
-    go_live(ws)
+    go_live(ws, cache=True)
     released = ws.status()["releases"][0]["at"][:10]
     assert check(ws, f"{released}T23:50:00Z")[0] == 0
     break_production(ws)

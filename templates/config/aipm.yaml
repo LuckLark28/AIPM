@@ -286,7 +286,8 @@ approvals:
   signing: required
   # 每人一项。name：字母、数字、. _ @ -；key：公钥（cat ~/.ssh/id_ed25519.pub）；
   # can：能做的事，all 表示全部，或列出 approve、reject、deploy、rollback、resume、regress、cancel、lane、outcome、candidate、
-  # signal、cr、task、hotfix、review、answer（回答角色上报的问题，见 aipm escalate）；只允许批准某个阶段写 approve:deploy 这样的形式。
+  # signal、cr、task、hotfix、review、answer（回答角色上报的问题，见 aipm escalate）、open-question（回答需求文档里的待定问题；
+  # 能批准那个阶段的人不用另外写）、suspend（暂缓上线之前的变更，恢复用 resume）；只允许批准某个阶段写 approve:deploy 这样的形式。
   # forge：他在代码托管平台上的账号。写了，他在平台上对合并请求的批准、要求修改由 aipm forge sync 核对后记下（第 21 节）。
   # 例如：
   #   - name: alice
@@ -394,6 +395,11 @@ agents:
   # 这些角色的同一件事再次启动时，接着上一次的会话继续（例如 architect 按审查意见修改方案），不用重新读上游文档。
   # 只列自己接自己的角色。reviewer、test、e2e、arbiter 的价值在于独立，不要列进来（reviewer 列了引擎也不接续）
   resume_roles: [architect]
+  # 同一件事再次启动时，距上一次会话结束超过这么多分钟就新开会话，不接续。接续只为省 token：省钱靠提示缓存，
+  # 缓存过期后接续要把整段旧对话按全价重发，比新开更贵，旧对话里还带着过时的文件内容。所以这个值就是提示缓存的保留时长：
+  # 上面的启动命令用 CLAUDE_CODE_PROMPT_CACHE_TTL=5m，起步值取 5；实际值待实测（docs/design/03-workbench.md 第 11 节）。
+  # 不写用起步值 5；0 表示从不接续；写错了（不是数、负数）也按 0 处理。退回更早的阶段、暂缓或交给人的暂停之后恢复，一律新开
+  resume_within_minutes: 5
   # 用哪个模型。一个变更全程用同一种模型，会话之间才能共用缓存，所以按变更的通道来选，而不是按角色。
   # 取值的顺序：models 里单独列出的角色 > lane_models 里变更所在的通道 > models.default。
   # planner 和 triager 工作时通道还没定（通道就是它们提出来的），固定用最强的。
@@ -436,6 +442,26 @@ agents:
   # claude-code：命令里要传这个设置文件，没传时调度器每次启动会话前写明“不受守卫约束”。
   # none：换成了没有 hook 机制的工具，明确承认会话不受守卫约束；调度器同样每次写明哪些保护不在了（见第 24 节的表）
   guard: claude-code
+  # 讨论会话（aipm discuss，人和当前阶段的角色讨论变更、草稿、需求候选；docs/design/02-engine.md 第 30 节）。
+  # command 留空：用上面的 command，只把其中的 CLAUDE_CODE_PROMPT_CACHE_TTL=… 换成 cache_ttl（后台会话的命令不变，仍是 5m）。
+  # 自己写时要和上面一样用 --settings "$AIPM_CLAUDE_SETTINGS" 和 $AIPM_SESSION_ARGS：不带守卫的命令不开讨论。
+  # cache_ttl 只能是 5m 或 1h。讨论默认 1h：人想一想再回话常常超过 5 分钟，1 小时档写入贵一些，但不用每轮重写整个前缀
+  # （哪种更省看 aipm stats 的缓存对比）。turn_minutes：一轮（人发一句，AI 回完）的时限；idle_minutes：多久没有新消息就关掉讨论
+  discussion:
+    command: ""
+    cache_ttl: 1h
+    turn_minutes: 15
+    idle_minutes: 60
+  # 缓存的价格倍数（相对基础输入单价），aipm stats 的缓存对比用。默认值取自
+  # https://platform.claude.com/docs/en/about-claude/pricing 和 https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  # （2026-12-08 查询）：5 分钟档写入 1.25 倍，1 小时档写入 2 倍，读 0.1 倍；有的模型读更便宜（read_by_model，键是模型名里的一段）。
+  # 价目表变了就在这里改。input_usd_per_mtok：模型的基础输入单价（美元/百万 token），配了才在对比里另给美元，例如 {opus-5-5: 5}
+  cache_pricing:
+    write_5m: 1.25
+    write_1h: 2
+    read: 0.1
+    read_by_model: {fable-5-2: 0.025, mythos-5-2: 0.025, fable-5-1: 0.025, mythos-5-1: 0.025, opus-5-5: 0.05, sonnet-5-5: 0.05}
+    input_usd_per_mtok: {}
   # 订阅额度的占用达到这个百分比时，暂不启动新会话，等额度重置后继续（变更不会被暂停，不需要人处理）。
   # five_hour 是 5 小时窗口，seven_day 是每周窗口。默认 100：额度用完才停，停下只是为了不去启动注定失败的会话。
   # 额度是整个账号共用的，想给自己留余量就调低（例如 80）。删掉对应的行就完全不看这个窗口

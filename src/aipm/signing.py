@@ -27,7 +27,9 @@ from .repo import AipmError, Project, append_line, now
 NAMESPACE = "aipm"
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")  # 写进 allowed_signers 的名字：不能有空格、逗号、引号
 ACTIONS = ("approve", "reject", "deploy", "rollback", "resume", "regress", "cancel", "lane", "outcome", "candidate",
-           "signal", "cr", "task", "hotfix", "review", "answer")
+           "signal", "cr", "task", "hotfix", "review", "answer", "open-question", "suspend")
+# 能批准一个阶段的人也能回答这个阶段的待定问题（批准之前必须答完，答案随批准一起定下来）；只回答、不批准的人单独给 open-question
+IMPLIED_BY = {"open-question": "approve"}
 # 桥接：把代码托管平台上人的批准、要求修改转成签名的审批记录（第 21 节）。只能明确写 bridge（或 bridge:<阶段>），
 # all 不包含它；有它的那一项不能再有别的权限：桥接密钥只放在 CI 的专用作业里，它签的是“平台上谁同意了”，不是自己的决定
 BRIDGE = "bridge"
@@ -36,7 +38,7 @@ _verified: dict[tuple, str | None] = {}  # 同一份内容在一个进程里只�
 
 
 def conf(project: Project) -> dict:
-    return project.config.get("approvals") or {}
+    return project.setting("approvals") or {}
 
 
 def enabled(project: Project) -> bool:
@@ -70,6 +72,8 @@ def may(project: Project, name: str, action: str, stage: str | None = None) -> b
             if BRIDGE in a["can"] or (stage and f"{BRIDGE}:{stage}" in a["can"]):
                 return True
         elif "all" in a["can"] or action in a["can"] or (stage and f"{action}:{stage}" in a["can"]):
+            return True
+        elif action in IMPLIED_BY and (IMPLIED_BY[action] in a["can"] or (stage and f"{IMPLIED_BY[action]}:{stage}" in a["can"])):
             return True
     return False
 
@@ -133,7 +137,8 @@ def canonical(payload: dict) -> str:
 
 
 def _sign(key: str, data: str) -> str:
-    r = subprocess.run([_keygen(), "-Y", "sign", "-q", "-f", key, "-n", NAMESPACE], input=data.encode(), capture_output=True, timeout=300)
+    r = subprocess.run([_keygen(), "-Y", "sign", "-q", "-f", key, "-n", NAMESPACE], input=data.encode(), capture_output=True, timeout=300,
+                       close_fds=False)  # 完整路径、不逐个关闭文件描述符：用 posix_spawn 启动（repo.spawn_fast）
     if r.returncode != 0 or b"BEGIN SSH SIGNATURE" not in r.stdout:
         raise AipmError(f"用 {key} 签名失败：{r.stderr.decode(errors='replace').strip() or '没有输出'}")
     return r.stdout.decode()
@@ -213,6 +218,37 @@ def human(project: Project, args, action: str, payload: dict, stage: str | None 
     # 流转记录里只记谁、做了什么、签名的摘要（对照 audit/human.jsonl 用），不重复存被签的内容和签名
     history.human_acted(project, who, action, payload, signed)
     return who, signed
+
+
+def preflight(project: Project, args, needs: list[tuple[str, str | None]]) -> str:
+    """先建东西、后签名的人的操作（aipm new --draft、aipm candidate approve：签的是放进新变更之后的需求文档）在动手之前用：
+    确认这把密钥登记过、是谁、能做 needs 里的每一件事（动作，阶段）。为了认出是谁，签一份不记录的内容（action 是 preflight），
+    不写审计日志、不写流转记录；之后真正的那一次签名照常记下。核对不过就失败，什么都还没建。返回审批人的名字。"""
+    by = getattr(args, "by", None)
+    if not enabled(project):  # 未启用签名：名字是自己报的，之后那次 human() 照常警告
+        who = by or _git_user() or os.environ.get("USER")
+        if not who:
+            raise AipmError("无法确定是谁，请用 --by 指定。")
+        return who
+    if not approvers(project):
+        raise AipmError("aipm.yaml 的 approvals.approvers 里还没有登记任何审批人，只能由人执行的操作都做不了。"
+                        "登记方法：每人一项 name、key（公钥，cat ~/.ssh/id_ed25519.pub）、can（能做的事，all 表示全部）。")
+    data = canonical({"v": 1, "action": "preflight", "needs": [list(n) for n in needs], "at": now()})
+    signature = _sign(_key_path(args), data)
+    names = principals(project, signature)
+    if not names:
+        raise AipmError("签名用的密钥没有登记在 aipm.yaml 的 approvals.approvers 里。")
+    if by and by not in names:
+        raise AipmError(f"--by {by} 和签名的密钥不符：这把密钥登记的名字是 {'、'.join(names)}。审批人由签名的密钥确定，--by 只能从中选一个。")
+    who = by or names[0]
+    why = check(project, data, signature, who)
+    if why:
+        raise AipmError(f"签名核对不过：{why}")
+    for action, stage in needs:
+        if not may(project, who, action, stage):
+            raise AipmError(f"{who} 没有被授权执行 {action}" + (f"（{stage} 阶段）" if stage else "")
+                            + "。见 aipm.yaml 的 approvals.approvers 里他的 can。什么都没有建")
+    return who
 
 
 def bridge(project: Project, on_behalf: str, action: str, payload: dict, evidence: dict, stage: str) -> tuple[str, dict]:
@@ -358,6 +394,8 @@ def approval_problem(project: Project, change_id: str, record: dict) -> str | No
         return None if payload.get("commit") == record.get("commit") else "签名里的提交和记录不一致"
     if (payload.get("artifacts") or {}).get(record["artifact"]) != record["sha256"]:
         return f"签名里没有 {record['artifact']} 这个版本"
+    if payload.get("created_from") != record.get("created_from"):  # 建变更时一起批准的（第 28 节）：来源也在签名里
+        return "签名里的需求文档来源（created_from）和记录不一致"
     return None
 
 

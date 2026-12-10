@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__
+from . import __version__, permissions
 from .repo import Project, load_yaml, resource_root, schema_errors
 
 TEMPLATE_FILES = {"aipm.yaml": "templates/config/aipm.yaml", "lanes.yaml": "templates/config/lanes.yaml"}
@@ -81,7 +81,7 @@ def stage_templates(project: Project) -> list[dict]:
     """和新模板不一样的项目文件：把新模板放到 .aipm/upgrade/ 下（只放新的，不碰项目的文件）。"""
     pairs = [(name, resource_root() / rel) for name, rel in TEMPLATE_FILES.items()]
     prompts = resource_root() / "templates" / "prompts"
-    pairs += [(f"prompts/{p.name}", p) for p in sorted(prompts.glob("*.md"))]
+    pairs += [(f"prompts/{p.name}", p) for p in sorted(prompts.glob("*.md")) if p.stem != permissions.SURVEYOR]  # 它只用引擎自带的
     out = []
     for rel, new in pairs:
         mine = project.root / rel

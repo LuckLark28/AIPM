@@ -1,0 +1,224 @@
+{
+  "change": "CHG-0004",
+  "changes": [
+    "CHG-0004"
+  ],
+  "objects": [],
+  "unrecorded_before": {},
+  "events": [
+    {
+      "at": "2026-12-09T16:47:03Z",
+      "type": "created",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "创建时指定",
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "title": "给 textkit 加按词数截断的函数",
+      "origin": "human",
+      "cmd": "aipm new",
+      "op": "de0beb03",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:03Z",
+      "type": "gates",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "stage": "plan",
+      "purpose": "submit",
+      "passed": true,
+      "commit": "4ffec4ae1fabba888883cd2aec60beddb529921d",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.1
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "4ffec4ae1fabba888883cd2aec60beddb529921d"
+        ]
+      },
+      "cmd": "aipm submit",
+      "op": "f39d5bb0",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:03Z",
+      "type": "transition",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "unsigned"
+      },
+      "why": "等人审批：通道固定的人工闸门",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "in_progress"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "cmd": "aipm submit",
+      "op": "f39d5bb0",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:04Z",
+      "type": "human",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "action": "approve",
+      "audit": "9cd98e8553bb0a74",
+      "stage": "plan",
+      "decision": "approved",
+      "cmd": "aipm approve",
+      "op": "4e5732ab",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:04Z",
+      "type": "gates",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "purpose": "approve",
+      "passed": true,
+      "commit": "4ffec4ae1fabba888883cd2aec60beddb529921d",
+      "results": [
+        {
+          "id": "G0",
+          "status": "pass",
+          "seconds": 0.003
+        },
+        {
+          "id": "G1",
+          "status": "pass",
+          "seconds": 0.002
+        },
+        {
+          "id": "G3",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "G2",
+          "status": "pass",
+          "seconds": 0.099
+        },
+        {
+          "id": "P1",
+          "status": "pass",
+          "seconds": 0.001
+        },
+        {
+          "id": "P2",
+          "status": "pass",
+          "seconds": 0.0
+        },
+        {
+          "id": "P3",
+          "status": "pass",
+          "seconds": 0.0
+        }
+      ],
+      "refs": {
+        "commits": [
+          "4ffec4ae1fabba888883cd2aec60beddb529921d"
+        ]
+      },
+      "cmd": "aipm approve",
+      "op": "4e5732ab",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:04Z",
+      "type": "approval",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "stage": "plan",
+      "decision": "approved",
+      "by": "scenario-approver",
+      "artifacts": [
+        "intent.md"
+      ],
+      "audit": "9cd98e8553bb0a74",
+      "cmd": "aipm approve",
+      "op": "4e5732ab",
+      "v": 2
+    },
+    {
+      "at": "2026-12-09T16:47:04Z",
+      "type": "transition",
+      "change": "CHG-0004",
+      "actor": {
+        "kind": "human",
+        "name": "scenario-approver"
+      },
+      "why": "scenario-approver 批准 plan",
+      "from": {
+        "lane": "feature",
+        "stage": "plan",
+        "state": "awaiting_approval"
+      },
+      "to": {
+        "lane": "feature",
+        "stage": "design",
+        "state": "in_progress"
+      },
+      "cmd": "aipm approve",
+      "op": "4e5732ab",
+      "v": 2
+    }
+  ]
+}
