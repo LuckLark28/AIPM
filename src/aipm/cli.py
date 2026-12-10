@@ -226,7 +226,7 @@ def init_check(root: Path) -> dict:
         notes.append(f"主检出里有 {info['dirty']} 个文件的改动还没有提交。不影响接入；AI 从主干上已经提交的内容开始工作，没提交的改动它看不到。")
     return {"root": str(root), "initialized": initialized, "inside_project": inside, "git": info, "base_branch": base,
             "ok": not problems, "problems": problems, "notes": notes,
-            "creates": [] if initialized else ["aipm.yaml", "lanes.yaml", "prompts/", "changes/", "contracts/", ".gitignore 里加 .aipm/",
+            "creates": [] if initialized else ["aipm.yaml", "lanes.yaml", "prompts/", "changes/", "contracts/",
                                                "状态分支 aipm-state（检出在 .aipm/state/）"]}
 
 
@@ -262,13 +262,8 @@ def cmd_init(args) -> int:
             text = (root / "aipm.yaml").read_text(encoding="utf-8")
             (root / "aipm.yaml").write_text(text.replace("base_branch: main\n", f"base_branch: {branch}\n", 1), encoding="utf-8")
             created.append(f"aipm.yaml 的 base_branch 设为现在检出的分支 {branch}（主干不是它的话，改 base_branch）")
-    ignore = root / ".gitignore"
-    lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
-    if ".aipm/" not in lines and ".aipm" not in lines and "/.aipm/" not in lines and "/.aipm" not in lines:
-        ignore.write_text("\n".join([*lines, ".aipm/"]) + "\n", encoding="utf-8")
-        created.append(".gitignore 中的 .aipm/")
     warnings = _ignored_engine_paths(root) if git_repo else []
-    notes = store.ensure(Project(root))  # 状态分支检出在 .aipm/state/，所以要在忽略 .aipm/ 之后建
+    notes = store.ensure(Project(root))  # 建状态分支，让 git 在本机忽略 .aipm/（不改项目的 .gitignore）
     notes += warnings
     text = ("已创建：" + "、".join(created) if created else "项目已初始化，无需改动。") + "".join(f"\n{n}" for n in notes)
     emit(args, {"created": created, "notes": notes}, text)
