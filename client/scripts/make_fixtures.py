@@ -22,10 +22,10 @@
 然后在项目里运行 client/src/mock/fixtures 用到的只读命令，输出写进那个目录（项目的绝对路径换成 /demo/textkit）。
 两次讨论的输出（引擎的讨论记录里第一轮的那几行）存成 discuss-<对象>.json，浏览器预览里回放，标明是模拟的。
 
-接入项目和设置页（第三批）的样例另外存（connect-*.json、config-get.json、doctor-signing.json）：在一个临时的新仓库里照工作台的
-写法走一遍接入（init --check、init、登记审批人、填命令、签名自检、隔离自检），路径换成 /demo/new-project。只重新存这一部分：
+接入项目和初始化的样例另外存（connect-*.json）：在一个临时的新仓库里照工作台自动接入的写法走一遍（core/src/connect.rs），初始化用假的
+surveyor，测试指令是引擎真的运行的，路径换成 /demo/new-project。只重新存这一部分（不用 --dir，别的样例不动）：
 
-    .venv/bin/python client/scripts/make_fixtures.py --dir "$TMPDIR/aipm-workbench-demo" --connect-only
+    .venv/bin/python client/scripts/make_fixtures.py --connect-only
 """
 from __future__ import annotations
 
@@ -199,28 +199,74 @@ def capture_settings(root: Path) -> dict[str, object]:
     return {"config-get.json": run("config", "get"), "doctor-signing.json": run("doctor", "signing")}
 
 
+CLAUDE = ("CLAUDE_CODE_PROMPT_CACHE_TTL=5m '/demo/home/Library/Application Support/AIPM Workbench/bin/aipm-claude' -p \"$(cat \"$AIPM_PROMPT_FILE\")\" "
+          "--settings \"$AIPM_CLAUDE_SETTINGS\" --output-format stream-json --verbose $AIPM_SESSION_ARGS")
+TESTS = f"{sys.executable} -m pytest -q"
+PROPOSAL = {"summary": "一个待办清单的小工具，Python 写的，没有第三方依赖，测试用 pytest。", "has_tests": True, "test": TESTS,
+            "test_report": TESTS + " --junitxml={report} {tests}", "samples": ["tests/unit/test_todo.py"],
+            "notes": ["README 里的安装步骤是旧的，照着做装不上。"]}
+
+
 def capture_connect() -> None:
-    """接入项目：在临时的新仓库里照工作台的写法走一遍（参数和 client/src/model/setup.ts 拼出来的一样），存下每一步的输出。"""
+    """接入项目：在临时的新仓库里照工作台自动接入的顺序走一遍（core/src/connect.rs），存下读到的输出。
+    初始化的四种状态都是引擎的真实输出：刚记下（queued）、假会话进行中（running）、三次都没通过（blocked）、做完（done）。
+    只改一处：这里套不了系统沙箱，用 warn 跑，isolation 换成隔离用得上时引擎写的样子。"""
     tmp = Path(tempfile.mkdtemp(prefix="aipm-connect-")).resolve()
-    repo, key = tmp / "new-project", tmp / "keys" / "id_ed25519"
-    repo.mkdir()
+    repo, key, agent = tmp / "new-project", tmp / "keys" / "id_ed25519", tmp / "agent"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests" / "unit").mkdir(parents=True)
     key.parent.mkdir()
+    agent.mkdir()
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "you@laptop", "-f", str(key)], check=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
     git("init", "-q", "-b", "main")
     (repo / "README.md").write_text("# new-project\n", encoding="utf-8")
+    (repo / "src" / "todo.py").write_text("def add(items, text):\n    return [*items, text]\n", encoding="utf-8")
+    (repo / "tests" / "unit" / "test_todo.py").write_text(
+        "import sys\nsys.path.insert(0, 'src')\nfrom todo import add\n\n\ndef test_add():\n    assert add([], 'x') == ['x']\n", encoding="utf-8")
     git("add", "-A")
     git("-c", "user.name=demo", "-c", "user.email=demo@example.com", "commit", "-q", "-m", "first")
     run = runner(repo, {"AIPM_SIGNING_KEY": str(key)})
     files: dict[str, object] = {"connect-init-check.json": run("init", "--check")}
-    files["connect-init.json"] = run("init")
+    run("init")
     pub = Path(f"{key}.pub").read_text(encoding="utf-8").strip()
     run("config", "approver", "add", "--name=you", f"--public-key={pub}", "--can=all")
-    run("config", "set", "commands.test", "pytest -q")
+    run("config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN")
+    run("config", "set", "isolation.session.replace_claude_sandbox", "true")
+    files["connect-doctor-isolation.json"] = run("doctor", "isolation")
+
+    def onboard(proposal: dict) -> dict:
+        """换一份提议，调度到停下来；会话进行中时存一次 show。"""
+        (agent / "proposal.json").write_text(json.dumps(proposal, ensure_ascii=False), encoding="utf-8")
+        run("onboard", "start")
+        for _ in range(4):
+            p = subprocess.Popen([sys.executable, "-m", "aipm", "dispatch"], cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/"), "TMPDIR": str(tmp)})
+            while p.poll() is None:
+                now = run("onboard", "show")
+                if now["state"] == "running" and now["step"] == "survey":
+                    files.setdefault("connect-onboard-running.json", now)
+            if (now := run("onboard", "show"))["state"] in ("done", "blocked"):
+                return now
+        raise SystemExit(f"初始化没有停下来：{now}")
+
+    run("config", "set", "agents.command", CLAUDE)
+    run("onboard", "start")
+    files["connect-onboard-queued.json"] = run("onboard", "show")
+    run("config", "set", "isolation.mode", "warn")
+    run("config", "set", "agents.command", f"sleep 2; cp '{agent}/proposal.json' proposal.json")
+    files["connect-onboard-blocked.json"] = onboard({**PROPOSAL, "test": TESTS + " --no-such-option"})
+    files["connect-onboard-done.json"] = onboard(PROPOSAL)
+    for state in ("running", "blocked", "done"):
+        files[f"connect-onboard-{state}.json"]["isolation"] = {"ok": True, "lines": ["检查命令：通过", "会话：通过"]}  # type: ignore[index]
+    run("config", "set", "isolation.mode", "required")
+    run("config", "set", "agents.command", CLAUDE)
     files["connect-doctor-signing.json"] = run("doctor", "signing")
     files["connect-config-get.json"] = run("config", "get")
-    files["connect-doctor-isolation.json"] = run("doctor", "isolation")
-    clean = cleaner({str(repo): CONNECT_ROOT, str(key): "~/.ssh/id_ed25519", str(tmp): "/demo"})
+    files["connect-inbox.json"] = run("inbox")
+    files["connect-status-all.json"] = {**run("status", "--all"), "isolation": []}  # 同上：隔离用得上时没有这几句
+    files["connect-draft-list.json"] = run("draft", "list")
+    clean = cleaner({str(repo): CONNECT_ROOT, str(key): "~/.ssh/aipm_workbench_ed25519", str(tmp): "/demo", "/demo/home": "~"})
     for name, obj in files.items():
         (OUT / name).write_text(clean(obj), encoding="utf-8")
     print(f"写了 {len(files)} 个接入项目的样例到 {OUT}")
@@ -290,17 +336,16 @@ def capture(root: Path) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--dir", required=True, help="示例项目建在哪里（不存在或空的目录）")
+    p.add_argument("--dir", help="示例项目建在哪里（不存在或空的目录）")
     p.add_argument("--capture-only", action="store_true", help="项目已经建好，只重新存输出")
-    p.add_argument("--connect-only", action="store_true", help="只重新存接入项目和设置页的样例（--dir 是建好的示例项目，只运行只读命令）")
+    p.add_argument("--connect-only", action="store_true", help="只重新存接入项目和初始化的样例（connect-*.json）")
     args = p.parse_args()
-    root = Path(args.dir).resolve()
     if args.connect_only:
-        clean = cleaner({str(root): DEMO_ROOT})
-        for name, obj in capture_settings(root).items():
-            (OUT / name).write_text(clean(obj), encoding="utf-8")
         capture_connect()
         return 0
+    if not args.dir:
+        p.error("要写 --dir")
+    root = Path(args.dir).resolve()
     if not args.capture_only:
         build(root)
     capture(root)

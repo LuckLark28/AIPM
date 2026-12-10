@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import difflib
 import json
+import threading
+import time
 
 import pytest
 import yaml
@@ -576,3 +578,28 @@ def test_changing_the_config_writes_no_state_and_no_record(started):
     assert started.run("config", "set", "commands.test", "make test")[0] == 0
     assert started.run("config", "approver", "add", "--name", "carol", "--public-key", pub("carol"), "--can", "all")[0] == 0
     assert (state_commits(started), len(history.read(Project(started.root)))) == before
+
+
+# ---------- 同时改 ----------
+
+def test_two_changes_at_the_same_time_are_both_kept(dev, monkeypatch):
+    """人在设置里改和调度器写测试指令同时发生：读、改、写是一步，后一个在前一个写完的内容上改。"""
+    real = configedit.write
+
+    def slow(project, new):
+        time.sleep(0.2)  # 没有锁的话，别的改动这时已经读了旧的内容
+        real(project, new)
+
+    monkeypatch.setattr(configedit, "write", slow)
+    jobs = [lambda p: configedit.set_value(p, "commands.test", "make unit"),
+            lambda p: configedit.set_value(p, "agents.command", "claude -p {prompt_file}"),
+            lambda p: configedit.env_add(p, "CLAUDE_CODE_OAUTH_TOKEN")]
+    threads = [threading.Thread(target=job, args=(Project(dev.root),)) for job in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    now = yaml.safe_load(text(dev))
+    assert now["commands"]["test"] == "make unit"
+    assert now["agents"]["command"] == "claude -p {prompt_file}"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in now["agents"]["env"]

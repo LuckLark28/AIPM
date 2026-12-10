@@ -1,11 +1,13 @@
 // 浏览器预览用的假引擎。数据都是真实引擎在示例项目上的输出（client/scripts/make_fixtures.py 生成），不手写。
 // 写命令在浏览器预览里一律不执行，也不假装成功：抛出“浏览器预览里不能执行”，界面照常显示这条错误。
 // 例外是批准前的自动检查（check）和隔离自检（doctor isolation）：返回存下的那一次结果（只看不改的检查，不是业务上的写）。
-// 接入项目用另一个示例目录 /demo/new-project（MOCK_CONNECT），数据是在一个临时的新仓库里照工作台的写法走一遍接入存下的。
+// 接入项目用另一个示例目录 /demo/new-project（MOCK_CONNECT），数据是在一个临时的新仓库里照工作台的写法走一遍接入存下的：
+// “打开项目”选到它，先到令牌页（粘贴的内容不保存，只记下给过了），再进主窗口，正在初始化。
+// 初始化的别的状态用网址参数看：?onboard=queued|running|done|blocked|claude|token|schedule|folder，两个示例都按它来（folder 只对 /demo/new-project）。
 // 定时任务和签名密钥要碰本机，浏览器预览里一律是模拟的状态、不能操作。
 // 讨论：回放示例项目上存下的一次讨论（make_fixtures.py 用假 agent 跑的，discuss-<对象>.json），开头写明是模拟的；文档不会变。
-import { CONNECT_PICK_TITLE, EngineFailure, type EngineApi, type RecentProject } from "./api";
-import type { ActOutcome, ClaudeInfo, DiscussEvent, DiscussLine, DiscussMessage, InitCheck, SchedulePlan, ScheduleStatus, StatusAll } from "./types";
+import { EngineFailure, type EngineApi, type RecentProject } from "./api";
+import type { ActOutcome, ClaudeInfo, ConfigGet, ConnectOutcome, ConnectStop, DiscussEvent, DiscussLine, DiscussMessage, Inbox, InitCheck, OnboardShow, SchedulePlan, ScheduleStatus, StatusAll } from "./types";
 
 const fixtures = import.meta.glob("../mock/fixtures/*.json", { eager: true, import: "default" }) as Record<string, unknown>;
 
@@ -15,6 +17,40 @@ function fixture<T>(name: string): T | undefined {
 
 export const MOCK_PROJECT = "/demo/textkit";
 export const MOCK_CONNECT = "/demo/new-project";
+
+export type MockOnboard = "queued" | "running" | "done" | "blocked" | "claude" | "token" | "schedule" | "folder";
+
+const MODES: MockOnboard[] = ["queued", "running", "done", "blocked", "claude", "token", "schedule", "folder"];
+const asked = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("onboard");
+let mode: MockOnboard | null = MODES.find((m) => m === asked) ?? null;
+let tokenGiven = false;
+
+/** 测试里换状态（浏览器里用网址参数）。 */
+export function setMockOnboard(m: MockOnboard | null) {
+  mode = m;
+  tokenGiven = false;
+}
+
+const stopAt = (at: ConnectStop["at"], problem: string, use_instead: string | null = null): ConnectStop => ({ at, problem, use_instead });
+
+/** 照 connect.rs 的判断给出停在哪里。 */
+function mockConnect(project: string, skipToken: boolean): ConnectOutcome {
+  if (project === MOCK_CONNECT && mode === "folder")
+    return { ready: false, stop: stopAt("folder", `这个目录在 Git 仓库 ${MOCK_PROJECT} 里面，不是仓库的根目录。项目是整个仓库：选 ${MOCK_PROJECT}。`, MOCK_PROJECT) };
+  if (mode === "claude") return { ready: skipToken || tokenGiven, stop: stopAt("claude", "没有找到 claude（模拟的）") };
+  if (mode === "schedule") return { ready: true, stop: stopAt("schedule", "定时任务：launchctl bootstrap 没有成功：Bootstrap failed: 5: Input/output error（模拟的）") };
+  const asks = mode === "token" || (mode === null && project === MOCK_CONNECT);
+  if (asks && !tokenGiven) return { ready: skipToken, stop: stopAt("token", "还没有 Claude 登录令牌") };
+  return { ready: true, stop: null };
+}
+
+/** 初始化做到哪一步：引擎的真实输出；没做过的（none）照刚记下的那份改。 */
+function mockOnboard(project: string): OnboardShow {
+  const state = { claude: "none", schedule: "queued", folder: "none", token: tokenGiven ? "running" : "none" } as Record<string, string>;
+  const now = mode ? (state[mode] ?? mode) : project === MOCK_CONNECT && tokenGiven ? "running" : "none";
+  if (now !== "none") return fixture<OnboardShow>(`connect-onboard-${now}.json`)!;
+  return { ...fixture<OnboardShow>("connect-onboard-queued.json")!, state: "none", needed: mode !== null && mode !== "folder", step: null, updated_at: null, notes: [] };
+}
 
 const recent: RecentProject[] = [{ path: MOCK_PROJECT, name: "textkit", opened_at: 0 }];
 
@@ -26,11 +62,23 @@ function refuse(message: string): never {
 export function mockRun(args: string[], project: string = MOCK_PROJECT): unknown {
   const [cmd, a1, a2] = args;
   const only = (...words: string[]) => args.length === words.length && words.every((w, i) => args[i] === w);
+  if (only("onboard", "show")) return mockOnboard(project);
+  if (only("inbox")) {
+    const inbox = fixture<Inbox>(project === MOCK_CONNECT ? "connect-inbox.json" : "inbox.json")!;
+    if (mode === "schedule" || mode === "queued") return { ...inbox, dispatcher: { running: false, current: null, last: null } };
+    if (mockOnboard(project).state === "running") return { ...inbox, dispatcher: { ...inbox.dispatcher, running: true, current: { started_at: inbox.at } } };
+    return inbox;
+  }
   if (project === MOCK_CONNECT) {
     if (only("init", "--check")) return fixture("connect-init-check.json");
-    if (only("config", "get")) return fixture("connect-config-get.json");
+    if (only("config", "get")) {
+      const cfg = fixture<ConfigGet>("connect-config-get.json")!;
+      return mode === "claude" ? { ...cfg, items: { ...cfg.items, "agents.command": { ...cfg.items["agents.command"], value: "" } } } : cfg;
+    }
     if (only("doctor", "signing")) return fixture("connect-doctor-signing.json");
-    return refuse(`mock 模式里接入项目的示例只有接入用到的命令：aipm ${args.join(" ")}`);
+    if (only("status", "--all")) return fixture("connect-status-all.json");
+    if (only("draft", "list")) return fixture("connect-draft-list.json");
+    return refuse(`mock 模式里新接入的示例项目没有需求，没有这条命令的数据：aipm ${args.join(" ")}`);
   }
   if (only("init", "--check")) {
     // 示例项目已经接入：照新仓库那份的样子，改成“已接入”
@@ -39,7 +87,6 @@ export function mockRun(args: string[], project: string = MOCK_PROJECT): unknown
   }
   if (only("config", "get")) return fixture("config-get.json");
   if (only("doctor", "signing")) return fixture("doctor-signing.json");
-  if (cmd === "inbox" && args.length === 1) return fixture("inbox.json");
   if (cmd === "draft" && a1 === "list" && args.length === 2) return fixture("draft-list.json");
   if (cmd === "status" && a1 === "--all" && args.length === 2) return fixture("status-all.json");
   if (cmd === "draft" && a1 === "show" && args.length === 3) {
@@ -139,6 +186,7 @@ export function mockScheduleStatus(project: string): ScheduleStatus {
     interval_secs: 60,
     job_state: null,
     last_exit: null,
+    note: null,
   };
 }
 
@@ -189,6 +237,11 @@ function closeMock(token: string, reason: string) {
 /** 模拟的 claude 的位置（照 claude.rs 在一台装了 Claude 桌面应用的机器上给出的样子写，标明是模拟的）。 */
 export function mockClaudeInfo(): ClaudeInfo {
   const launcher = "~/Library/Application Support/AIPM Workbench/bin/aipm-claude";
+  if (mode === "claude")
+    return {
+      found: "none", executable: null, version: null, program: null, launcher_path: launcher, launcher: "", launcher_ready: false,
+      command: null, setup_token: "claude setup-token", note: `${SIMULATED}：没有找到 claude。`,
+    };
   return {
     found: "bundled",
     executable: "~/Library/Application Support/Claude/claude-code/2.1.337/56ff900bf913/claude.app/Contents/MacOS/claude",
@@ -198,6 +251,7 @@ export function mockClaudeInfo(): ClaudeInfo {
     launcher: `#!/bin/sh\n# ${SIMULATED}\n`,
     launcher_ready: false,
     command: `CLAUDE_CODE_PROMPT_CACHE_TTL=5m '${launcher}' -p "$(cat "$AIPM_PROMPT_FILE")" --model "$AIPM_MODEL" --effort "$AIPM_EFFORT" --settings "$AIPM_CLAUDE_SETTINGS" --setting-sources user --tools Bash,Read,Edit,Write,Glob,Grep --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep --output-format stream-json --verbose --exclude-dynamic-system-prompt-sections --disable-slash-commands --strict-mcp-config --max-budget-usd 2 $AIPM_SESSION_ARGS`,
+    setup_token: `'/demo/home/Library/Application Support/Claude/claude-code/2.1.337/56ff900bf913/claude.app/Contents/MacOS/claude' setup-token`,
     note: `${SIMULATED}：PATH 上没有 claude，用 Claude 桌面应用自带的（2.1.337），命令里写工作台的启动脚本，每次运行时现找版本号最大的那一份。`,
   };
 }
@@ -219,8 +273,7 @@ export const mockEngine: EngineApi = {
     return files[rel] ?? null;
   },
   async openProject(path) {
-    if (path === MOCK_CONNECT) mockFailure("接入之后打开 /demo/new-project（它没有真的接入）");
-    if (path !== MOCK_PROJECT) refuse("mock 模式只有示例项目 /demo/textkit");
+    if (!MOCK_PROJECTS.includes(path)) refuse("mock 模式只有示例项目 /demo/textkit、/demo/new-project");
     return path;
   },
   async recentProjects() {
@@ -229,11 +282,15 @@ export const mockEngine: EngineApi = {
   async forgetProject() {
     return recent;
   },
-  async pickFolder(title) {
-    return title === CONNECT_PICK_TITLE ? MOCK_CONNECT : MOCK_PROJECT;
+  async pickFolder() {
+    return MOCK_CONNECT;
   },
   async canonicalPath(path) {
     return path;
+  },
+  async connect(project, skipToken) {
+    await new Promise((r) => setTimeout(r, 300));
+    return mockConnect(project, skipToken);
   },
   async signingKey() {
     return { path: null, source: "none", stored: null };
@@ -329,11 +386,15 @@ export const mockEngine: EngineApi = {
   async claudePrepare() {
     return mockFailure("写 claude 的启动脚本");
   },
+  async claudeSetupInTerminal() {
+    return mockFailure("打开终端");
+  },
   async claudeTokenStatus() {
-    return { supported: true, stored: false, in_env: false, problem: SIMULATED };
+    return { supported: true, stored: tokenGiven, in_env: false, problem: `${SIMULATED}，粘贴的内容不保存：随便填 20 个以上的字母就能继续` };
   },
   async claudeTokenSave() {
-    return mockFailure("把令牌存进钥匙串");
+    tokenGiven = true; // 只记下给过了，内容不留
+    return mockEngine.claudeTokenStatus();
   },
   async claudeTokenDelete() {
     return mockFailure("从钥匙串删掉令牌");

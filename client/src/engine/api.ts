@@ -4,6 +4,7 @@ import type {
   ActOutcome,
   ClaudeInfo,
   ClaudeTokenStatus,
+  ConnectOutcome,
   DiscussLine,
   DiscussMessage,
   DiscussStarted,
@@ -46,9 +47,14 @@ export interface EngineApi {
   openProject(path: string): Promise<string>;
   recentProjects(): Promise<RecentProject[]>;
   forgetProject(path: string): Promise<RecentProject[]>;
-  pickFolder(title?: string): Promise<string | null>;
+  pickFolder(): Promise<string | null>;
   /** 一个目录的规范路径（接入项目时用）。 */
   canonicalPath(path: string): Promise<string>;
+  /**
+   * 接入（或者接着做完）一个项目：能自动做的都做了，返回停在哪里、为什么。做过了再做一次没有影响，以前配好的项目什么都不动。
+   * 没有 Claude 登录令牌时先停下来（什么都没动）；skipToken：人要先进主窗口去设置里填启动命令，没有令牌也接入。
+   */
+  connect(project: string, skipToken: boolean): Promise<ConnectOutcome>;
   /** 写命令现在用哪把签名密钥（只是路径）和它从哪里来。 */
   signingKey(): Promise<SigningKeyInfo>;
   /** 读选中的密钥旁边的公钥（不读私钥）。 */
@@ -90,6 +96,8 @@ export interface EngineApi {
   claudeInfo(): Promise<ClaudeInfo>;
   /** 用推荐的命令之前：要用工作台的启动脚本时先写好它。 */
   claudePrepare(): Promise<ClaudeInfo>;
+  /** 打开终端运行 claude setup-token（命令层自己写的脚本）。 */
+  claudeSetupInTerminal(): Promise<void>;
   /** Claude 登录令牌在不在钥匙串里。没有读出令牌的接口：存进去之后界面拿不到它。 */
   claudeTokenStatus(): Promise<ClaudeTokenStatus>;
   claudeTokenSave(token: string): Promise<ClaudeTokenStatus>;
@@ -97,9 +105,6 @@ export interface EngineApi {
   /** 选一份已有的需求文档，读出文字（不存）。没选时 null。 */
   pickRequirementFile(): Promise<RequirementFile | null>;
 }
-
-/** 选目录的对话框标题：接入项目用这个（mock 据此给接入的示例目录）。 */
-export const CONNECT_PICK_TITLE = "选要接入的项目目录";
 
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

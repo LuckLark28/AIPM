@@ -5,8 +5,9 @@ import { useEffect, useState } from "react";
 import { EngineFailure, errorText, type EngineApi } from "../../engine/api";
 import type { ClaudeTokenStatus, ConfigGet, ScheduleStatus } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
-import { claudeTokenArgv, claudeTokenView, looksLikeToken } from "../../model/setup";
+import { claudeTokenArgv, claudeTokenView, looksLikeToken, TOKEN_SHAPE } from "../../model/setup";
 import { CheckRow, Confirm, ErrorLine, ResultBox } from "./parts";
+import SetupToken from "./SetupToken";
 
 const SCOPE = "config:agents.env";
 
@@ -16,9 +17,11 @@ interface Props {
   schedule: ScheduleStatus | null;
   actions: Actions;
   onChanged: () => void;
+  /** 得到令牌的命令（找到 claude 的位置之后才有） */
+  command: string | null;
 }
 
-export default function ClaudeToken({ engine, cfg, schedule, actions, onChanged }: Props) {
+export default function ClaudeToken({ engine, cfg, command, schedule, actions, onChanged }: Props) {
   const [status, setStatus] = useState<ClaudeTokenStatus | null>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -74,9 +77,8 @@ export default function ClaudeToken({ engine, cfg, schedule, actions, onChanged 
       <CheckRow tone={v.stored.tone} text={v.stored.text} detail={v.stored.detail} />
       {status?.supported && (
         <>
-          <p className="small muted">
-            在自己的终端里运行 <code>claude setup-token</code>，把它给出的令牌粘贴到这里：
-          </p>
+          <p className="small muted">运行这条命令，把它给出的令牌粘贴到下面：</p>
+          {command && <SetupToken engine={engine} command={command} />}
           <form
             className="key-picker"
             onSubmit={(e) => {
@@ -104,7 +106,7 @@ export default function ClaudeToken({ engine, cfg, schedule, actions, onChanged 
             )}
           </form>
           {token.trim() !== "" && !looksLikeToken(token) && (
-            <p className="small tone-warn">不像是令牌：应当是一行，20 到 400 个字，只有字母、数字和 . _ -。</p>
+            <p className="small tone-warn">{TOKEN_SHAPE}</p>
           )}
         </>
       )}

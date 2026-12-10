@@ -1,4 +1,4 @@
-// 接入项目（docs/design/03-workbench.md 第 2 节）和设置页（9.12、画布 Onboard / Settings）：每一步运行哪条 aipm 命令，
+// 设置页（docs/design/03-workbench.md 9.12、画布 Settings）和令牌页：每一项运行哪条 aipm 命令，
 // 引擎的输出在界面上怎么说。参数的写法和命令层的白名单（src-tauri/core/src/engine.rs）一一对应；能不能改由引擎判断
 // （分支存不存在、公钥对不对、是不是最后一个能批准的人），客户端照样发出命令，引擎拒绝时显示它的原话。
 import type { Approver, ClaudeTokenStatus, ConfigGet, ConfigItem, DoctorIsolation, DoctorSigning, InitCheck, ScheduleStatus, SigningKeyInfo } from "../engine/types";
@@ -11,7 +11,6 @@ export type ScalarKey = "base_branch" | "agents.command" | "commands.test" | "co
 
 export const setupArgv = {
   initCheck: () => ["init", "--check"],
-  init: () => ["init"],
   configGet: () => ["config", "get"],
   doctorSigning: () => ["doctor", "signing"],
   doctorIsolation: () => ["doctor", "isolation"],
@@ -108,23 +107,7 @@ export function approverWithKey(approvers: Approver[], publicKey: string | null 
   return approvers.find((a) => core(a.key) === core(publicKey));
 }
 
-// ---------- 第 1 步：项目目录 ----------
-
-export interface FolderView {
-  tone: Tone;
-  status: string;
-  repo: string | null;
-  problems: string[];
-  notes: string[];
-}
-
-export function folderView(c: InitCheck): FolderView {
-  const repo = c.git.repo && c.git.commits ? `Git 仓库，主干是 ${c.base_branch ?? "（没有检出分支）"}` : null;
-  if (!c.ok) return { tone: "danger", status: "还不能接入", repo, problems: c.problems, notes: c.notes };
-  return { tone: "ok", status: c.initialized ? "已接入" : "已识别", repo, problems: [], notes: c.notes };
-}
-
-// ---------- 第 2 步、设置页：项目配置 ----------
+// ---------- 项目配置 ----------
 
 export interface PendingView {
   title: string;
@@ -196,18 +179,7 @@ export function mutationView(cfg: ConfigGet): MutationView | null {
   };
 }
 
-/** 接入的第 2 步还差什么（审批人、Agent 启动命令、测试命令；主干分支 init 已经填了）。 */
-export function configMissing(cfg: ConfigGet): string[] {
-  const missing: string[] = [];
-  if (!cfg.items["approvals.approvers"].value?.length) missing.push("审批人");
-  if (!cfg.items["agents.command"].value) missing.push("启动 AI 的命令");
-  if (!cfg.items["commands.test"].value) missing.push("测试命令");
-  if (cfg.items["commands.test_report"] && !cfg.items["commands.test_report"].value) missing.push("逐个用例的测试命令");
-  if (mutationView(cfg)?.blocks) missing.push("变异检查的决定");
-  return missing;
-}
-
-// ---------- 第 3 步、设置页：环境检查 ----------
+// ---------- 环境检查 ----------
 
 export interface CheckLine {
   tone: Tone;
@@ -271,7 +243,7 @@ export const RELEASE_LINE: CheckLine = {
     "引擎不登记发布要用哪些凭据（发布命令写在每个需求的发布方案里，凭据由运行发布的环境提供）。不影响开发；发布前在运行发布的地方配好。定时任务里不带凭据，按策略的自动发布要另外配",
 };
 
-// ---------- 第 4 步、设置页：定时任务 ----------
+// ---------- 定时任务 ----------
 
 export function scheduleTone(s: ScheduleStatus | null): Tone {
   if (!s) return "muted";
@@ -284,29 +256,6 @@ export function scheduleDetail(s: ScheduleStatus): string | null {
   if (s.state === "unsupported" || s.state === "not_installed") return null;
   const parts = [s.job_state ? `launchd：${s.job_state}` : null, s.last_exit ? `上次退出码 ${s.last_exit}` : null].filter(Boolean);
   return parts.length ? parts.join("，") : null;
-}
-
-// ---------- 接入的四步，每一步的状态 ----------
-
-export interface StepState {
-  tone: Tone;
-  text: string;
-}
-
-export function configStep(cfg: ConfigGet | null): StepState {
-  if (!cfg) return { tone: "muted", text: "接入之后填" };
-  const missing = configMissing(cfg);
-  return missing.length ? { tone: "warn", text: `还差${missing.join("、")}` } : { tone: "ok", text: "填好了" };
-}
-
-/** 发布凭据那一行查不了，不算在里面。 */
-export function envStep(lines: CheckLine[]): StepState {
-  const checks = lines.filter((l) => l !== RELEASE_LINE);
-  if (checks.every((l) => l.tone === "muted")) return { tone: "muted", text: "还没检查" };
-  const bad = checks.filter((l) => l.tone === "danger" || l.tone === "warn").length;
-  if (bad) return { tone: "warn", text: `有 ${bad} 项要注意` };
-  const unchecked = checks.filter((l) => l.tone === "muted").length;
-  return unchecked ? { tone: "muted", text: `有 ${unchecked} 项还没检查` } : { tone: "ok", text: "都通过了" };
 }
 
 // ---------- 第四批：隔离的两个开关 ----------
@@ -384,6 +333,8 @@ export const claudeTokenArgv = {
 export function looksLikeToken(text: string): boolean {
   return /^[A-Za-z0-9._][A-Za-z0-9._-]{19,399}$/.test(text.trim());
 }
+
+export const TOKEN_SHAPE = "不像是令牌：应当是一行，20 到 400 个字，只有字母、数字和 . _ -。";
 
 export interface ClaudeTokenView {
   stored: CheckLine;

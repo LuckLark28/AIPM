@@ -1,4 +1,4 @@
-// 这台电脑上签名用的密钥（接入项目的“审批身份和 SSH 公钥”、设置页的“签名密钥”）。
+// 这台电脑上签名用的密钥（设置页的“签名密钥”）。
 // 没选过时工作台自动准备一把（core/src/identity.rs），这里可以换成自己的。人选自己的私钥文件（或 ssh-agent 里的密钥的 .pub）；客户端只读它旁边的公钥，登记审批人时把公钥交给 aipm config approver add，
 // 只把私钥的路径存进客户端自己的设置，写命令运行时作为 AIPM_SIGNING_KEY 交给引擎。启动时环境变量里有 AIPM_SIGNING_KEY 的，它优先。
 import { useEffect, useState } from "react";
@@ -25,11 +25,9 @@ interface Props {
   keyInfo: SigningKeyInfo | null;
   actions: Actions;
   onChanged: () => void;
-  /** 接入项目时：说明写得更像一步 */
-  connect?: boolean;
 }
 
-export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChanged, connect }: Props) {
+export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChanged }: Props) {
   const [path, setPath] = useState("");
   const [picked, setPicked] = useState<KeyInfo | null>(null);
   const [name, setName] = useState("");
@@ -103,8 +101,7 @@ export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChange
   const line = signingLine(signing, keyInfo);
   const inUse = picked && keyInfo?.stored === picked.key_path;
   return (
-    <div className="my-key" id="my-key">
-      {connect && <p className="small muted">人的动作（批准、退回、回答……）都用你的 SSH 密钥签名。没有选过的，工作台自动准备一把，所有项目共用。想用自己的，在下面选私钥文件：工作台只记下它的位置、读它旁边的 .pub，不读私钥。</p>}
+    <div className="my-key">
       <CheckRow tone={line.tone} text={line.text} detail={line.detail} />
       {keyInfo?.path && (
         <p className="small muted">

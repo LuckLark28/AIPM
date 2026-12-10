@@ -4,6 +4,7 @@
 //! - `.aipm/state/`：状态分支的工作区，各变更的 status.yaml、流转记录，引擎自己提交
 //! - `.aipm/locks/`：调度锁和最近一次调度的结果（inbox 的 dispatcher）
 //! - `.aipm/drafts/`、`.aipm/candidates/`：草稿、候选的起草目录
+//! - `.aipm/onboard/`：项目初始化做到哪一步（state.json）
 //! - `.aipm/worktrees/<变更>/change/changes/`：进行中的变更的文档，AI 在这里改
 //! - `changes/`：结束了的变更的文档；项目根目录的 aipm.yaml、lanes.yaml
 //! - `.git/refs/heads/`：状态分支、变更分支的提交
@@ -136,6 +137,7 @@ mod tests {
             ".aipm/state/changes/CHG-0001",
             ".aipm/locks",
             ".aipm/drafts/D-0001",
+            ".aipm/onboard/work",
             ".aipm/agents/logs",
             ".aipm/agents/locks",
             ".aipm/worktrees/CHG-0002/change/changes/CHG-0002",
@@ -156,6 +158,7 @@ mod tests {
         assert!(has(".aipm/state", true));
         assert!(has(".aipm/locks", true));
         assert!(has(".aipm/drafts", true));
+        assert!(has(".aipm/onboard", true));
         assert!(has(".aipm/agents", false));
         assert!(has(".aipm/agents/locks", true));
         assert!(has(".aipm/worktrees", false));
@@ -166,7 +169,7 @@ mod tests {
             .filter(|x| x.1)
             .map(|x| x.0.strip_prefix(r).unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(recursive.len(), 7, "{recursive:?}");
+        assert_eq!(recursive.len(), 8, "{recursive:?}");
         assert!(!has(".aipm/worktrees", true));
         assert!(!has(".aipm/agents/logs", true));
     }
@@ -182,6 +185,7 @@ mod tests {
         let r = Path::new("/p");
         assert!(relevant(r, Path::new("/p/.aipm/state/changes/CHG-0001/status.yaml")));
         assert!(relevant(r, Path::new("/p/.aipm/locks/dispatch-last.json")));
+        assert!(relevant(r, Path::new("/p/.aipm/onboard/state.json")));
         assert!(relevant(
             r,
             Path::new("/p/.aipm/worktrees/CHG-0002/change/changes/CHG-0002/spec.md")

@@ -1,20 +1,23 @@
 // 设置（画布 Settings.dc.html；docs/design/03-workbench.md 9.12）：中栏的一个标签页。
 // 项目配置（主干分支、测试命令、Agent 启动命令）和审批人用 aipm config 读写，文件里改了、主干上还不是这样的写明“还没提交到主干”；
-// 这台电脑：定时任务（装没装、安装、移除）、签名密钥（客户端自己的设置，只存路径）、环境检查（Git、签名、隔离自检、发布凭据）。
+// 项目初始化最近一次的结果、重新了解项目；隔离的开关和自检。
+// 这台电脑：定时任务（装没装、安装、移除）、签名密钥（客户端自己的设置，只存路径）、环境检查（Git、签名、发布凭据）。
 // 系统健康、系统通知还没做。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineApi } from "../engine/api";
-import type { DoctorIsolation, SigningIdentity } from "../engine/types";
-import { useActions } from "../hooks/useActions";
+import type { DoctorIsolation, OnboardShow, SigningIdentity } from "../engine/types";
+import { useActions, type Actions } from "../hooks/useActions";
 import { useSetupData } from "../hooks/useSetupData";
+import { lastRun, onboardArgv, resultText } from "../model/onboard";
 import { pendingView, setupArgv } from "../model/setup";
+import { clock } from "../model/time";
 import Approvers from "./setup/Approvers";
 import ClaudeCommand from "./setup/ClaudeCommand";
 import ConfigRows, { MutationRow } from "./setup/ConfigRows";
 import EnvChecks from "./setup/EnvChecks";
 import IsolationSwitches from "./setup/IsolationSwitches";
 import MyKey from "./setup/MyKey";
-import { ErrorLine } from "./setup/parts";
+import { CheckRow, ErrorLine, ResultBox } from "./setup/parts";
 import Schedule from "./setup/Schedule";
 
 interface Props {
@@ -24,12 +27,13 @@ interface Props {
   version: number;
   /** 工作台这次自动准备的签名身份 */
   identity: SigningIdentity | null;
+  onboard: OnboardShow | null;
   /** 设置改了：主窗口重新看签名能不能用 */
   onChanged: () => void;
 }
 
-export default function SettingsView({ engine, project, projectName, version, identity, onChanged }: Props) {
-  const data = useSetupData(engine, project, true, version);
+export default function SettingsView({ engine, project, projectName, version, identity, onboard, onChanged }: Props) {
+  const data = useSetupData(engine, project, version);
   const reloadOwn = data.reload;
   const tell = useRef(onChanged);
   tell.current = onChanged;
@@ -90,6 +94,8 @@ export default function SettingsView({ engine, project, projectName, version, id
         )}
       </section>
 
+      {onboard && <LastOnboard show={onboard} actions={actions} />}
+
       <section className="settings-section">
         <h2>隔离</h2>
         <p className="small muted">AI 写的代码一旦被执行（测试、检查、会话里的命令）就以你的身份运行。隔离挡住它读私钥和凭据、写工作区之外的地方。</p>
@@ -99,9 +105,10 @@ export default function SettingsView({ engine, project, projectName, version, id
             actions={actions}
             onChanged={reload}
             isolation={isolation}
-            showSelftest
+            auto={onboard?.isolation ?? null}
+            selftest={actions.state("doctor:isolation")}
             onSelftest={() => void runIsolation()}
-            selftestRunning={actions.state("doctor:isolation").running != null}
+            onDismissSelftest={() => actions.dismiss("doctor:isolation")}
           />
         )}
       </section>
@@ -124,16 +131,7 @@ export default function SettingsView({ engine, project, projectName, version, id
           </div>
           <div className="machine-card">
             <h3>环境检查</h3>
-            <EnvChecks
-              check={data.check}
-              signing={data.signing}
-              keyInfo={data.key}
-              isolation={isolation}
-              isolationScope={actions.state("doctor:isolation")}
-              onIsolation={() => void runIsolation()}
-              onDismissIsolation={() => actions.dismiss("doctor:isolation")}
-              onRecheck={reload}
-            />
+            <EnvChecks check={data.check} signing={data.signing} keyInfo={data.key} onRecheck={reload} />
           </div>
           <div className="machine-card">
             <h3>系统通知</h3>
@@ -149,5 +147,40 @@ export default function SettingsView({ engine, project, projectName, version, id
         </div>
       </section>
     </div>
+  );
+}
+
+const AGAIN = "onboard:again";
+
+/** 项目初始化：最近一次的结果，和“重新了解项目”。 */
+function LastOnboard({ show, actions }: { show: OnboardShow; actions: Actions }) {
+  const now = lastRun(show);
+  const said = show.state === "blocked" ? { lines: [], more: show.problem } : show.state === "done" ? resultText(show) : { lines: [], more: null };
+  const state = actions.state(AGAIN);
+  const live = show.state === "queued" || show.state === "running";
+  return (
+    <section className="settings-section">
+      <h2>项目初始化</h2>
+      <p className="small muted">AI 读一遍项目，找出怎么运行它的测试；引擎真的跑一遍，能用才填进上面空着的测试命令。你填过的不改。</p>
+      <CheckRow tone={now.tone} text={now.text} detail={show.finished_at ? clock(show.finished_at) : null}>
+        {said.lines.map((l, i) => (
+          <span key={i} className="small">
+            {l}
+          </span>
+        ))}
+      </CheckRow>
+      {said.more && (
+        <details>
+          <summary className="small">{show.state === "blocked" ? "看原因" : "看全部"}</summary>
+          <pre className="plist">{said.more}</pre>
+        </details>
+      )}
+      <ResultBox scope={state} onDismiss={() => actions.dismiss(AGAIN)} />
+      <div className="row-buttons">
+        <button className="btn" disabled={live || !!state.running} onClick={() => void actions.run(AGAIN, "重新了解项目", onboardArgv.again())} title="启动一次 AI 会话，会花一点额度">
+          {show.state === "none" ? "让 AI 了解项目" : "重新了解项目"}
+        </button>
+      </div>
+    </section>
   );
 }

@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-10T03:57:52Z",
+  "items": [],
+  "counts": {},
+  "dispatcher": {
+    "running": false,
+    "current": null,
+    "last": {
+      "pid": 78498,
+      "started_at": "2026-12-10T03:57:47Z",
+      "ended_at": "2026-12-10T03:57:50Z",
+      "exit_code": 0,
+      "ok": true,
+      "rounds": 1,
+      "jobs": 1,
+      "failed_jobs": 0,
+      "error": null,
+      "consecutive_failures": 0
+    }
+  },
+  "discussions": []
+}

@@ -1,10 +1,8 @@
 // 启动：项目选择（docs/design/03-workbench.md 第 2 节，画布 Projects.dc.html）。
-// 打开的目录还不是 AIPM 项目时（只读的 aipm init --check 说没接入），进入接入的流程，不显示引擎的报错；
-// “新建/接入项目”总是进入接入的流程（已经接入过的目录可以在那里补上没做完的设置）。
+// 选了目录就打开它：还没接入的自动接入（App.tsx 的 open），只有接入不了、要令牌时才停下来。
 import { useEffect, useState } from "react";
-import { CONNECT_PICK_TITLE, errorText, type EngineApi, type RecentProject } from "../engine/api";
-import type { Inbox, InitCheck } from "../engine/types";
-import { setupArgv } from "../model/setup";
+import { errorText, type EngineApi, type RecentProject } from "../engine/api";
+import type { Inbox } from "../engine/types";
 
 type Summary = { tone: string; text: string };
 
@@ -15,16 +13,14 @@ function summarize(inbox: Inbox): Summary {
 
 interface Props {
   engine: EngineApi;
-  onOpen: (path: string) => void;
-  /** 接入一个还不是 AIPM 项目的目录（规范路径） */
-  onConnect: (path: string) => void;
+  onOpen: (path: string) => Promise<void>;
 }
 
-export default function ProjectPicker({ engine, onOpen, onConnect }: Props) {
+export default function ProjectPicker({ engine, onOpen }: Props) {
   const [recent, setRecent] = useState<RecentProject[]>([]);
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     void engine.recentProjects().then(setRecent, (e) => setError(errorText(e)));
@@ -41,63 +37,37 @@ export default function ProjectPicker({ engine, onOpen, onConnect }: Props) {
   }, [engine, recent]);
 
   async function open(path: string) {
-    setBusy(true);
+    setBusy(path);
     setError(null);
     try {
-      onOpen(await engine.openProject(path));
+      await onOpen(path);
     } catch (e) {
       setError(`打不开 ${path}：${errorText(e)}`);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
-  /** 打开其他本地项目：已经接入的直接打开，还没接入的进入接入的流程。 */
   async function pick() {
     const path = await engine.pickFolder().catch((e) => {
       setError(errorText(e));
       return null;
     });
-    if (!path) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const real = await engine.canonicalPath(path);
-      const check = await engine.run<InitCheck>(real, setupArgv.initCheck());
-      if (check.initialized) await open(real);
-      else onConnect(real);
-    } catch (e) {
-      setError(`打不开 ${path}：${errorText(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function connect() {
-    const path = await engine.pickFolder(CONNECT_PICK_TITLE).catch((e) => {
-      setError(errorText(e));
-      return null;
-    });
-    if (!path) return;
-    try {
-      onConnect(await engine.canonicalPath(path));
-    } catch (e) {
-      setError(errorText(e));
-    }
+    if (path) await open(path);
   }
 
   return (
     <div className="picker">
       <main>
         <header>
-          <h1>打开项目</h1>
-          <p className="small muted">最近打开过的项目。项目就是你电脑上的一个 Git 仓库。</p>
+          <h1>项目</h1>
+          <p className="small muted">项目就是你电脑上的一个 Git 仓库。选一个目录打开，别的都自动准备好。</p>
         </header>
         {engine.mode === "mock" && (
           <p className="mock-note">浏览器预览（mock 模式）：数据是示例项目上真实引擎的输出，存在 src/mock/fixtures 里，不会运行引擎。</p>
         )}
         {recent.map((p) => (
-          <button key={p.path} className="project-card" disabled={busy} onClick={() => void open(p.path)}>
+          <button key={p.path} className="project-card" disabled={!!busy} onClick={() => void open(p.path)}>
             <span style={{ display: "flex", flexDirection: "column" }}>
               <span className="name">{p.name}</span>
               <span className="small muted">{p.path}</span>
@@ -107,12 +77,14 @@ export default function ProjectPicker({ engine, onOpen, onConnect }: Props) {
         ))}
         {recent.length === 0 && <p className="muted">还没有打开过项目。</p>}
         {error && <div className="error-box">{error}</div>}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
-          <button className="btn primary" disabled={busy} onClick={() => void pick()}>
-            打开其他本地项目
-          </button>
-          <button className="btn" disabled={busy} onClick={() => void connect()} title="选一个 Git 仓库的目录，接入 AIPM（aipm init、项目配置、环境检查、定时任务）">
-            新建/接入项目
+        {busy && (
+          <p className="small muted" role="status">
+            正在打开 {busy}……
+          </p>
+        )}
+        <div className="row-buttons">
+          <button className="btn primary" disabled={!!busy} onClick={() => void pick()}>
+            打开项目
           </button>
         </div>
       </main>

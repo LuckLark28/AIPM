@@ -3,7 +3,7 @@
   "approvers": [
     "you"
   ],
-  "key": "~/.ssh/id_ed25519",
+  "key": "~/.ssh/aipm_workbench_ed25519",
   "ok": true,
   "name": "you",
   "can": [

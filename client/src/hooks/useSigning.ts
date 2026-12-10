@@ -13,12 +13,11 @@ export interface Signing extends SigningState {
   join: () => Promise<void>;
   /** 重新准备、重新检查 */
   retry: () => Promise<void>;
-  dismiss: () => void;
 }
 
 const EMPTY: SigningState = { doctor: null, identity: null, error: null };
 
-/** ready：项目已经接入。version：数据刷新的次数。poke：设置变了、操作失败了就加一。 */
+/** ready：没有在自动准备项目（两边都会改 aipm.yaml，不同时做）。version：数据刷新的次数。poke：设置变了、操作失败了就加一。 */
 export function useSigning(engine: EngineApi, project: string, ready: boolean, version: number, poke: number, onChanged?: () => void): Signing {
   const [state, setState] = useState<SigningState>(EMPTY);
   const [preparing, setPreparing] = useState(false);
@@ -85,6 +84,5 @@ export function useSigning(engine: EngineApi, project: string, ready: boolean, v
     preparing,
     join: async () => void (await look(true, true)),
     retry: async () => void (await look(false, true)),
-    dismiss: () => setState((s) => ({ ...s, identity: null, error: null })),
   };
 }

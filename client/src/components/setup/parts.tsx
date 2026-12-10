@@ -1,4 +1,4 @@
-// 接入项目和设置页共用的小块：一次操作的结果、确认框、一行检查结果、一张步骤卡。
+// 设置页、令牌页、提示条共用的小块：一次操作的结果、确认框、一行检查结果。
 import { useEffect, useRef, type ReactNode } from "react";
 import type { ScopeState } from "../../hooks/useActions";
 import type { Tone } from "../../model/setup";
@@ -46,18 +46,6 @@ export function CheckRow({ tone, text, detail, children }: { tone: Tone; text: s
       {detail && <span className="small muted">{detail}</span>}
       {children}
     </div>
-  );
-}
-
-export function StepCard({ title, status, tone, children }: { title: string; status?: string; tone?: Tone; children: ReactNode }) {
-  return (
-    <section className="step-card">
-      <div className="step-head">
-        <h2>{title}</h2>
-        {status && <span className={`step-status tone-${tone ?? "muted"}`}>{status}</span>}
-      </div>
-      {children}
-    </section>
   );
 }
 

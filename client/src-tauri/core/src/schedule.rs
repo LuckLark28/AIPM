@@ -208,6 +208,8 @@ pub struct Status {
     /// launchd 报的状态（running、not running……）和上一次的退出码
     pub job_state: Option<String>,
     pub last_exit: Option<String>,
+    /// 定时任务读不到项目目录的可能（Plan 的 note）：装了却没跑起来时给人看
+    pub note: Option<String>,
 }
 
 /// `launchctl print-disabled gui/<uid>` 的输出里这个标签是否被停用：`"label" => disabled`（新系统）或 `=> true`（旧系统）。
@@ -251,6 +253,7 @@ pub fn decide(plan: &Plan, on_disk: Option<&str>, shim_on_disk: Option<&str>, lo
         interval_secs: plan.interval_secs,
         job_state,
         last_exit,
+        note: plan.note.clone(),
     }
 }
 
@@ -265,6 +268,7 @@ pub fn unsupported(plan: &Plan) -> Status {
         interval_secs: plan.interval_secs,
         job_state: None,
         last_exit: None,
+        note: None,
     }
 }
 
@@ -383,7 +387,7 @@ impl Launchctl {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn engine() -> EngineCommand {
@@ -621,11 +625,11 @@ mod tests {
         assert_eq!(unsupported(&p).state, "unsupported");
     }
 
-    /// 假的 launchctl：把参数记下来；bootstrap 之后 print 成功，bootout 之后失败；print-disabled 读一个文件。
-    fn fake_launchctl(dir: &Path) -> Launchctl {
+    /// 假的 launchctl：把参数记下来；bootstrap 之后 print 成功（有 fail 文件时 bootstrap 失败），bootout 之后失败；print-disabled 读一个文件。
+    pub(crate) fn fake_launchctl(dir: &Path) -> Launchctl {
         let script = dir.join("launchctl");
         let body = format!(
-            "#!/bin/sh\nD='{d}'\necho \"$*\" >> \"$D/calls\"\ncase \"$1\" in\n  bootstrap) touch \"$D/loaded\" ;;\n  bootout) [ -f \"$D/loaded\" ] || {{ echo 'Boot-out failed: 3: No such process' >&2; exit 3; }}; rm -f \"$D/loaded\" ;;\n  print) [ -f \"$D/loaded\" ] || exit 113; printf '\\tstate = not running\\n\\tlast exit code = 0\\n' ;;\n  print-disabled) cat \"$D/disabled\" 2>/dev/null ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD='{d}'\necho \"$*\" >> \"$D/calls\"\ncase \"$1\" in\n  bootstrap) [ -f \"$D/fail\" ] && {{ echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }}; touch \"$D/loaded\" ;;\n  bootout) [ -f \"$D/loaded\" ] || {{ echo 'Boot-out failed: 3: No such process' >&2; exit 3; }}; rm -f \"$D/loaded\" ;;\n  print) [ -f \"$D/loaded\" ] || exit 113; printf '\\tstate = not running\\n\\tlast exit code = 0\\n' ;;\n  print-disabled) cat \"$D/disabled\" 2>/dev/null ;;\nesac\nexit 0\n",
             d = dir.display()
         );
         std::fs::write(&script, body).unwrap();

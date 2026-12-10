@@ -49,6 +49,16 @@ pub struct EngineError {
 }
 
 impl EngineError {
+    /// 引擎的原话：标准错误里从第一个“错误：”开始的那一段；没有时用整段标准错误，再没有用说明（界面的 engineSays 一样）。
+    pub fn says(&self) -> String {
+        let err = self.stderr.trim();
+        match err.find("错误：") {
+            _ if self.kind != "exit" || err.is_empty() => format!("{}\n{err}", self.message).trim().to_string(),
+            Some(at) => err[at + "错误：".len()..].to_string(),
+            None => err.to_string(),
+        }
+    }
+
     pub fn new(kind: &str, message: impl Into<String>) -> Self {
         EngineError {
             kind: kind.into(),
@@ -285,6 +295,13 @@ const READ_ONLY: &[Rule] = &[
         positional: None,
         opts: &[],
         no_is_answer: true,
+    },
+    // 项目初始化做到哪一步、结果（9.15；引擎的 cmd_onboard_show，只读）
+    Rule {
+        path: &["onboard", "show"],
+        positional: None,
+        opts: &[],
+        no_is_answer: false,
     },
     // 草稿（03-workbench.md 3.1、9.6；第四批）：内容、P1–P3 等核对结果、讨论开没开、已花的钱。只读（引擎的 draft show）
     Rule {
@@ -523,6 +540,9 @@ const WRITE: &[Form] = &[
     Form { slots: &[Slot::Word("config"), Slot::Word("approver"), Slot::Word("remove"), Slot::Name] },
     // 隔离自检（第 7 节、2 节的环境检查）：真的在隔离里试一遍，结果写进 .aipm/isolation/selftest.json，所以不放在只读里
     Form { slots: &[Slot::Word("doctor"), Slot::Word("isolation")] },
+    // 记下要做项目初始化，由调度器来做（9.15）。不签名；--again 是人点了“重新了解项目”
+    Form { slots: &[Slot::Word("onboard"), Slot::Word("start")] },
+    Form { slots: &[Slot::Word("onboard"), Slot::Word("start"), Slot::Word("--again")] },
     // ----- 第四批：新建需求和草稿（3.1、9.6）、隔离的两个开关 -----
     // 新建草稿：放这个通道的模板（minor 是简版）。不签名，只在本机的 .aipm/drafts/ 下建目录
     Form { slots: &[Slot::Word("draft"), Slot::Word("new"), Slot::Title, Slot::Word("--lane"), LANE] },
@@ -1672,6 +1692,19 @@ mod tests {
         assert!(is_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBx7Gm4cJ0d0lJ2bW1G9b2q1wQ9Yt3c2Vv9zqC2k3Qa"));
         let e = check_write_args(&s(&["config", "set", "base_branch", "a..b"])).unwrap_err();
         assert!(e.message.contains("aipm config set base_branch <分支>"), "{}", e.message);
+    }
+
+    #[test]
+    fn allows_only_the_onboard_commands_the_workbench_uses() {
+        assert_eq!(check_args(&s(&["onboard", "show"])).unwrap(), s(&["onboard", "show", "--json"]));
+        assert_eq!(w(&["onboard", "start"]), s(&["onboard", "start", "--json"]));
+        assert_eq!(w(&["onboard", "start", "--again"]), s(&["onboard", "start", "--again", "--json"]));
+        for bad in [vec!["onboard"], vec!["onboard", "start"], vec!["onboard", "start", "--again"], vec!["onboard", "show", "--again"]] {
+            assert_eq!(check_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+        }
+        for bad in [vec!["onboard"], vec!["onboard", "show"], vec!["onboard", "start", "--again", "--again"], vec!["onboard", "start", "x"]] {
+            assert_eq!(check_write_args(&s(&bad)).unwrap_err().kind, "not_allowed", "{bad:?}");
+        }
     }
 
     #[test]

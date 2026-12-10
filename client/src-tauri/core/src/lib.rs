@@ -1,6 +1,7 @@
 //! AIPM 工作台命令层的核心，不依赖 Tauri（Tauri 的那一层在 ../src/lib.rs，只做转接）。
 
 pub mod claude;
+pub mod connect;
 pub mod discuss;
 pub mod engine;
 pub mod files;

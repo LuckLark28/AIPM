@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import { CONNECT_PICK_TITLE, getEngine, type EngineApi } from "./engine/api";
+import { getEngine, type EngineApi } from "./engine/api";
+import type { ConnectOutcome, ConnectStop } from "./engine/types";
 import ConnectProject from "./components/ConnectProject";
 import ProjectPicker from "./components/ProjectPicker";
 import Workbench from "./components/Workbench";
 
-// 三个页面：项目选择、接入一个项目（还不是 AIPM 项目的目录，第 2 节）、主窗口
-type View = { kind: "picker" } | { kind: "connect"; path: string } | { kind: "project"; path: string };
+// 三个页面：项目选择、打开时停下来的（接入不了、要令牌；第 2 节）、主窗口
+type View = { kind: "picker" } | { kind: "connect"; path: string; stop: ConnectStop } | { kind: "project"; path: string; opened: ConnectOutcome };
+
+const NEED_TOKEN: ConnectStop = { at: "token", problem: "", use_instead: null };
 
 export default function App() {
   const [engine, setEngine] = useState<EngineApi | null>(null);
@@ -16,21 +19,27 @@ export default function App() {
   }, []);
 
   if (!engine) return null;
+
+  /** 打开一个目录：选的、最近的、重试都走这里。能自动做的由命令层做完（以前配好的什么都不动），停下来的给出原因。 */
+  async function open(path: string, skipToken = false) {
+    const real = await engine!.canonicalPath(path);
+    const opened = await engine!.connect(real, skipToken);
+    if (!opened.ready && opened.stop) setView({ kind: "connect", path: real, stop: opened.stop });
+    else setView({ kind: "project", path: await engine!.openProject(real), opened });
+  }
+
   const picker = () => setView({ kind: "picker" });
-  if (view.kind === "connect")
+  if (view.kind === "connect") return <ConnectProject key={view.path} engine={engine} path={view.path} stop={view.stop} onOpen={open} onBack={picker} />;
+  if (view.kind === "project")
     return (
-      <ConnectProject
+      <Workbench
         key={view.path}
         engine={engine}
-        path={view.path}
-        onOpen={(path) => setView({ kind: "project", path })}
-        onBack={picker}
-        onPickAnother={async () => {
-          const p = await engine.pickFolder(CONNECT_PICK_TITLE).catch(() => null);
-          if (p) setView({ kind: "connect", path: await engine.canonicalPath(p).catch(() => p) });
-        }}
+        project={view.path}
+        opened={view.opened}
+        onSwitchProject={picker}
+        onToken={() => setView({ kind: "connect", path: view.path, stop: NEED_TOKEN })}
       />
     );
-  if (view.kind === "project") return <Workbench key={view.path} engine={engine} project={view.path} onSwitchProject={picker} />;
-  return <ProjectPicker engine={engine} onOpen={(path) => setView({ kind: "project", path })} onConnect={(path) => setView({ kind: "connect", path })} />;
+  return <ProjectPicker engine={engine} onOpen={open} />;
 }

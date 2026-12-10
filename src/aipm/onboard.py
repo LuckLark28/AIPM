@@ -355,16 +355,17 @@ def _verify(project: Project, run: str, ended: str) -> str:
 
 def _write(project: Project, run: str, filled: dict, commands: dict, said: dict) -> str:
     """把核对过的指令写进 aipm.yaml，只填空着的。写之前重新读文件：初始化期间人改了的以人的为准。"""
-    for key, item in commands.items():
-        live, value = _value(project, key), item["value"]
-        if live == value:
-            continue
-        if live or filled[key]:
-            item.update(value=live, by="human", verified=False, detail="初始化期间人改了这一项，以人的为准，没有验证")
-            continue
-        try:
-            configedit.set_value(project, key, value)
-        except (AipmError, OSError) as e:
-            return _block(project, run, f"{key} 写不进 aipm.yaml：{e}\n要写的值是：{value}", **said)
+    with configedit.lock(project):  # 看是不是空着和写是一步：人正在改的等他改完再看
+        for key, item in commands.items():
+            live, value = _value(project, key), item["value"]
+            if live == value:
+                continue
+            if live or filled[key]:
+                item.update(value=live, by="human", verified=False, detail="初始化期间人改了这一项，以人的为准，没有验证")
+                continue
+            try:
+                configedit.set_value(project, key, value)
+            except (AipmError, OSError) as e:
+                return _block(project, run, f"{key} 写不进 aipm.yaml：{e}\n要写的值是：{value}", **said)
     return _leave(project, run, "做完了：" + "；".join(f"{k} {'验证过' if c['verified'] else '没有验证'}" for k, c in commands.items()),
                   state="done", step=None, problem=None, finished_at=now(), feedback=[], **said)

@@ -1186,11 +1186,7 @@ button.link:disabled {
   gap: 10px;
 }
 
-/* ---------- 接入项目、设置（画布 Onboard.dc.html、Settings.dc.html） ---------- */
-
-.picker.connect main {
-  max-width: 760px;
-}
+/* ---------- 打开项目时停下来的页面、设置（画布 Settings.dc.html） ---------- */
 
 .connect-head {
   display: flex;
@@ -1199,7 +1195,7 @@ button.link:disabled {
   gap: 12px;
 }
 
-.step-card,
+.connect-card,
 .settings-section,
 .machine-card {
   display: flex;
@@ -1211,23 +1207,9 @@ button.link:disabled {
   background: #fff;
 }
 
-.step-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.step-card h2,
 .settings-section h2 {
   font-size: 16px;
   font-weight: 700;
-}
-
-.step-status {
-  font-size: 12.5px;
-  font-weight: 600;
 }
 
 .tone-ok {
@@ -1515,6 +1497,7 @@ pre.plist {
 
 .claude-command,
 .claude-token,
+.setup-token,
 .isolation-switches {
   display: flex;
   flex-direction: column;
@@ -1532,7 +1515,7 @@ pre.plist {
   overflow-wrap: anywhere;
 }
 
-/* ---------- 发布审核单、评估、新需求建议、签名的提示 ---------- */
+/* ---------- 发布审核单、评估、新需求建议、主窗口顶上的提示条 ---------- */
 .release-sheet,
 .criteria {
   display: flex;
@@ -1618,7 +1601,7 @@ pre.plist {
   gap: 10px;
 }
 
-.signing-notice {
+.notice-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1629,27 +1612,31 @@ pre.plist {
   border-radius: 12px;
 }
 
-.signing-notice > div:first-child {
+.notice-bar > div:first-child {
   flex: 1 1 320px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.signing-notice p {
+.notice-bar p {
   margin: 0;
 }
 
-.signing-notice.ok {
+.notice-bar.info {
+  background: var(--left-bg);
+}
+
+.notice-bar.ok {
   background: #eef8f2;
   border-color: var(--ok-line);
 }
 
-.signing-notice.warn {
+.notice-bar.warn {
   background: var(--warn-bg);
   border-color: var(--warn-line);
 }
 
-.signing-notice.danger {
+.notice-bar.danger {
   background: var(--danger-bg);
   border-color: #f1c4c4;
 }

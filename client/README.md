@@ -15,8 +15,8 @@
 
 第三批是接入项目和设置：
 
-- **接入项目**（设计第 2 节，画布 Onboard）：打开的目录还不是 AIPM 项目时（只读的 `aipm init --check` 说没接入），不显示引擎的报错，进入接入的流程；项目选择页的“新建/接入项目”也进入它。四步：项目目录（识别 Git 仓库和主干；不是仓库、没有提交、不在仓库的顶层、在别的 AIPM 项目里面时说明要做什么，可以“改好了，重新识别”；然后“接入这个目录”运行 `aipm init`）、项目配置（主干分支、审批身份和 SSH 公钥、启动 AI 的命令、测试命令）、环境检查（Git、签名、隔离自检、发布凭据）、定时任务。每一步显示引擎的结果，没做成的可以再做；接入之后可以“完成，进入项目”，没做完的几步之后在设置里补。人不用自己在终端里运行 `aipm init`。
-- **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康是下一批。
+- **接入项目**（设计第 2 节）：见下面“打开项目时自动做的”。
+- **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；最近一次项目初始化的结果和“重新了解项目”（`onboard start --again`）；隔离的开关和自检（初始化时自动跑过的结果，也能手动再跑）；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康是下一批。
 - **调度器在不在运行**（第 7 节）现在也看定时任务：没装、没加载、被停用时左栏写“调度器没有在运行”，横幅上有“去设置”。
 
 第四批是讨论、新建需求和草稿，以及接入时的 Claude Code 命令和隔离：
@@ -24,8 +24,8 @@
 - **和 AI 讨论**（设计第 5 节、3.2、9.3；画布 Main 的右栏）：右栏上面是讨论，下面是流转记录。能不能讨论、和哪个角色、是不是只读，看引擎给的 `discuss`（`status --json`），开不了时写引擎给的原因；卡片上的“先和 AI 讨论”展开右栏、光标放进输入框。第一次发送时运行 `aipm discuss <变更|草稿> --json`，这个进程一直开着：人说的话一行一个 JSON 写进它的标准输入，它的输出一行一行地作为事件到界面，AI 的回答一段一段出现，用到工具时写“AI 在用 Edit：spec.md”，每一轮结束写用时、花费、第一次请求的缓存读写；“停下这一轮”“结束讨论”。暂停在开发、发布阶段的讨论是只读的（标题写“AI 只看不改”，标着“只读”）。讨论开着时卡片上写明批准、回答等要先结束讨论；引擎拒绝时照样显示它的原话。讨论开始时记下文档的样子，AI 改过的块在中栏标“AI 刚改的”，文档标题旁有“看改动 · N 处”（文件变了监听会刷新）。切走、收起右栏、重新加载界面都不丢：讨论在命令层开着，重开时从引擎的讨论记录（`.aipm/agents/discussions/<对象>.jsonl`）补上之前说过的话。“不接着上次的会话”加 `--new`。
 - **新建需求**（3.1、9.6；画布 NewChange）：左栏的“＋ 新建需求”。填标题、选来源（直接描述，或上传一份已有的需求文档）、先按哪条通道放模板，点了运行 `aipm draft new`，打开草稿，把描述（或者文档全文加一句“请整理成 intent.md”）作为第一条消息发给 AI。
 - **草稿**：显示引擎在草稿上的核对（`aipm draft show` 的 `check`：P1–P3、成功标准的写法、待定问题、通道成不成立），都过了才能点“创建并批准”（`aipm new --draft`：一次签名建变更、提交、批准需求），做成就关掉草稿、打开新的变更；做了一半（退出码 2、`partial`）写明停在哪一步和接下来的命令。确认框里可以改通道（要写理由，先用 `aipm draft check --lane` 按那个通道核对）。“丢弃草稿”（`aipm draft discard`）、“上传已有的需求文档”（发给 AI 整理）、“接着和 AI 聊”。
-- **启动 AI 的命令**（接入的第 2 步、设置）：找 claude，给出一条现成的命令，“用这条命令”写进项目（`aipm config set agents.command`），见下面“Claude Code 的命令”。
-- **隔离**（接入的第 3 步、设置）：`isolation.mode`（用不上就不运行 / 照常运行）、`isolation.session.replace_claude_sandbox`（由引擎的隔离代替 Claude Code 自己的命令沙箱）两个开关，推荐（生产）配置是前者 required、后者 true，没按推荐时有“按推荐设置”；设置里旁边显示最近一次隔离自检的结果。
+- **启动 AI 的命令**（设置）：找 claude，给出一条现成的命令，“用这条命令”写进项目（`aipm config set agents.command`），见下面“Claude Code 的命令”。
+- **隔离**（设置）：`isolation.mode`（用不上就不运行 / 照常运行）、`isolation.session.replace_claude_sandbox`（由引擎的隔离代替 Claude Code 自己的命令沙箱）两个开关，推荐（生产）配置是前者 required、后者 true，没按推荐时有“按推荐设置”；设置里旁边显示最近一次隔离自检的结果。
 
 第五批（现在）让 `aipm inbox` 给出的每一种待办都能在客户端里处理，并且自动准备签名：
 
@@ -34,7 +34,7 @@
 - **需求讨论**：提交并批准（先 `submit`，通过了再 `approve`）。**测试争议**：三种裁决。**上线评估**：每条成功标准写结论和依据。**提醒、事故**：写理由忽略；事故对应到线上的发布时可以回滚。
 - **新需求建议**（3.9）：评审页（需求文档、自动检查、待定问题、来源、和 AI 讨论），批准、否决、合并到另一条；列表上可以勾几条一起批准或否决。逾期的复盘也在这里处理。
 - **签名自动准备**：见下面“签名”。
-- **测试证据的两项配置**（接入的第 2 步、设置）：逐个用例的测试命令 `commands.test_report`，和没有变异检查命令时要不要放弃那项核对 `test_evidence.mutation`。没配的话，新增函数的需求都会停在开发的检查 V7。放弃核对只由人点。
+- **测试证据的两项配置**（设置）：逐个用例的测试命令 `commands.test_report`，和没有变异检查命令时要不要放弃那项核对 `test_evidence.mutation`。没配的话，新增函数的需求都会停在开发的检查 V7。放弃核对只由人点：初始化做完、没有变异检查命令时主窗口问一次，“以后再说”就不再问。
 
 系统健康、完整的流转历史、系统通知（9.8）、打包仍然没有做，按钮不可点（提示“还没做”）。引擎拒绝时（检查没通过、状态不对、签名不了、讨论开着）卡片上显示它的原话，客户端不自己判断能不能做。
 
@@ -44,7 +44,7 @@
 |---|---|
 | `src/` | 界面（React）。`model/` 是数据到界面的对应（纯函数，有测试），`components/` 是界面，`engine/` 是调用引擎的入口 |
 | `src/mock/fixtures/` | 浏览器预览用的样例数据：真实引擎在示例项目上的输出（见下面“样例数据”） |
-| `src-tauri/core/` | 命令层的核心，不依赖 Tauri：调用引擎和只读、写两张白名单、签名密钥从哪里来（`engine.rs`）、讨论的进程（`discuss.rs`）、找 claude 和推荐的命令（`claude.rs`）、Claude 登录令牌存进钥匙串（`keychain.rs`）、读项目文件和人选的需求文档（`files.rs`）、最近打开的项目（`recent.rs`）、监听哪些目录和去抖（`watch.rs`）、客户端自己的设置（`settings.rs`）、读签名密钥旁边的公钥（`keys.rs`）、定时任务和启动脚本（`schedule.rs`） |
+| `src-tauri/core/` | 命令层的核心，不依赖 Tauri：调用引擎和只读、写两张白名单、签名密钥从哪里来（`engine.rs`）、讨论的进程（`discuss.rs`）、找 claude 和推荐的命令（`claude.rs`）、Claude 登录令牌存进钥匙串（`keychain.rs`）、读项目文件和人选的需求文档（`files.rs`）、最近打开的项目（`recent.rs`）、监听哪些目录和去抖（`watch.rs`）、客户端自己的设置（`settings.rs`）、读签名密钥旁边的公钥（`keys.rs`）、定时任务和启动脚本（`schedule.rs`）、自动准备签名（`identity.rs`）、打开项目时自动做的那一串（`connect.rs`） |
 | `src-tauri/src/` | Tauri 那一层，只做转接：命令（`lib.rs`）、文件监听（`watch.rs`，用 notify） |
 | `scripts/make_fixtures.py` | 生成样例数据 |
 | `scripts/e2e_seed.py` | 给端到端检查准备一个全新的项目和草稿的内容 |
@@ -59,11 +59,13 @@ cd client
 pnpm install
 ```
 
-**浏览器预览（mock 模式）**：不在 Tauri 里运行时自动用样例数据，不运行引擎。按钮、确认框都能点开，但写操作不会执行：卡片上写明“浏览器预览（mock 模式）里不能执行写操作”和本来要运行的命令，不假装成功。批准前的自动检查用样例数据里存下的 `check` 输出。讨论回放示例项目上存下的一次讨论（`discuss-D-0001.json`、`discuss-CHG-0002.json`，假 agent 的回答），窗格上方和开头都写明是回放的样例、文档不会改；别的对象的讨论被拒绝。新建草稿、丢弃、交给引擎、改隔离、写 claude 的启动脚本、存和删 Claude 登录令牌都不执行；推荐的 claude 命令是模拟的。
+**浏览器预览（mock 模式）**：不在 Tauri 里运行时自动用样例数据，不运行引擎。按钮、确认框都能点开，但写操作不会执行：卡片上写明“浏览器预览（mock 模式）里不能执行写操作”和本来要运行的命令，不假装成功。批准前的自动检查用样例数据里存下的 `check` 输出。讨论回放示例项目上存下的一次讨论（`discuss-D-0001.json`、`discuss-CHG-0002.json`，假 agent 的回答），窗格上方和开头都写明是回放的样例、文档不会改；别的对象的讨论被拒绝。新建草稿、丢弃、交给引擎、改隔离、写 claude 的启动脚本、删 Claude 登录令牌都不执行；推荐的 claude 命令是模拟的。点“打开项目”会选到 `/demo/new-project`：先是令牌页（粘贴的内容不保存，随便填 20 个以上的字母），再进主窗口，正在初始化。
 
 ```sh
 pnpm dev          # 打开 http://localhost:1420
 ```
+
+项目初始化的别的状态用网址参数看，例如 `http://localhost:1420/?onboard=done`，再打开任何一个示例项目：`queued`（排着队）、`running`、`done`、`blocked`、`claude`（找不到 claude）、`token`（没有令牌）、`schedule`（定时任务装不了）、`folder`（选的是子目录，只对“打开项目”）。不带参数时示例项目 textkit 照旧。
 
 **桌面应用**：要 Rust 工具链。
 
@@ -80,23 +82,34 @@ pnpm tauri dev
 
 把引擎打包进客户端是后面的事（设计 1.1）。从父进程继承的 `AIPM_` 开头的环境变量不会传给引擎（那些是给角色会话用的），只有 `AIPM_SIGNING_KEY` 例外。定时任务运行的也是这一条引擎命令（见“定时任务”）。
 
+### 打开项目时自动做的
+
+项目选择页只有一个“打开项目”：选了目录就打开它，从最近的项目打开也走同一条路。人最多给一样东西，Claude 登录令牌；别的由 Tauri 命令 `connect_project`（`src-tauri/core/src/connect.rs`）做，返回能不能进主窗口、停在哪里、为什么：
+
+1. `init --check`。接入不了（不是仓库、没有提交、在别的项目里面）就显示原因和“改好了，重新识别”；选的是子目录时有“改用 <仓库根目录>”。
+2. 没有令牌（钥匙串里没有，引擎命令里也没写，而且系统支持钥匙串；只在工作台自己的环境里有的不算，定时任务拿不到）：什么都不动，先到令牌页。页上是能直接运行的完整命令，可以复制，也可以“在终端里运行”（命令层写好固定内容的 `claude-setup-token.command`，用 `/usr/bin/open` 打开，不接受界面传来的命令）。这时连 claude 也找不到的话，说明先装什么，可以重新找，也可以先进主窗口去设置里填启动命令。
+3. `init`（只补没有的）→ 签名身份（见“签名”，没准备成不挡）→ `agents.command` 空着就写找到的 claude → 把 `CLAUDE_CODE_OAUTH_TOKEN` 加进 `agents.env` → 隔离两项按推荐设 → `onboard start` → 装定时任务。先记下要初始化再装，装上马上调度的那一次就开始做。找不到 claude 时别的照做，只是不 `onboard start`；在设置里填了命令就自动接着做。
+4. 进主窗口，顶上一条提示（`src/model/onboard.ts`）：做到哪一步、做完的结果（关掉后不再出现）、没做成的原因和下一步。做到哪一步来自 `aipm onboard show`，随文件监听刷新，进行中再每 5 秒看一次。定时任务没在运行、三分钟没有调度时写明原因，不会一直“正在初始化”。
+
+什么时候动手只看引擎：还没接入的，或者没初始化过而且配置有空着的（`onboard show` 的 `state` 是 `none`、`needed` 是 true），从头做；`queued` 的只看定时任务；别的（以前配好的、做完的、停下来的）什么都不改。只填空着的项。隔离的两项和定时任务每个项目只自动做一次，记在 `connect.json` 里，之后人改了、移除了，不改回去；装着的定时任务不重装（安装会先 `bootout`，杀掉正在运行的调度）。几处同时触发时用 `connect.lock` 排队。
+
 ### 签名
 
 批准、退回、回答、裁决、暂缓、恢复、退回阶段、废弃都要人签名（引擎用 SSH 密钥，从 `AIPM_SIGNING_KEY` 找）。用哪把密钥，按这个顺序：
 
 1. 启动工作台的环境里的 `AIPM_SIGNING_KEY`，例如 `AIPM_SIGNING_KEY=~/.ssh/id_ed25519 pnpm tauri dev`；
 2. `AIPM_WORKBENCH_ENGINE` 开头写的 `AIPM_SIGNING_KEY=…`；
-3. 接入项目或设置里选的（存在客户端自己的设置里，见“客户端自己存什么”）。
+3. 设置里选的（存在客户端自己的设置里，见“客户端自己存什么”）。
 
 前两样在时，设置里选的不生效，界面上写明。从 Finder 打开的应用读不到 shell 里的环境变量，所以一般用第 3 样。
 
-**没选过密钥时自动准备**（`src-tauri/core/src/identity.rs`，Tauri 命令 `prepare_signing`）。接入时 `aipm init` 之后、打开已经接入的项目而签名用不了时运行：
+**没选过密钥时自动准备**（`src-tauri/core/src/identity.rs`，Tauri 命令 `prepare_signing`）。自动接入时 `aipm init` 之后、打开已经接入的项目而签名用不了时运行：
 
 1. 上面三样都没有时，用工作台自己的密钥 `~/.ssh/aipm_workbench_ed25519`，所有项目共用。没有就生成：`/usr/bin/ssh-keygen -t ed25519 -N "" -C "AIPM Workbench" -f <路径>`；一对都在就接着用；只有一半就停下说明，不覆盖已有的文件。放在 `~/.ssh` 是因为引擎的隔离默认挡住这个目录（`isolation.DEFAULT_SECRETS`），定时任务没有 `AIPM_SIGNING_KEY`，放在别处挡不住。`settings.json` 里只存路径。
 2. 项目**没有审批人**时用 `aipm config approver add … --can all` 登记。名字取 `git config user.name`，改成引擎认的写法，用不了就是 `owner`；在设置的审批人名单里可以改（`aipm config approver rename`，签过名的名字引擎不让改）。
 3. 项目**已经有审批人**、这把密钥不在里面：不生成、不登记，页面顶上提示，由人点“把我加为审批人”或者选别的密钥。示例项目就是这样，它自己的密钥在 `<示例项目目录>-bin/approver-key`。
 
-做过什么（密钥在哪里、登记的名字）在页面顶上写明；没做成的有“重试”。几处同时触发时用应用配置目录下的 `signing.lock` 排队，重复运行不会多登记。签名好了提示自己消失，不用重启。
+准备好了不提示，密钥和名字在设置里看、在设置里改；要人决定的和没做成的才在页面顶上写明，没做成的有“重试”。几处同时触发时用应用配置目录下的 `signing.lock` 排队，重复运行不会多登记。签名好了提示自己消失，不用重启。
 
 自动的只有准备：有记录的签名只在人点了操作时产生。`doctor signing` 会用密钥试签一段不记录的内容，所以只在打开项目、签名用不了、设置改了、操作失败之后运行。定时任务、plist、启动脚本和 AI 会话都拿不到密钥和它的路径。生成的密钥没有密码，以你的身份运行的别的程序读得到它，设置里写明了。
 
@@ -108,7 +121,7 @@ pnpm tauri dev
 
 `src-tauri/core/src/engine.rs` 里有两张，别的子命令、别的选项、格式不对的编号一律拒绝，引擎不会被启动。参数直接交给进程，不经过 shell，最后都加 `--json`。
 
-**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`。后三条是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。
+**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`、`onboard show`。`init --check`、`config get`、`doctor signing` 是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。
 
 **写**（`WRITE`，Tauri 命令 `engine_act`）：每条命令只有下面这几种写法，顺序固定。`CHG-n` 这样的编号按种类核对格式；自由文字（理由、回答）只能出现在 `--reason`、`--text` 后面，去掉首尾空白后不能是空的，最多 4000 字，不能有换行和制表以外的控制字符，交给引擎时写成一个参数 `--reason=<文字>`，以 `-` 开头也不会被当成选项。
 
@@ -124,7 +137,8 @@ pnpm tauri dev
 | 裁决修改请求 | `cr resolve CR-n --change CHG-n --accept\|--reject --reason <文字>` |
 | 暂缓 / 恢复 / 废弃 | `suspend\|resume\|cancel --change CHG-n --reason <文字>` |
 | 退回到更早的阶段 | `regress --change CHG-n --to plan\|design\|architect --reason <文字>` |
-| 接入这个目录 | `init` |
+| 自动接入 | `init` |
+| 开始项目初始化、重试 / 重新了解项目 | `onboard start` / `onboard start --again` |
 | 改主干分支 | `config set base_branch <分支名>` |
 | 改启动 AI 的命令 / 测试命令 | `config set agents.command\|commands.test <一行文字>` |
 | 登记审批人 | `config approver add --name <名字> --public-key <公钥> --can <权限>` |
@@ -168,7 +182,7 @@ pnpm tauri dev
 - **启动脚本 `aipm`**：`~/Library/Application Support/AIPM Workbench/bin/aipm`，运行和客户端同一条引擎命令（不带 `AIPM_` 开头的环境变量），安装时写好，定时任务运行的就是它，目录也放在定时任务 PATH 的最前面。运行引擎之前，环境里没有 `CLAUDE_CODE_OAUTH_TOKEN`、又不在 AI 会话里（没有 `AIPM_ROLE`）时，从钥匙串读 Claude 登录令牌（见下面“Claude 登录令牌”）；没存、读不了就照常运行。AI 会话在 Bash 里直接运行 `aipm submit` 等命令，hook 也按 PATH 找 `aipm`；引擎没装在 PATH 上时没有它会话就失败（“No such file or directory: 'aipm'”）。脚本和现在要写的不一样（或者没有）时状态是“和现在的引擎命令不一样：重新安装一次”。移除定时任务时脚本留着（别的项目也用）。
 - **多久一次**：`StartInterval` 60 秒，`RunAtLoad`。上一次还没跑完时 launchd 不会再起一个，引擎自己也有锁。
 - **日志**：标准输出和标准错误都写到 `~/Library/Logs/AIPM/<标签>.log`。
-- **安装**：先显示要装的东西（命令、间隔、文件、日志、plist 全文），人点了“安装”才装：写 plist，`launchctl bootout gui/<uid>/<标签>`（没装过时失败不管）、`launchctl enable gui/<uid>/<标签>`、`launchctl bootstrap gui/<uid> <plist>`。
+- **安装**：第一次由自动接入装（令牌页上有一句说明，见“打开项目时自动做的”）。在设置里装时先显示要装的东西（命令、间隔、文件、日志、plist 全文），人点了“安装”才装：写 plist，`launchctl bootout gui/<uid>/<标签>`（没装过时失败不管）、`launchctl enable gui/<uid>/<标签>`、`launchctl bootstrap gui/<uid> <plist>`。
 - **移除**：`launchctl bootout`，删掉 plist；日志留着。
 - **装没装**：plist 在不在、内容和现在会生成的一样不一样（不一样是“要重新安装”，例如换了引擎命令）、`launchctl print-disabled gui/<uid>` 里是不是被停用、`launchctl print gui/<uid>/<标签>` 能不能找到（找到时显示状态和上次的退出码）。
 
@@ -176,10 +190,10 @@ pnpm tauri dev
 
 ### Claude Code 的命令
 
-接入的第 2 步和设置里，“启动 AI 的命令”下面给出一条现成的命令（`src-tauri/core/src/claude.rs`，有测试）：
+自动接入时 `agents.command` 空着就写下面这条；设置的“启动 AI 的命令”下面也给出它（`src-tauri/core/src/claude.rs`，有测试）：
 
 1. 先找装好的 `claude`：客户端的 PATH 上，再看 `~/.local/bin`、`~/.claude/local`、`/opt/homebrew/bin`、`/usr/local/bin`（从 Finder 打开的应用 PATH 很短）。找到了命令里写它的完整路径，这些位置升级时不变。
-2. 都没有时用 Claude 桌面应用自带的那一份：`~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude`。这个路径带版本号，应用一更新旧目录就可能没了，写进 `aipm.yaml` 会失效；所以客户端写一个自己的启动脚本 `~/Library/Application Support/AIPM Workbench/bin/aipm-claude`（和定时任务的启动脚本 `aipm` 放在一起），每次运行时现找版本号最大、可执行的那一份，命令里写这个脚本。脚本不叫 `claude`：那个目录在引擎进程 PATH 的最前面，叫 claude 会挡住人自己装的 claude。点“用这条命令”时才写脚本，再运行 `config set agents.command`。
+2. 都没有时用 Claude 桌面应用自带的那一份：`~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude`。这个路径带版本号，应用一更新旧目录就可能没了，写进 `aipm.yaml` 会失效；所以客户端写一个自己的启动脚本 `~/Library/Application Support/AIPM Workbench/bin/aipm-claude`（和定时任务的启动脚本 `aipm` 放在一起），每次运行时现找版本号最大、可执行的那一份，命令里写这个脚本。脚本不叫 `claude`：那个目录在引擎进程 PATH 的最前面，叫 claude 会挡住人自己装的 claude。写进 `aipm.yaml` 之前先写脚本，再运行 `config set agents.command`。
 
 命令照 `templates/config/aipm.yaml` 的写法、和 `scripts/run_real_change.py` 跑通过的那条一样，写成一行：
 
@@ -191,9 +205,9 @@ CLAUDE_CODE_PROMPT_CACHE_TTL=5m <claude> -p "$(cat "$AIPM_PROMPT_FILE")" --model
 
 ### Claude 登录令牌
 
-macOS 上会话在隔离里刷新不了钥匙串里的 Claude 登录（[isolation.md](../docs/design/isolation.md) “会话在隔离里起不来时”），要给引擎一个不用刷新的长期令牌。在“启动 AI 的命令”下面（接入的第 2 步、设置）做三件事：
+macOS 上会话在隔离里刷新不了钥匙串里的 Claude 登录（[isolation.md](../docs/design/isolation.md) “会话在隔离里起不来时”），要给引擎一个不用刷新的长期令牌。打开项目时在令牌页粘贴一次，后两件自动做；也可以在设置的“启动 AI 的命令”下面做：
 
-1. 在自己的终端里运行 `claude setup-token`，把令牌粘贴进来，点“存进钥匙串”；
+1. 运行页面上给出的 `<claude 的完整路径> setup-token`（可以点“在终端里运行”），把令牌粘贴进来，点“存进钥匙串”；
 2. 点“加进 agents.env”：`aipm config env add CLAUDE_CODE_OAUTH_TOKEN`，`aipm.yaml` 里只有名字，没列的话引擎不把令牌交给会话；
 3. 定时任务的状态是“要重新安装”时（这个功能之前装的都是），重新安装一次。
 
@@ -232,7 +246,7 @@ macOS 上会话在隔离里刷新不了钥匙串里的 Claude 登录（[isolatio
 ```sh
 pnpm test                      # vitest：数据对应（左栏分组、阶段进度条和能不能点、卡片、按钮对应的命令和确认框、调度器状态、标签页、流转记录、接入和设置的参数和说法）
 pnpm build                     # 类型检查 + 打包
-cd src-tauri/core && cargo test   # 命令层：两张白名单、参数、自由文字只占一个参数、运行引擎（用 /bin/sh 扮演）、签名密钥从哪里来、读文件、最近的项目、监听哪些目录、去抖、设置文件、读公钥不读私钥、定时任务的 plist 和装没装（用一个假的 launchctl）、Claude 登录令牌（用一个假的 security，不碰真的钥匙串）
+cd src-tauri/core && cargo test   # 命令层：两张白名单、参数、自由文字只占一个参数、运行引擎（用 /bin/sh 扮演）、签名密钥从哪里来、读文件、最近的项目、监听哪些目录、去抖、设置文件、读公钥不读私钥、定时任务的 plist 和装没装（用一个假的 launchctl）、自动接入（真的引擎、临时的 HOME、假的 launchctl）、Claude 登录令牌（用一个假的 security，不碰真的钥匙串）
 cd ../.. && .venv/bin/python -m pytest tests/test_connect.py tests/test_config_cmd.py -q   # 引擎：init --check、doctor signing、config 的隔离开关
 ```
 
@@ -277,16 +291,21 @@ cargo test -- --ignored --nocapture one_person_from_connect
 
 它借用 `scripts/run_scenario.py` 的场景（示例库 textkit、假 agent、脚本扮演人）建一个示例项目，停在几个有事等人的位置：一个走完上线的需求、功能方案等批准、designer 上报的问题、AI 在写功能方案、需求等批准、暂缓、废弃、一条新需求建议、一份草稿。讨论用假的讨论 agent（`scripts/fake_discuss.py`）：草稿 D-0001 上聊一轮（它把简版需求文档写好，草稿可以交给引擎），CHG-0002 上聊一轮（只回话）；存下草稿的 `draft show`、三个通道的 `draft check`，和两次讨论的第一轮（`discuss-<对象>.json`）。然后运行客户端用到的只读命令（等批准的变更再加 `open-question list` 和 `check`，新需求建议加 `candidate show`，发布过的变更加 `deploy show`），把输出和会读到的文档（`status` 的 `docs` 说在哪里）存进 `src/mock/fixtures/`（项目路径换成 `/demo/textkit`，本机的 Python 和仓库路径也换掉）。项目已经建好、只想重新存输出时加 `--capture-only`。
 
-接入流程的样例（`connect-*.json`）另外做：在一个临时的新 Git 仓库（路径换成 `/demo/new-project`）和临时密钥上照工作台的写法走一遍接入，存下 `init --check`、`init`、`doctor signing`、`config get`、`doctor isolation` 的输出。只重做这几个时加 `--connect-only`。浏览器预览里“新建/接入项目”打开的就是这个目录，接入、改配置、选密钥、装定时任务都不执行，定时任务的状态是模拟的“还没装”。
+接入和初始化的样例（`connect-*.json`）另外做：在一个临时的新 Git 仓库（路径换成 `/demo/new-project`）和临时密钥上照自动接入的写法走一遍，初始化用假的 surveyor，测试指令由引擎真的运行，存下 `onboard show` 的四种状态（queued、running、done、blocked）和主窗口、设置要读的输出。隔离的结果是改过的：生成的环境里可能套不了系统沙箱，用 `warn` 跑，`isolation` 换成用得上时的样子。只重做这几个、别的样例不动：
+
+```sh
+.venv/bin/python client/scripts/make_fixtures.py --connect-only
+```
 
 ## 客户端自己存什么
 
 - 最近打开的项目：应用配置目录下的 `recent-projects.json`；
 - 设置：应用配置目录下的 `settings.json`，现在只有 `signing_key`（签名私钥的路径，不是内容）；
+- 自动接入只做一次的事做过没有：应用配置目录下的 `connect.json`，每个项目两项（隔离设过、定时任务装过）；排队用的 `connect.lock`、`signing.lock` 也在那里；
 - Claude 登录令牌：在登录钥匙串里，不在文件里（见“Claude 登录令牌”）；
-- 启动脚本：`~/Library/Application Support/AIPM Workbench/bin/` 下的 `aipm`（定时任务和讨论用）、`aipm-claude`（用 Claude 桌面应用自带的 claude 时）；
+- 启动脚本：`~/Library/Application Support/AIPM Workbench/bin/` 下的 `aipm`（定时任务和讨论用）、`aipm-claude`（用 Claude 桌面应用自带的 claude 时）、`claude-setup-token.command`（“在终端里运行”）；
 - 讨论里 AI 改过哪些地方的标记：讨论开始时文档的样子只在内存里，重新加载界面就没了。草稿、讨论的记录都在引擎那里（`.aipm/drafts/`、`.aipm/agents/discussions/`）；
-- 窗口状态：窗口大小位置由 tauri-plugin-window-state 存；右栏收起没有存在 webview 的 localStorage；
+- 窗口状态：窗口大小位置由 tauri-plugin-window-state 存；右栏收起没有、初始化的结果关掉了哪一次、变异检查“以后再说”存在 webview 的 localStorage；
 - 每个项目的定时任务：`~/Library/LaunchAgents/<标签>.plist`，日志在 `~/Library/Logs/AIPM/`（见“定时任务”）。
 
 别的都从 `aipm ... --json` 和项目里的文件读，写都通过 `aipm` 命令。

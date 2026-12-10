@@ -27,6 +27,13 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
 }
 
+/// 拿住配置目录下的一把锁（丢掉返回的文件就放开）：自动准备的步骤两处同时触发时一个接一个地做，后一个看到已经做好。
+pub fn lock(dir: &Path, name: &str) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了客户端的配置目录：{e}"))?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name));
+    file.and_then(|f| f.lock().map(|_| f)).map_err(|e| format!("等不到 {name} 这把锁：{e}"))
+}
+
 /// `~/` 开头的换成家目录；别的必须是绝对路径。
 pub fn expand(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let p = path.trim();

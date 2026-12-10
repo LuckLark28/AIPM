@@ -31,28 +31,56 @@ describe("mock 引擎", () => {
 });
 
 describe("mock 引擎：接入项目和设置", () => {
-  it("接入的示例目录只有接入用到的只读命令；示例项目有设置页的数据", async () => {
+  it("接入的示例目录和示例项目都有设置页的数据", async () => {
     const { MOCK_CONNECT, MOCK_PROJECT, mockEngine } = await import("./mock");
     expect(mockRun(["init", "--check"], MOCK_CONNECT)).toMatchObject({ ok: true, initialized: false });
     expect(mockRun(["config", "get"], MOCK_CONNECT)).toHaveProperty("items");
     expect(mockRun(["doctor", "signing"], MOCK_CONNECT)).toMatchObject({ ok: true });
-    expect(() => mockRun(["inbox"], MOCK_CONNECT)).toThrow();
+    expect(() => mockRun(["history", "--change", "CHG-0001"], MOCK_CONNECT)).toThrow();
     expect(mockRun(["init", "--check"], MOCK_PROJECT)).toMatchObject({ initialized: true, root: MOCK_PROJECT });
     expect(mockRun(["config", "get"])).toHaveProperty("items");
-    // 接入、改配置、定时任务、签名密钥都不执行，也不假装成功
-    expect(() => mockAct(["init"])).toThrow(MOCK_WRITE);
+    // 改配置、初始化、定时任务、签名密钥都不执行，也不假装成功
+    expect(() => mockAct(["onboard", "start"])).toThrow(MOCK_WRITE);
     expect(() => mockAct(["config", "set", "commands.test", "pytest -q"])).toThrow(MOCK_WRITE);
     expect(mockAct(["doctor", "isolation"])).toMatchObject({ ok: false });
     await expect(mockEngine.scheduleInstall(MOCK_CONNECT)).rejects.toThrow(MOCK_WRITE);
     await expect(mockEngine.setSigningKey("/k")).rejects.toThrow(MOCK_WRITE);
-    // Claude 登录令牌：模拟的状态，不存不删；报错里没有粘贴的内容
-    expect(await mockEngine.claudeTokenStatus()).toMatchObject({ stored: false, problem: expect.stringContaining("模拟") });
-    const refused = await mockEngine.claudeTokenSave("sk-ant-oat01-example-value").catch((e: Error) => e.message);
-    expect(refused).toContain(MOCK_WRITE);
-    expect(refused).not.toContain("sk-ant");
     await expect(mockEngine.claudeTokenDelete()).rejects.toThrow(MOCK_WRITE);
     expect(() => mockAct(["config", "env", "add", "CLAUDE_CODE_OAUTH_TOKEN"])).toThrow(MOCK_WRITE);
     expect((await mockEngine.scheduleStatus(MOCK_CONNECT)).text).toContain("模拟");
+  });
+
+  it("打开项目：先要令牌（内容不留），再进主窗口、正在初始化；示例项目照旧", async () => {
+    const { MOCK_CONNECT, MOCK_PROJECT, mockEngine, setMockOnboard } = await import("./mock");
+    setMockOnboard(null);
+    expect(await mockEngine.connect(MOCK_PROJECT, false)).toEqual({ ready: true, stop: null });
+    expect(mockRun(["onboard", "show"])).toMatchObject({ state: "none", needed: false });
+    expect(await mockEngine.pickFolder()).toBe(MOCK_CONNECT);
+    expect(await mockEngine.connect(MOCK_CONNECT, false)).toMatchObject({ ready: false, stop: { at: "token" } });
+    await mockEngine.claudeTokenSave("sk-ant-oat01-example-value");
+    const status = await mockEngine.claudeTokenStatus();
+    expect(status).toMatchObject({ stored: true, problem: expect.stringContaining("模拟") });
+    expect(JSON.stringify(status)).not.toContain("sk-ant");
+    expect(await mockEngine.connect(MOCK_CONNECT, false)).toEqual({ ready: true, stop: null });
+    expect(mockRun(["onboard", "show"], MOCK_CONNECT)).toMatchObject({ state: "running", step: "survey" });
+    for (const args of [["inbox"], ["status", "--all"], ["draft", "list"]]) expect(mockRun(args, await mockEngine.openProject(MOCK_CONNECT))).toBeTruthy();
+  });
+
+  it("网址参数切换的每种状态都有数据", async () => {
+    const { MOCK_CONNECT, MOCK_PROJECT, mockEngine, setMockOnboard } = await import("./mock");
+    const seen = async (m: Parameters<typeof setMockOnboard>[0], skip = false) => {
+      setMockOnboard(m);
+      const o = await mockEngine.connect(MOCK_CONNECT, skip);
+      return [o.ready, o.stop?.at ?? null, (mockRun(["onboard", "show"], MOCK_CONNECT) as { state: string }).state];
+    };
+    for (const m of ["queued", "running", "done", "blocked"] as const) expect(await seen(m)).toEqual([true, null, m]);
+    expect(await seen("schedule")).toEqual([true, "schedule", "queued"]);
+    expect(await seen("claude")).toEqual([false, "claude", "none"]);
+    expect(await seen("claude", true)).toEqual([true, "claude", "none"]);
+    expect(await seen("token")).toEqual([false, "token", "none"]);
+    expect(await seen("folder")).toEqual([false, "folder", "none"]);
+    expect((await mockEngine.connect(MOCK_PROJECT, false)).ready).toBe(true);
+    setMockOnboard(null);
   });
 });
 

@@ -1,4 +1,4 @@
-// 接入项目和设置页的数据：这个目录能不能接入（aipm init --check）、项目配置（aipm config get）、签名自检（aipm doctor signing）、
+// 设置页的数据：Git 的情况（aipm init --check）、项目配置（aipm config get）、签名自检（aipm doctor signing）、
 // 现在用哪把签名密钥（客户端自己的设置）、定时任务装没装（命令层向系统查询）。都是只读的；隔离自检会写缓存，按钮点了才运行。
 import { useCallback, useEffect, useState } from "react";
 import { engineSays, type EngineApi } from "../engine/api";
@@ -18,8 +18,8 @@ export interface SetupData {
 
 const EMPTY: SetupData = { check: null, cfg: null, signing: null, key: null, schedule: null, errors: {}, loading: true };
 
-/** initialized：已经接入了（不然 config get、doctor signing、定时任务都没有意义）。version 变了（项目里的文件变了）重新读。 */
-export function useSetupData(engine: EngineApi, project: string, initialized: boolean, version = 0): SetupData & { reload: () => void } {
+/** version 变了（项目里的文件变了）重新读。 */
+export function useSetupData(engine: EngineApi, project: string, version: number): SetupData & { reload: () => void } {
   const [data, setData] = useState<SetupData>(EMPTY);
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
@@ -27,13 +27,12 @@ export function useSetupData(engine: EngineApi, project: string, initialized: bo
   useEffect(() => {
     let alive = true;
     setData((d) => ({ ...d, loading: true }));
-    const skip = Promise.resolve(null);
     const jobs = [
       engine.run<InitCheck>(project, setupArgv.initCheck()),
-      initialized ? engine.run<ConfigGet>(project, setupArgv.configGet()) : skip,
-      initialized ? engine.run<DoctorSigning>(project, setupArgv.doctorSigning()) : skip,
+      engine.run<ConfigGet>(project, setupArgv.configGet()),
+      engine.run<DoctorSigning>(project, setupArgv.doctorSigning()),
       engine.signingKey(),
-      initialized ? engine.scheduleStatus(project) : skip,
+      engine.scheduleStatus(project),
     ] as const;
     void Promise.allSettled(jobs).then(([check, cfg, signing, key, schedule]) => {
       if (!alive) return;
@@ -56,7 +55,7 @@ export function useSetupData(engine: EngineApi, project: string, initialized: bo
     return () => {
       alive = false;
     };
-  }, [engine, project, initialized, version, nonce]);
+  }, [engine, project, version, nonce]);
 
   return { ...data, reload };
 }

@@ -1,14 +1,17 @@
 // 主窗口：左栏需求列表、中栏标签页和文档、右栏动态（docs/design/03-workbench.md 第 2 节）。
 import { useEffect, useMemo, useState } from "react";
 import { errorText, type EngineApi } from "../engine/api";
-import type { History } from "../engine/types";
+import type { ConfigGet, ConnectOutcome, History } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
 import { say, useDiscussion } from "../hooks/useDiscussion";
+import { useOnboard, useRemembered } from "../hooks/useOnboard";
 import { useProjectData } from "../hooks/useProjectData";
 import { useSigning } from "../hooks/useSigning";
 import { dispatcherView } from "../model/dispatcher";
 import { buildGroups } from "../model/groups";
+import { onboardNotice } from "../model/onboard";
+import { setupArgv } from "../model/setup";
 import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, type Tab, type TabRef, type TabsState } from "../model/tabs";
 import CandidatesView, { isCandidate } from "./CandidatesView";
 import CandidateView from "./CandidateView";
@@ -18,6 +21,7 @@ import DraftView from "./DraftView";
 import ItemView from "./ItemView";
 import LeftColumn from "./LeftColumn";
 import NewDraftDialog, { type NewDraft } from "./NewDraftDialog";
+import OnboardBar from "./OnboardBar";
 import RightColumn from "./RightColumn";
 import SettingsView from "./SettingsView";
 import SigningNotice from "./SigningNotice";
@@ -29,7 +33,17 @@ function projectName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
 }
 
-export default function Workbench({ engine, project, onSwitchProject }: { engine: EngineApi; project: string; onSwitchProject: () => void }) {
+interface Props {
+  engine: EngineApi;
+  project: string;
+  /** 打开时自动接入的结果 */
+  opened: ConnectOutcome;
+  onSwitchProject: () => void;
+  /** 去令牌页 */
+  onToken: () => void;
+}
+
+export default function Workbench({ engine, project, opened, onSwitchProject, onToken }: Props) {
   const data = useProjectData(engine, project);
   const actions = useActions(engine, project, data.refresh);
   const [tabs, setTabs] = useState<TabsState>(EMPTY_TABS);
@@ -47,7 +61,8 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
   const items = data.inbox?.items ?? [];
   // 定时任务装没装、启用没有（第 7 节的第一个条件）：命令层向系统查询；浏览器预览里查不了，只看调度记录
   const task = useAsync(async () => (engine.mode === "tauri" ? engine.scheduleStatus(project) : null), [engine, project, data.version]);
-  const dispatcher = dispatcherView(data.inbox?.dispatcher, data.inbox?.at ?? new Date().toISOString(), task.value);
+  const now = data.inbox?.at ?? new Date().toISOString();
+  const dispatcher = dispatcherView(data.inbox?.dispatcher, now, task.value);
   const tab = activeTab(tabs);
   const changeId = tab?.ref.kind === "change" ? tab.ref.id : null;
   const draftId = tab?.ref.kind === "draft" ? tab.ref.id : null;
@@ -55,7 +70,14 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
   const candidateId = tab?.ref.kind === "candidate" ? tab.ref.id : null;
   const discussion = useDiscussion(engine, project, changeId ?? draftId ?? candidateId);
   const [settingsChanged, setSettingsChanged] = useState(0);
-  const signing = useSigning(engine, project, true, data.version, settingsChanged + actions.failures, () => void data.refresh());
+  const onboard = useOnboard(engine, project, opened, data.version, settingsChanged, () => void data.refresh());
+  const [seen, setSeen] = useRemembered(`aipm.workbench.onboardSeen:${project}`);
+  const notice = data.loaded
+    ? onboardNotice({ show: onboard.show, stop: onboard.stop, busy: onboard.busy, task: task.value, dispatcher: data.inbox?.dispatcher ?? null, now, seen })
+    : null;
+  const initialized = onboard.show?.state === "done"; // 做完之后才看要不要问变异检查
+  const cfg = useAsync(async () => (initialized ? engine.run<ConfigGet>(project, setupArgv.configGet()) : null), [engine, project, initialized, data.version]);
+  const signing = useSigning(engine, project, !onboard.busy, data.version, settingsChanged + actions.failures, () => void data.refresh());
   const [focusItem, setFocusItem] = useState<{ item: string; n: number } | null>(null);
   const [focus, setFocus] = useState(0);
   const [newDraft, setNewDraft] = useState(false);
@@ -166,12 +188,13 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
       );
     if (r.kind === "settings")
       return (
-        <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} identity={signing.identity} onChanged={() => setSettingsChanged((n) => n + 1)} />
+        <SettingsView engine={engine} project={project} projectName={projectName(project)} version={data.version} identity={signing.identity} onboard={onboard.show} onChanged={() => setSettingsChanged((n) => n + 1)} />
       );
     return <ItemView key={r.key} itemKey={r.key} item={items.find((i) => i.key === r.key) ?? null} actions={actions} />;
   }
 
-  const errors = data.errors.map(errorText);
+  const errors = [...data.errors, ...(onboard.error ? [onboard.error] : [])].map(errorText);
+  const openSettings = () => setTabs((t) => openTab(t, { kind: "settings" }));
 
   return (
     <div className="workbench">
@@ -197,21 +220,31 @@ export default function Workbench({ engine, project, onSwitchProject }: { engine
             {engineCmd ? `\n引擎命令：${engineCmd}` : ""}
           </div>
         )}
-        {dispatcher.tone !== "ok" && data.loaded && (
+        {dispatcher.tone !== "ok" && data.loaded && !notice?.coversDispatcher && (
           <div className="global-alert warn">
             {dispatcher.text}
             {dispatcher.detail ? `。${dispatcher.detail}` : ""}
             {task.value && !task.value.active && task.value.state !== "unsupported" && tab?.ref.kind !== "settings" && (
               <>
                 {" "}
-                <button className="link" onClick={() => setTabs((t) => openTab(t, { kind: "settings" }))}>
+                <button className="link" onClick={openSettings}>
                   去设置
                 </button>
               </>
             )}
           </div>
         )}
-        <SigningNotice signing={signing} onSettings={() => setTabs((t) => openTab(t, { kind: "settings" }))} />
+        <OnboardBar
+          notice={notice}
+          onboard={onboard}
+          project={project}
+          cfg={cfg.value}
+          actions={actions}
+          onSettings={openSettings}
+          onToken={onToken}
+          onClose={() => setSeen(onboard.show?.finished_at ?? "")}
+        />
+        <SigningNotice signing={signing} onSettings={openSettings} />
         <TabBar tabs={tabs.tabs} active={tabs.active} title={title} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))} />
         {data.loaded ? body(tab) : <div className="placeholder">正在读取项目……</div>}
       </main>

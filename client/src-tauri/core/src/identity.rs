@@ -142,14 +142,7 @@ fn approvers(cmd: &EngineCommand, project: &Path) -> Result<Vec<(String, String)
 /// 哪一步没做成就停在那里、说清楚，再运行一次接着做。
 /// cmd 是没有带上设置里的密钥的引擎命令。join：人点了“把我加为审批人”，项目已经有别的审批人也登记。
 pub fn prepare(cmd: &EngineCommand, project: &Path, at: &Places, join: bool) -> Result<Identity, EngineError> {
-    std::fs::create_dir_all(at.config).map_err(|e| err(format!("建不了客户端的配置目录：{e}")))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(at.config.join(LOCK_FILE))
-        .and_then(|f| f.lock().map(|_| f))
-        .map_err(|e| err(format!("等不到准备签名密钥的锁：{e}")))?;
+    let lock = settings::lock(at.config, LOCK_FILE).map_err(err)?;
     let result = prepare_locked(cmd, project, at, join);
     drop(lock);
     result

@@ -1,8 +1,8 @@
 // 隔离的两个开关（aipm.yaml 的 isolation.mode、isolation.session.replace_claude_sandbox；02-engine.md 第 26 节）：
 // 真实运行默认按生产配置：隔离开着（隔离用不上时不运行），会话里由引擎的隔离代替 Claude Code 自己的命令沙箱（两层沙箱套不上）。
 // 改用 aipm config set，只改那一行、不提交；改完运行隔离自检（aipm doctor isolation）看在这台电脑上用不用得上。
-import type { ConfigGet, DoctorIsolation } from "../../engine/types";
-import type { Actions } from "../../hooks/useActions";
+import type { ConfigGet, DoctorIsolation, OnboardShow } from "../../engine/types";
+import type { Actions, ScopeState } from "../../hooks/useActions";
 import { isolationArgv, isolationView, ISOLATION_RECOMMENDED, isolationLine } from "../../model/setup";
 import { CheckRow, ResultBox } from "./parts";
 
@@ -12,14 +12,16 @@ interface Props {
   cfg: ConfigGet;
   actions: Actions;
   onChanged: () => void;
-  /** 最近一次隔离自检；showSelftest 时显示在这里 */
-  isolation?: DoctorIsolation | null;
-  showSelftest?: boolean;
-  onSelftest?: () => void;
-  selftestRunning?: boolean;
+  /** 人在这里点的最近一次自检 */
+  isolation: DoctorIsolation | null;
+  /** 项目初始化时引擎自动跑过的 */
+  auto: OnboardShow["isolation"] | null;
+  selftest: ScopeState;
+  onSelftest: () => void;
+  onDismissSelftest: () => void;
 }
 
-export default function IsolationSwitches({ cfg, actions, onChanged, isolation, showSelftest, onSelftest, selftestRunning }: Props) {
+export default function IsolationSwitches({ cfg, actions, onChanged, isolation, auto, selftest, onSelftest, onDismissSelftest }: Props) {
   const v = isolationView(cfg);
   const state = actions.state(SCOPE);
   const busy = state.running != null;
@@ -62,37 +64,33 @@ export default function IsolationSwitches({ cfg, actions, onChanged, isolation, 
         </div>
       )}
       <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
-      {showSelftest && (
-        <>
-          {iso ? (
-            <CheckRow tone={iso.tone} text={iso.text} detail={iso.detail}>
-              {iso.lines.length > 0 && (
-                <ul className="small iso-lines">
-                  {iso.lines.map((l) => (
-                    <li key={l}>{l}</li>
-                  ))}
-                </ul>
-              )}
-              {isolation?.claude_sandbox?.length ? (
-                <ul className="small iso-lines">
-                  {isolation.claude_sandbox.map((l) => (
-                    <li key={l}>{l}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </CheckRow>
-          ) : (
-            <p className="small muted">改完运行一次隔离自检：真的在隔离里试一遍，看这台电脑上用不用得上。</p>
-          )}
-          {onSelftest && (
-            <div className="row-buttons">
-              <button className="btn" disabled={selftestRunning} onClick={onSelftest}>
-                {selftestRunning ? "正在运行隔离自检……" : isolation ? "重新运行隔离自检" : "运行隔离自检"}
-              </button>
-            </div>
-          )}
-        </>
+      {iso ? (
+        <CheckRow tone={iso.tone} text={iso.text} detail={iso.detail}>
+          <Lines of={[...iso.lines, ...(isolation?.claude_sandbox ?? [])]} />
+        </CheckRow>
+      ) : auto?.ok != null ? (
+        <CheckRow tone={auto.ok ? "ok" : "warn"} text={auto.ok ? "隔离自检通过" : "隔离自检没通过"} detail="初始化时自动检查的">
+          <Lines of={auto.lines} />
+        </CheckRow>
+      ) : (
+        <p className="small muted">隔离自检：真的在隔离里试一遍，看这台电脑上用不用得上。初始化时会自动跑一次。</p>
       )}
+      {!isolation && selftest.result && <ResultBox scope={selftest} onDismiss={onDismissSelftest} />}
+      <div className="row-buttons">
+        <button className="btn" disabled={!!selftest.running} onClick={onSelftest}>
+          {selftest.running ? "正在运行隔离自检……（可能要一分钟）" : iso || auto?.ok != null ? "重新运行隔离自检" : "运行隔离自检"}
+        </button>
+      </div>
     </div>
   );
+}
+
+function Lines({ of }: { of: string[] }) {
+  return of.length ? (
+    <ul className="small iso-lines">
+      {of.map((l) => (
+        <li key={l}>{l}</li>
+      ))}
+    </ul>
+  ) : null;
 }

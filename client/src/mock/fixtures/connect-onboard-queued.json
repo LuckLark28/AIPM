@@ -1,0 +1,22 @@
+{
+  "state": "queued",
+  "needed": false,
+  "step": "isolation",
+  "attempt": 0,
+  "started_at": null,
+  "updated_at": "2026-12-10T03:57:34Z",
+  "finished_at": null,
+  "summary": "",
+  "notes": [
+    "在等调度：这台机器上还没有调度过（装上定时任务，或运行 aipm dispatch）"
+  ],
+  "commands": {},
+  "isolation": {
+    "ok": null,
+    "lines": []
+  },
+  "problem": null,
+  "log": null,
+  "cost_usd": 0.0,
+  "max_attempts": 3
+}

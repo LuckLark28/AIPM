@@ -5,11 +5,13 @@
 //! - `open_project`、`recent_projects`、`forget_project`、`pick_project_folder`：项目选择（core/src/recent.rs）
 //! - `watch_project`、`unwatch_project`：监听引擎状态的变化，发 `project-changed` 事件（watch.rs，规则在 core/src/watch.rs）
 //! - `signing_key_info`、`set_signing_key`、`inspect_signing_key`、`pick_key_file`：签名用的密钥（core/src/keys.rs、settings.rs）
+//! - `connect_project`：接入项目时自动做的那一串，返回停在哪里、为什么（core/src/connect.rs）
 //! - `prepare_signing`：准备签名身份，没有密钥时生成工作台自己的、项目没有审批人时登记（core/src/identity.rs）
 //! - `schedule_plan`、`schedule_status`、`schedule_install`、`schedule_remove`：调度器的定时任务（core/src/schedule.rs）
 //! - `discuss_start`、`discuss_send`、`discuss_interrupt`、`discuss_end`、`discuss_list`、`discuss_history`：和 AI 讨论
 //!   （`aipm discuss` 一直开着，输出一行一行地作为 `discuss-event` 事件发给界面；core/src/discuss.rs）
 //! - `claude_info`、`claude_prepare`：找 claude、给出推荐的 agents.command（core/src/claude.rs）
+//! - `claude_setup_in_terminal`：打开终端运行 `claude setup-token`（命令层自己写的脚本，不接受界面传来的命令）
 //! - `claude_token_status`、`claude_token_save`、`claude_token_delete`：Claude 登录令牌存进、删出钥匙串（core/src/keychain.rs）。
 //!   没有把令牌交给界面的命令：界面只知道存了没有
 //! - `pick_requirement_file`：选一份已有的需求文档，读出文字（新建需求时交给 AI 整理）
@@ -19,14 +21,14 @@
 //!
 //! 规则和测试都在 core 这个包里（不依赖 Tauri）；这里只做转接。
 //!
-//! 客户端自己只存最近打开的项目、窗口状态和自己的设置（签名密钥的路径，settings.json）；定时任务的 plist 是它装的
+//! 客户端自己只存最近打开的项目、窗口状态、自己的设置（签名密钥的路径，settings.json）和自动接入做过的两件事（connect.json）；定时任务的 plist 是它装的
 //! （docs/design/03-workbench.md 1.2、第 2 节）。
 
 mod watch;
 
 use aipm_workbench_core::engine::{self, EngineCommand, EngineError};
 use aipm_workbench_core::discuss::{self, DiscussEvent, Discussion};
-use aipm_workbench_core::{claude, files, identity, keychain, keys, recent, schedule, settings};
+use aipm_workbench_core::{claude, connect, files, identity, keychain, keys, recent, schedule, settings};
 use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -138,12 +140,36 @@ fn forget_project(app: AppHandle, path: String) -> Result<Vec<recent::Recent>, E
 }
 
 #[tauri::command]
-async fn pick_project_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, EngineError> {
-    let title = title.unwrap_or_else(|| "打开本地项目".into());
-    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title(title).blocking_pick_folder())
+async fn pick_project_folder(app: AppHandle) -> Result<Option<String>, EngineError> {
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title("打开项目").blocking_pick_folder())
         .await
         .map_err(|e| EngineError::new("spawn", e.to_string()))?;
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// 接入（或者接着做完）这个项目：能自动做的都做了，返回停在哪里、为什么。skip_token：没有令牌也先进主窗口。
+#[tauri::command]
+async fn connect_project(app: AppHandle, project: String, skip_token: bool) -> Result<connect::Outcome, EngineError> {
+    let cmd = engine_command()?;
+    let dir = engine::check_project(&project)?;
+    let config = config_dir(&app)?;
+    let home = home(&app).ok_or_else(|| EngineError::new("config", "找不到家目录"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let keys = keychain::supported().then(keychain::Keychain::system);
+        let launchctl = if schedule::supported() { Some(launchctl()?) } else { None };
+        let (env_key, path_env) = (signing_env(), std::env::var("PATH").ok());
+        let at = connect::Places {
+            home: &home,
+            config: &config,
+            env_key: env_key.as_deref(),
+            path_env: path_env.as_deref(),
+            has_token: &|| keychain::available(&cmd, keys.as_ref()),
+            launchctl: launchctl.as_ref(),
+        };
+        connect::connect(&cmd, &dir, &at, skip_token)
+    })
+    .await
+    .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
 
 /// 一个目录的规范路径（接入项目时，定时任务和最近的项目都用它）。
@@ -204,6 +230,7 @@ async fn prepare_signing(app: AppHandle, project: String, join: bool) -> Result<
     let home = home(&app).ok_or_else(|| EngineError::new("identity", "找不到家目录"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let env_key = signing_env();
+        let _lock = connect::lock(&config)?; // 不和自动接入同时改 aipm.yaml
         identity::prepare(&cmd, &dir, &identity::Places { home: &home, config: &config, env_key: env_key.as_deref() }, join)
     })
     .await
@@ -272,7 +299,11 @@ async fn schedule_remove(app: AppHandle, project: String) -> Result<schedule::St
     if !schedule::supported() {
         return Err(EngineError::new("schedule", schedule::unsupported(&plan).text));
     }
-    tauri::async_runtime::spawn_blocking(move || launchctl()?.remove(&plan).map_err(|e| EngineError::new("schedule", e)))
+    let config = config_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        connect::schedule_removed(&config, std::path::Path::new(&plan.project))?; // 先记下：以后打开项目不自动装回去
+        launchctl()?.remove(&plan).map_err(|e| EngineError::new("schedule", e))
+    })
         .await
         .map_err(|e| EngineError::new("spawn", e.to_string()))?
 }
@@ -434,6 +465,22 @@ fn claude_prepare(app: AppHandle) -> Result<claude::ClaudeInfo, EngineError> {
     claude_info(app)
 }
 
+/// 在终端里运行 `claude setup-token`：写好固定内容的 .command 脚本，用系统的 open 打开它。
+#[tauri::command]
+async fn claude_setup_in_terminal(app: AppHandle) -> Result<(), EngineError> {
+    let err = |e: String| EngineError::new("terminal", format!("打不开终端：{e}。把上面那条命令复制到自己的终端里运行"));
+    if !cfg!(target_os = "macos") {
+        return Err(err("现在只支持 macOS".into()));
+    }
+    let h = home(&app).ok_or_else(|| err("找不到家目录".into()))?;
+    let script = claude::write_terminal_script(&claude_info(app)?, &h).map_err(err)?;
+    let out = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("/usr/bin/open").arg(script).output())
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(|e| err(e.to_string()))?;
+    if out.status.success() { Ok(()) } else { Err(err(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+}
+
 // ---------- Claude 登录令牌（钥匙串） ----------
 
 async fn with_keychain(
@@ -535,6 +582,7 @@ pub fn run() {
             forget_project,
             pick_project_folder,
             canonical_path,
+            connect_project,
             signing_key_info,
             inspect_signing_key,
             set_signing_key,
@@ -554,6 +602,7 @@ pub fn run() {
             discuss_history,
             claude_info,
             claude_prepare,
+            claude_setup_in_terminal,
             claude_token_status,
             claude_token_save,
             claude_token_delete,

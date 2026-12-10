@@ -18,12 +18,13 @@ import os
 import re
 import threading
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 
 import yaml
 
 from . import signing
-from .repo import STAGES, AipmError, Project, git, git_show, parse_yaml, read_jsonl
+from .repo import STAGES, AipmError, Project, git, git_show, held_lock, parse_yaml, read_jsonl
 
 KEYS = ("base_branch", "approvals.approvers", "agents.command", "commands.test", "commands.test_report", "commands.mutation",
         "test_evidence.mutation", "isolation.mode", "isolation.session.replace_claude_sandbox", "agents.env")
@@ -678,6 +679,19 @@ def update_approver(text: str, name: str, changes: dict) -> str:
 
 # ---------- 命令用的入口：校验、改文件 ----------
 
+def lock(project: Project):
+    """读、改、写 aipm.yaml 期间拿着的锁（本机的，同一个线程里可以重入）：人在设置里改和调度器写测试指令同时发生时，两处都留下。"""
+    return held_lock(project.root / ".aipm" / "locks" / "aipm.yaml.lock")
+
+
+def _locked(change):
+    @wraps(change)
+    def run(project: Project, *args, **kwargs):
+        with lock(project):
+            return change(project, *args, **kwargs)
+    return run
+
+
 def write(project: Project, text: str) -> None:
     """写回主检出的 aipm.yaml：先写临时文件再改名。不提交、不推送。"""
     path = file_path(project)
@@ -697,6 +711,7 @@ def check_choice(key: str, value) -> str | bool:
     return text == "true" if key in BOOLEANS else text
 
 
+@_locked
 def set_value(project: Project, key: str, value: str) -> tuple[object, str | bool]:
     """改一项（不是审批人）。返回（原来的值，新值）。"""
     if key not in SCALARS:
@@ -731,6 +746,7 @@ def _keep_someone_who_approves(before: list, after: list, name: str) -> None:
                         "先用 aipm config approver add 加上另一个能批准的人，再改或删它。")
 
 
+@_locked
 def add(project: Project, name: str, key: str, can: list[str], forge: str | None) -> dict:
     text = _read_text(project)
     current = _approvers(text)
@@ -741,6 +757,7 @@ def add(project: Project, name: str, key: str, can: list[str], forge: str | None
     return entry
 
 
+@_locked
 def update(project: Project, name: str, key: str | None, can: list[str] | None, forge: str | None, drop_forge: bool) -> dict:
     text = _read_text(project)
     current = _approvers(text)
@@ -768,6 +785,7 @@ def update(project: Project, name: str, key: str | None, can: list[str] | None, 
     return entry
 
 
+@_locked
 def rename(project: Project, name: str, new: str) -> dict:
     """改审批人的名字。只在这个名字还没签过任何东西时可以：签名是按名字核对的，改了名，以前签的批准和记录就都核对不过。"""
     text = _read_text(project)
@@ -786,6 +804,7 @@ def rename(project: Project, name: str, new: str) -> dict:
     return entry
 
 
+@_locked
 def remove(project: Project, name: str) -> dict:
     text = _read_text(project)
     current = _approvers(text)
@@ -918,6 +937,7 @@ def set_env_list(text: str, add: str | None = None, remove: str | None = None) -
     return set_scalar(text, key, want)
 
 
+@_locked
 def env_add(project: Project, name: str) -> tuple[list, list, str | None]:
     """把名字加进 agents.env。返回（原来的，现在的，已经由哪个前缀覆盖）；已经列了或被前缀覆盖时不改文件。"""
     name = check_env_name(name)
@@ -936,6 +956,7 @@ def env_add(project: Project, name: str) -> tuple[list, list, str | None]:
     return current, _env_list(new_text), None
 
 
+@_locked
 def env_remove(project: Project, name: str) -> tuple[list, list]:
     """从 agents.env 删掉这个名字（只删正好是它的那一项，前缀不动）。没有列时不改文件。"""
     name = check_env_name(name)

@@ -409,6 +409,8 @@ export interface ScheduleStatus {
   interval_secs: number;
   job_state: string | null;
   last_exit: string | null;
+  /** 定时任务可能读不到项目目录的原因（项目在“文稿”“桌面”里） */
+  note: string | null;
 }
 
 /** 选中的签名密钥旁边的公钥（keys.rs 的 KeyInfo；不读私钥） */
@@ -425,6 +427,47 @@ export interface SigningKeyInfo {
   path: string | null;
   source: "env" | "engine" | "settings" | "none";
   stored: string | null;
+}
+
+/** 自动接入停在哪里（src-tauri/core/src/connect.rs 的 Outcome） */
+export interface ConnectStop {
+  at: "folder" | "claude" | "token" | "config" | "schedule";
+  problem: string;
+  /** 选的目录不对时，该选的那个 */
+  use_instead: string | null;
+}
+
+export interface ConnectOutcome {
+  /** 可以进主窗口了 */
+  ready: boolean;
+  /** null：没有要自动做的，或者都做好了 */
+  stop: ConnectStop | null;
+}
+
+export interface OnboardCommand {
+  value: string;
+  by: "ai" | "human";
+  verified: boolean;
+  detail: string;
+}
+
+/** aipm onboard show --json（03-workbench.md 9.15） */
+export interface OnboardShow {
+  state: "none" | "queued" | "running" | "done" | "blocked";
+  needed: boolean;
+  step: "isolation" | "survey" | "verify" | null;
+  attempt: number;
+  max_attempts: number;
+  started_at: string | null;
+  updated_at: string | null;
+  finished_at: string | null;
+  summary: string;
+  notes: string[];
+  commands: Partial<Record<"commands.test" | "commands.test_report", OnboardCommand>>;
+  isolation: { ok: boolean | null; lines: string[] };
+  problem: string | null;
+  log: string | null;
+  cost_usd: number;
 }
 
 // ---------- 第四批：讨论、草稿、Claude Code 的启动命令 ----------
@@ -497,6 +540,8 @@ export interface ClaudeInfo {
   launcher: string;
   launcher_ready: boolean;
   command: string | null;
+  /** 得到登录令牌的命令，粘贴到终端里就能运行 */
+  setup_token: string;
   note: string;
 }
 

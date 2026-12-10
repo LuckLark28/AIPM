@@ -203,11 +203,21 @@ impl Keychain {
     }
 }
 
+/// 引擎命令里写着令牌（定时任务的启动脚本运行同一条命令，也带着它）。
+fn in_command(cmd: &EngineCommand) -> bool {
+    cmd.env.iter().any(|(k, v)| k == TOKEN_ENV && !v.trim().is_empty())
+}
+
+/// 接入时要不要请人粘贴令牌：只看定时任务拿得到的，也就是引擎命令里写着的和钥匙串里的。工作台自己的环境里有不算：定时任务由
+/// launchd 启动，没有那个环境。这个系统用不了钥匙串（None）时不请。查不了钥匙串算没有，令牌页上说明原因。
+pub fn available(cmd: &EngineCommand, keychain: Option<&Keychain>) -> bool {
+    in_command(cmd) || keychain.is_none_or(|k| k.exists().unwrap_or(false))
+}
+
 /// 讨论的进程要另外带上的令牌：工作台自己的环境里、引擎命令里都没有时，从钥匙串读。没存、读不了时 None，讨论照常开
 /// （令牌还没到期的登录照样能用；真的登录不了，引擎会说会话没有启动起来）。
 pub fn for_discussion(env_has_it: bool, cmd: &EngineCommand, keychain: &Keychain) -> Option<String> {
-    let given = env_has_it || cmd.env.iter().any(|(k, v)| k == TOKEN_ENV && !v.trim().is_empty());
-    if given {
+    if env_has_it || in_command(cmd) {
         return None;
     }
     keychain.read().ok().flatten()
@@ -347,6 +357,20 @@ esac
         assert_eq!(std::fs::read_to_string(dir.path().join("calls")).unwrap(), ""); // 没有碰钥匙串
         std::fs::write(dir.path().join("fail"), "36").unwrap();
         assert_eq!(for_discussion(false, &plain, &k), None); // 读不了：照常开
+    }
+
+    #[test]
+    fn asks_for_a_token_only_when_there_is_none_and_the_keychain_works_here() {
+        let dir = crate::testdir::TempDir::new();
+        let k = fake(dir.path());
+        let plain = EngineCommand::parse("/r/python -m aipm", "env").unwrap();
+        let with = EngineCommand::parse("CLAUDE_CODE_OAUTH_TOKEN=given /r/python -m aipm", "env").unwrap();
+        assert!(!available(&plain, Some(&k)));
+        assert!(available(&with, Some(&k)) && available(&plain, None));
+        k.save(TOKEN).unwrap();
+        assert!(available(&plain, Some(&k)));
+        std::fs::write(dir.path().join("fail"), "36").unwrap();
+        assert!(!available(&plain, Some(&k)));
     }
 
     #[test]

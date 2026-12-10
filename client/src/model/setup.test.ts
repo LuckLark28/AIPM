@@ -16,10 +16,6 @@ import {
   suggestTestReport,
   approverWithKey,
   canText,
-  configMissing,
-  configStep,
-  envStep,
-  folderView,
   gitLine,
   isApproverName,
   isolationArgv,
@@ -27,7 +23,6 @@ import {
   isolationLine,
   parseCan,
   pendingView,
-  RELEASE_LINE,
   scheduleTone,
   setupArgv,
   shortKey,
@@ -43,7 +38,6 @@ const PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBx7Gm4cJ0d0lJ2bW1G9b2q1wQ9Yt3c
 describe("接入和设置的参数", () => {
   it("只读的和写的", () => {
     expect(setupArgv.initCheck()).toEqual(["init", "--check"]);
-    expect(setupArgv.init()).toEqual(["init"]);
     expect(setupArgv.configGet()).toEqual(["config", "get"]);
     expect(setupArgv.doctorSigning()).toEqual(["doctor", "signing"]);
     expect(setupArgv.doctorIsolation()).toEqual(["doctor", "isolation"]);
@@ -75,30 +69,11 @@ describe("接入和设置的参数", () => {
   });
 });
 
-describe("第 1 步：项目目录", () => {
-  it("新仓库：已识别，主干是现在检出的分支，没提交的改动只提示", () => {
-    expect(folderView(check)).toMatchObject({ tone: "ok", status: "已识别", repo: "Git 仓库，主干是 main", problems: [] });
-    expect(folderView({ ...check, initialized: true }).status).toBe("已接入");
-    const dirty = { ...check, notes: ["主检出里有 1 个文件的改动还没有提交。"] };
-    expect(folderView(dirty).notes).toHaveLength(1);
-  });
-
-  it("不是 Git 仓库、没有提交：说明要做什么，不能接入", () => {
-    const nogit: InitCheck = { ...check, ok: false, git: { ...check.git, repo: false, toplevel: null, branch: null, commits: false }, base_branch: null, problems: ["这个目录不是 Git 仓库。"] };
-    expect(folderView(nogit)).toMatchObject({ tone: "danger", status: "还不能接入", repo: null, problems: ["这个目录不是 Git 仓库。"] });
-    const empty: InitCheck = { ...check, ok: false, git: { ...check.git, commits: false }, problems: ["这个仓库还没有提交。"] };
-    expect(folderView(empty).repo).toBeNull();
-  });
-});
-
-describe("第 2 步、设置页：项目配置", () => {
+describe("项目配置", () => {
   it("新接入的项目：aipm.yaml 还没提交到主干，整份都只在这台电脑上", () => {
     const p = pendingView(cfg)!;
     expect(p.title).toBe("项目配置还没提交到主干");
     expect(p.text).toContain(cfg.trunk_problem!);
-    expect(configMissing(cfg)).toEqual(["启动 AI 的命令", "逐个用例的测试命令", "变异检查的决定"]);
-    expect(configStep(cfg)).toEqual({ tone: "warn", text: "还差启动 AI 的命令、逐个用例的测试命令、变异检查的决定" });
-    expect(configStep(null).tone).toBe("muted");
   });
 
   it("示例项目：都提交了；改了一项之后列出来，并写明主干上的旧值", () => {
@@ -112,11 +87,10 @@ describe("第 2 步、设置页：项目配置", () => {
     expect(pendingView(changed)?.title).toBe("有 1 项改动还没提交到主干");
     expect(trunkNote(changed.items["commands.test"])).toContain("主干上还是“PYTHONPATH=src");
     expect(trunkNote(t.items.base_branch)).toBeNull();
-    expect(configMissing(t)).toEqual([]);
   });
 });
 
-describe("第 3 步：环境检查", () => {
+describe("环境检查", () => {
   it("Git、签名、隔离、发布凭据", () => {
     expect(gitLine(check).tone).toBe("ok");
     expect(gitLine({ ...check, git: { ...check.git, available: false }, problems: ["没有找到 git 命令"] }).tone).toBe("danger");
@@ -133,10 +107,6 @@ describe("第 3 步：环境检查", () => {
     expect(iso.lines[0]).toMatch(/^检查命令：没通过/);
     const passed = isolationLine({ configured: true, mode: "required", ok: true, claude_sandbox: [], results: [{ purpose: "session", at: "", ok: true, items: [], mechanism: "sandbox-exec", why: "" }] });
     expect(passed).toMatchObject({ tone: "ok", lines: ["AI 会话：通过（sandbox-exec）"] });
-    expect(envStep([gitLine(null), signingLine(null, null), isolationLine(null)])).toEqual({ tone: "muted", text: "还没检查" });
-    expect(envStep([gitLine(check), iso, RELEASE_LINE])).toEqual({ tone: "warn", text: "有 1 项要注意" });
-    expect(envStep([gitLine(check), signingLine(ok, null), isolationLine(null), RELEASE_LINE])).toEqual({ tone: "muted", text: "有 1 项还没检查" });
-    expect(envStep([gitLine(check), signingLine(ok, null), passed, RELEASE_LINE])).toEqual({ tone: "ok", text: "都通过了" });
   });
 });
 
@@ -154,9 +124,9 @@ describe("定时任务", () => {
 describe("做完之后怎么说", () => {
   const out = (output: Record<string, unknown>, code = 0): ActOutcome => ({ exit_code: code, ok: code % 2 === 0, unpushed: false, output, stderr: "" });
   const NEXT = "把 aipm.yaml 的这处改动提交到主干";
-  it("接入、改配置、审批人、隔离自检", () => {
-    expect(resultView(["init"], out({ created: ["aipm.yaml"], notes: ["已建立状态分支"] }))).toEqual({ tone: "ok", text: "已接入", lines: ["建了 aipm.yaml", "已建立状态分支"] });
-    expect(resultView(["init"], out({ created: [], notes: [] })).text).toBe("这个目录已经接入过，没有改动");
+  it("初始化、改配置、审批人、隔离自检", () => {
+    expect(resultView(["onboard", "start"], out({ state: "queued", started: true })).text).toContain("一分钟之内开始");
+    expect(resultView(["onboard", "start", "--again"], out({ state: "running", started: false })).text).toBe("已经在做了");
     expect(resultView(["config", "set", "commands.test", "pytest -q"], out({ changed: true, value: "pytest -q", next: NEXT }))).toEqual({ tone: "ok", text: "已改成 pytest -q", lines: [NEXT] });
     expect(resultView(["config", "set", "base_branch", "main"], out({ changed: false, value: "main", next: null })).text).toBe("已经是 main，没有改动");
     expect(resultView(setupArgv.approverAdd("me", PUB, ["all"]), out({ op: "add", approver: { name: "me" }, next: NEXT })).text).toBe("已登记审批人 me");
@@ -177,7 +147,7 @@ describe("Claude 登录令牌", () => {
 
   it("样例里有引擎给的 agents.env", () => {
     expect((textkitConfig as unknown as ConfigGet).items["agents.env"]?.value).toEqual([]);
-    expect((connectConfig as unknown as ConfigGet).items["agents.env"]?.value).toEqual([]);
+    expect((connectConfig as unknown as ConfigGet).items["agents.env"]?.value).toEqual(["CLAUDE_CODE_OAUTH_TOKEN"]);
   });
   it("存了没有、列了没有、要不要重新安装定时任务", () => {
     const none = claudeTokenView(status({}), cfg([]), schedule("installed"));

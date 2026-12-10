@@ -5,26 +5,27 @@
   "results": [
     {
       "purpose": "check",
-      "at": "2026-12-09T15:18:01Z",
+      "at": "2026-12-10T03:57:33Z",
       "ok": false,
       "items": [],
       "mechanism": null,
       "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
       "preview": false,
-      "key": "1e7b46c99fe47c7b962066cde524f23505b814fb069fd375843263ff3af501b0"
+      "key": "8696c67285f4ae3598586d79b89c0df6f1813e9f9d11039fbe0e6a5bc0c0d1ae"
     },
     {
       "purpose": "session",
-      "at": "2026-12-09T15:18:01Z",
+      "at": "2026-12-10T03:57:33Z",
       "ok": false,
       "items": [],
       "mechanism": null,
       "why": "sandbox-exec 试运行失败（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted（这个进程本身已经在一个系统沙箱里，里面不允许再套一层；或者系统不允许）",
       "preview": false,
-      "key": "8501526a6f732de256cac4bbd36d20efa057d674eeec7adaaa40cd2dd7f4f51c"
+      "key": "3ecd6e3cc59ac19d9ee76fc1309760d3767a66bafe9d54f9b0ede376c0a95e75"
     }
   ],
   "claude_sandbox": [
+    "会话：Claude Code 自己的命令沙箱（~/.claude/settings.json）在引擎隔离的会话里由引擎关掉、由引擎的隔离代替（isolation.session.replace_claude_sandbox）。它列出的 denyRead、denyWrite 共 14 条已并进引擎的规则。它对网络的限制不再对会话里的 Bash 命令生效（会话里能运行哪些命令仍由引擎的 Bash 守卫判定）",
     "提示：Claude Code 的配置目录（~/.claude）顶层有 14 个引擎不认识的条目，引擎隔离的会话能写它们：.cc-writes、bridge-spawn、daemon、policy-limits.json、policy-limits.json.signature.json、policy-limits.json.stamp.json、remote、remote-settings.json、remote-settings.json.synced-at、rm-guard、seed-admin、spares、ssh、state。\n  请看一下里面有没有会被以后的会话加载、执行或当作指令的东西；有的话报告问题（要加进引擎挡住的清单）。这条提示不影响上面的结论"
   ],
   "claude_config_unknown": [

@@ -560,11 +560,7 @@ function setupResult(args: string[], out: ActOutcome): ResultView | null {
   const o = out.output ?? {};
   const [cmd, sub, op] = args;
   const next: string[] = typeof o.next === "string" && o.next ? [o.next] : [];
-  if (cmd === "init" && args.length === 1) {
-    const created: string[] = Array.isArray(o.created) ? o.created.map(String) : [];
-    const notes: string[] = Array.isArray(o.notes) ? o.notes.map(String) : [];
-    return { tone: "ok", text: created.length ? "已接入" : "这个目录已经接入过，没有改动", lines: [...created.map((c) => `建了 ${c}`), ...notes] };
-  }
+  if (cmd === "onboard" && sub === "start") return { tone: "ok", text: o.started === false ? "已经在做了" : "记下了，一般一分钟之内开始", lines: [] };
   if (cmd === "config" && sub === "set") {
     const value = o.value === "" || o.value == null ? "（空）" : String(o.value);
     return o.changed === false ? { tone: "ok", text: `已经是 ${value}，没有改动`, lines: [] } : { tone: "ok", text: `已改成 ${value}`, lines: next };

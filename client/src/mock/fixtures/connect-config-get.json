@@ -14,7 +14,7 @@
       "value": [
         {
           "name": "you",
-          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINPG3G7zTY468CF99ZzW8/G3/22s376b27j3H/Xh1wkO you@laptop",
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINk+aT3zywEalQo/DQW6rmizmcQhB2g1nKd4CyGpLK/v you@laptop",
           "can": [
             "all"
           ]
@@ -25,19 +25,19 @@
     },
     "agents.command": {
       "what": "Agent 启动命令",
-      "value": "",
+      "value": "CLAUDE_CODE_PROMPT_CACHE_TTL=5m '~/Library/Application Support/AIPM Workbench/bin/aipm-claude' -p \"$(cat \"$AIPM_PROMPT_FILE\")\" --settings \"$AIPM_CLAUDE_SETTINGS\" --output-format stream-json --verbose $AIPM_SESSION_ARGS",
       "trunk": null,
       "same": null
     },
     "commands.test": {
       "what": "项目的测试命令",
-      "value": "pytest -q",
+      "value": "python3 -m pytest -q",
       "trunk": null,
       "same": null
     },
     "commands.test_report": {
       "what": "只跑登记的测试、把逐个用例的结果写成 JUnit XML 的命令（{tests}、{report}；V7 用它，没有配置时 V7 不通过）",
-      "value": "",
+      "value": "python3 -m pytest -q --junitxml={report} {tests}",
       "trunk": null,
       "same": null
     },
@@ -61,13 +61,15 @@
     },
     "isolation.session.replace_claude_sandbox": {
       "what": "引擎隔离的会话里关掉 Claude Code 自己的命令沙箱，由引擎的隔离代替",
-      "value": false,
+      "value": true,
       "trunk": null,
       "same": null
     },
     "agents.env": {
       "what": "会话还能拿到的环境变量（名字，或以 * 结尾的前缀；只是名字，值在运行调度器的环境里）",
-      "value": [],
+      "value": [
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
       "trunk": null,
       "same": null
     }

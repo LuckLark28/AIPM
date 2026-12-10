@@ -21,22 +21,28 @@ interface Props {
 
 /** 推荐的命令，和会话登录用的令牌（找不到 claude 时也能存令牌）。 */
 export default function ClaudeCommand({ engine, cfg, schedule, actions, onChanged }: Props) {
+  const [info, setInfo] = useState<ClaudeInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    engine.claudeInfo().then(setInfo, (e) => setError(engineSays(e)));
+  }, [engine]);
   return (
     <>
-      <Suggested engine={engine} cfg={cfg} actions={actions} onChanged={onChanged} />
-      <ClaudeToken engine={engine} cfg={cfg} schedule={schedule} actions={actions} onChanged={onChanged} />
+      <Suggested engine={engine} cfg={cfg} actions={actions} onChanged={onChanged} info={info} setInfo={setInfo} error={error} setError={setError} />
+      <ClaudeToken engine={engine} cfg={cfg} command={info?.setup_token ?? null} schedule={schedule} actions={actions} onChanged={onChanged} />
     </>
   );
 }
 
-function Suggested({ engine, cfg, actions, onChanged }: Omit<Props, "schedule">) {
-  const [info, setInfo] = useState<ClaudeInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const state = actions.state(SCOPE);
-  useEffect(() => {
-    engine.claudeInfo().then(setInfo, (e) => setError(engineSays(e)));
-  }, [engine]);
+interface SuggestedProps extends Omit<Props, "schedule"> {
+  info: ClaudeInfo | null;
+  setInfo: (i: ClaudeInfo) => void;
+  error: string | null;
+  setError: (e: string) => void;
+}
 
+function Suggested({ cfg, engine, actions, onChanged, info, setInfo, error, setError }: SuggestedProps) {
+  const state = actions.state(SCOPE);
   if (error) return <p className="small check-bad">找不到 claude：{error}</p>;
   if (!info) return <p className="small muted">正在找 claude……</p>;
   const current = cfg.items["agents.command"].value ?? "";

@@ -1,5 +1,5 @@
 // 签名的提示（第 7 节“签名密钥用不了”）：能不能签名看 aipm doctor signing；密钥和登记由命令层准备（core/src/identity.rs）。
-// 一次只有一条提示：准备好了什么、项目里有别的审批人要不要加你、密钥用不了、准备没做成。签名可以用、没有新消息时不显示。
+// 一次只有一条提示：项目里有别的审批人要不要加你、密钥用不了、准备没做成。签名可以用时不显示：自动准备好了不用告诉人，要改去设置。
 import type { DoctorSigning, SigningIdentity } from "../engine/types";
 
 export interface SigningState {
@@ -10,11 +10,11 @@ export interface SigningState {
   error: string | null;
 }
 
-export type SigningButton = "join" | "retry" | "settings" | "dismiss";
+export type SigningButton = "join" | "retry" | "settings";
 
 export interface SigningNotice {
-  kind: "done" | "needs_you" | "unusable" | "failed";
-  tone: "ok" | "warn" | "danger";
+  kind: "needs_you" | "unusable" | "failed";
+  tone: "warn" | "danger";
   title: string;
   lines: string[];
   buttons: { id: SigningButton; label: string; primary?: boolean }[];
@@ -22,18 +22,9 @@ export interface SigningNotice {
 
 const BLOCKED = "批准、发布这些要你签名的操作现在都做不了。";
 
-/** 准备好了的说明：密钥在哪里、登记的名字、在哪里改。 */
-export function preparedLines(i: SigningIdentity): string[] {
-  const key = i.generated ? `生成了一把工作台专用的签名密钥 ${i.key_path}，所有项目共用。` : `用的是密钥 ${i.key_path}。`;
-  return [`${key}用名字 ${i.name} 登记成了这个项目的审批人。`, "你点批准、发布的时候才用它签名。密钥和名字都可以在设置里改。"];
-}
-
 export function signingNotice(s: SigningState): SigningNotice | null {
   const { doctor: d, identity: i, error } = s;
-  if (!d || !d.enabled) return null;
-  if (i?.registration === "added" && d.ok)
-    return { kind: "done", tone: "ok", title: "签名准备好了", lines: preparedLines(i), buttons: [{ id: "settings", label: "去设置看" }, { id: "dismiss", label: "知道了" }] };
-  if (d.ok) return null;
+  if (!d || !d.enabled || d.ok) return null;
   if (error)
     return {
       kind: "failed",

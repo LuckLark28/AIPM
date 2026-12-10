@@ -43,6 +43,8 @@ pub struct ClaudeInfo {
     pub launcher_ready: bool,
     /// 推荐的 agents.command；没找到 claude 时 null
     pub command: Option<String>,
+    /// 得到登录令牌的命令，粘贴到终端里就能运行：写完整路径（claude 常常不在 PATH 上）。没找到时写 claude（人自己装在别处、配了命令的）
+    pub setup_token: String,
     /// 给人看的说明
     pub note: String,
 }
@@ -100,6 +102,24 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// 命令里的一个词：有特殊字符才加引号。
+fn sh_word(s: &str) -> String {
+    let plain = s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    if plain { s.to_string() } else { sh_quote(s) }
+}
+
+fn setup_token(executable: &str) -> String {
+    format!("{} setup-token", sh_word(executable))
+}
+
+/// “在终端里运行”打开的脚本（在 SHIM_DIR 里）：内容固定，只有 claude 的位置是找到的。写好，返回它的位置。
+pub fn write_terminal_script(info: &ClaudeInfo, home: &Path) -> Result<PathBuf, String> {
+    let path = home.join(SHIM_DIR).join("claude-setup-token.command");
+    let text = format!("#!/bin/sh\n# AIPM 工作台写的：得到 Claude 登录令牌\n{}\necho\necho '把上面给出的令牌复制下来，粘贴回 AIPM 工作台。'\n", info.setup_token);
+    crate::schedule::write_executable(&path, &text)?;
+    Ok(path)
+}
+
 /// 启动脚本：每次运行时在 base 下找版本号最大、可执行的那一份 claude，把参数原样交给它。
 pub fn launcher_script(base: &Path) -> String {
     format!(
@@ -123,11 +143,7 @@ exit 127
 /// hook 由引擎用 --settings 指定，--setting-sources user 不加载工作区里的设置，只有六个工具，Bash 每一条都由 hook 判定，
 /// stream-json 让引擎记下费用和缓存，后台会话的缓存保留 5 分钟（讨论由引擎换成 1 小时），每次会话最多花 2 美元。
 pub fn agent_command(program: &str) -> String {
-    let quoted = if program.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
-        program.to_string()
-    } else {
-        sh_quote(program)
-    };
+    let quoted = sh_word(program);
     [
         "CLAUDE_CODE_PROMPT_CACHE_TTL=5m",
         &quoted,
@@ -178,12 +194,14 @@ pub fn info(path_env: Option<&str>, home: &Path) -> ClaudeInfo {
             launcher,
             launcher_ready,
             command: Some(agent_command(&e)),
+            setup_token: setup_token(&e),
             note: format!("用装在 {e} 的 claude。"),
         };
     }
     if let Some((version, exe)) = bundled(&base).into_iter().next() {
         return ClaudeInfo {
             found: "bundled",
+            setup_token: setup_token(&exe.to_string_lossy()),
             executable: Some(exe.to_string_lossy().into_owned()),
             version: Some(version.clone()),
             program: Some(lp.clone()),
@@ -206,6 +224,7 @@ pub fn info(path_env: Option<&str>, home: &Path) -> ClaudeInfo {
         launcher,
         launcher_ready,
         command: None,
+        setup_token: setup_token("claude"),
         note: "没有找到 claude：PATH 上、~/.local/bin、Homebrew 和 Claude 桌面应用里都没有。装好 Claude Code 后再来，或者自己写命令。".into(),
     }
 }
@@ -283,6 +302,22 @@ mod tests {
         let out = std::process::Command::new(&launcher).args(["--version", "a b"]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("{} --version a b", newer.display()));
+    }
+
+    #[test]
+    fn setup_token_is_a_command_that_runs_as_shown() {
+        let home = crate::testdir::TempDir::new();
+        assert_eq!(info(Some("/nonexistent"), home.path()).setup_token, "claude setup-token");
+        let newest = app(home.path(), "2.1.337", "56ff900bf913"); // 路径里有空格
+        let i = info(Some("/nonexistent"), home.path());
+        assert_eq!(i.setup_token, format!("'{}' setup-token", newest.display()));
+        let script = write_terminal_script(&i, home.path()).unwrap();
+        assert!(script.starts_with(home.path().join(SHIM_DIR)) && script.extension().unwrap() == "command");
+        let out = std::process::Command::new(&script).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with(&format!("{} setup-token\n", newest.display())));
+        let plain = home.path().join(".local/bin/claude");
+        exe(&plain);
+        assert_eq!(info(Some("/nonexistent"), home.path()).setup_token, format!("{} setup-token", plain.display()));
     }
 
     #[test]

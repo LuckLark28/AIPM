@@ -1,0 +1,38 @@
+{
+  "state": "blocked",
+  "needed": false,
+  "step": "verify",
+  "attempt": 3,
+  "started_at": "2026-12-10T03:57:35Z",
+  "updated_at": "2026-12-10T03:57:46Z",
+  "finished_at": "2026-12-10T03:57:46Z",
+  "summary": "一个待办清单的小工具，Python 写的，没有第三方依赖，测试用 pytest。",
+  "notes": [
+    "README 里的安装步骤是旧的，照着做装不上。"
+  ],
+  "commands": {
+    "commands.test": {
+      "value": "python3 -m pytest -q --no-such-option",
+      "by": "ai",
+      "verified": false,
+      "detail": "commands.test 在主干 954325e 上没有通过，退出码 4。指令：python3 -m pytest -q --no-such-option\n输出的末尾：\nERROR: usage: python -m pytest [options] [file_or_dir] [file_or_dir] [...]\npython -m pytest: error: unrecognized arguments: --no-such-option\n  inifile: None\n  rootdir: /demo/aipm-onboard-zm8pef4m/tree"
+    },
+    "commands.test_report": {
+      "value": "python3 -m pytest -q --junitxml={report} {tests}",
+      "by": "ai",
+      "verified": true,
+      "detail": "在主干 954325e 上通过，0 秒，样本 tests/unit/test_todo.py 里 1 个用例通过"
+    }
+  },
+  "isolation": {
+    "ok": true,
+    "lines": [
+      "检查命令：通过",
+      "会话：通过"
+    ]
+  },
+  "problem": "试了 3 次都没有通过。最后一次：\ncommands.test 在主干 954325e 上没有通过，退出码 4。指令：python3 -m pytest -q --no-such-option\n输出的末尾：\nERROR: usage: python -m pytest [options] [file_or_dir] [file_or_dir] [...]\npython -m pytest: error: unrecognized arguments: --no-such-option\n  inifile: None\n  rootdir: /demo/aipm-onboard-zm8pef4m/tree",
+  "log": "/demo/new-project/.aipm/agents/logs/project_surveyor_onboard-2026-12-10T035743Z.log",
+  "cost_usd": 3.0,
+  "max_attempts": 3
+}
