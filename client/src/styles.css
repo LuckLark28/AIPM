@@ -726,6 +726,20 @@ td > :is(.lane, .tag) {
   font-weight: 500;
 }
 
+/* 拖动排序：被拖的跟着鼠标，别的让位；松手时顺序已经换好，不再有过渡 */
+.tabs.sorting .tab:not(.dragging) {
+  transition: transform 0.15s ease;
+}
+
+.tab.dragging {
+  position: relative;
+  z-index: 1;
+}
+
+.tab.dragging:not(.active) {
+  background: var(--fill);
+}
+
 .tab .label {
   display: flex;
   flex: 1;

@@ -14,7 +14,7 @@ import { buildGroups, isLive, type EntryTone } from "../model/groups";
 import { onboardNotice } from "../model/onboard";
 import { overviewRows } from "../model/overview";
 import { setupArgv } from "../model/setup";
-import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, showOverview, tabKey, type Tab, type TabRef, type TabsState } from "../model/tabs";
+import { activateTab, activeTab, closeTab, EMPTY_TABS, moveTab, openTab, setReview, showOverview, tabKey, type Tab, type TabRef, type TabsState } from "../model/tabs";
 import { isMac } from "../platform";
 import ArchiveView from "./ArchiveView";
 import CandidatesView, { isCandidate } from "./CandidatesView";
@@ -277,7 +277,15 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
           onNew={() => setNewDraft(true)}
         />
         <div className="main-col">
-          <TabBar tabs={tabs.tabs} active={tabs.active} title={title} tone={tone} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))}>
+          <TabBar
+            tabs={tabs.tabs}
+            active={tabs.active}
+            title={title}
+            tone={tone}
+            onActivate={(k) => setTabs((t) => activateTab(t, k))}
+            onClose={(k) => setTabs((t) => closeTab(t, k))}
+            onMove={(k, to) => setTabs((t) => moveTab(t, k, to))}
+          >
             {engine.mode === "mock" && (
               <span className="tag plain" title="浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。按钮和确认框都能点开，但写操作不会执行。">
                 浏览器预览
