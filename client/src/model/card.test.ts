@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CheckOutput, InboxItem } from "../engine/types";
-import { buildCard, buildCards, buildItemCard, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
+import { argv } from "./actions";
+import { buildCard, buildCards, buildItemCard, filesToAllow, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
 import { change, checkOf, historyOf, inbox, liveSheet } from "./fixtures";
 
 const approval = inbox.items.find((i) => i.change_id === "CHG-0002")!;
@@ -96,6 +97,17 @@ describe("现在要你做的事：别的事项", () => {
       ["answer", "发送回答"],
     ]);
     expect(card.item?.detail?.question_id).toBe("Q-1");
+  });
+
+  it("问的是没放开权限的文件：主按钮是允许，写明改什么", () => {
+    const items = inbox.items.map((i) =>
+      i.type === "question" ? { ...i, detail: { ...i.detail, allow_write: [{ role: "dev", path: "setup.py", tasks: ["T-01"] }] } } : i,
+    );
+    const card = buildCard(change("CHG-0003"), items);
+    expect(card.actions.filter((a) => a.primary).map((a) => [a.id, a.label])).toEqual([["allow-write", "允许改 setup.py"]]);
+    expect(card.lines.join()).toContain("方案要 dev 改 setup.py");
+    expect(filesToAllow(card.item)).toEqual(["setup.py"]);
+    expect(argv.allowWrite("CHG-0003", "Q-1", ["setup.py"], " ")).toEqual(["answer", "Q-1", "--change", "CHG-0003", "--text", "允许，按方案继续", "--allow-write", "setup.py"]);
   });
 
   it("修改请求：主张、证据、建议的改动，同意和不同意", () => {

@@ -232,7 +232,7 @@ def test_dangling_references_and_cycles(ws):
 def test_parallel_scope_overlap(ws):
     ws.to_architect_filled()
     rest = copy.deepcopy(TRACE_REST)
-    rest["tasks"][1]["scope"] = ["src/onboarding/steps/**"]
+    rest["tasks"][1].update(role="dev", scope=["src/onboarding/steps/**"])  # 同一个角色的两个任务：只看重叠，不牵涉可写范围
     ws.write_trace(**rest)
     assert "T-01 和 T-02" in failed(ws.check(), "A3")
     # 有先后依赖就不会并行，允许重叠

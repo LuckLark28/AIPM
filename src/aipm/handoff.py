@@ -93,6 +93,19 @@ def pause(project: Project, change_id: str, why: str, advice: str | None = None,
     return sig
 
 
+def close_reminders(project: Project, change_id: str, state: str) -> None:
+    """变更离开暂停了（回答、恢复、退回、取消……）：引擎为它的暂停发的提醒都关掉，不要人处理完一件事再来点一次“忽略”。
+    由 Change.save_status 调用。只关提醒：回滚引起的暂停用的是事故信号，那个由人或复盘了结。人已经处理掉的不动。"""
+    mine = {e.get("signal") for e in history.read(project) if e.get("type") == "pause" and e.get("change") == change_id}
+    if not any(s["id"] in mine and s["status"] == "new" and s["type"] == "reminder" for s in maintain.signals(project)):
+        return
+    with maintain.project_lock(project):
+        for s in maintain.signals(project):
+            if s["id"] in mine and s["status"] == "new" and s["type"] == "reminder":
+                s.update(status="dismissed", dismissed={"by": "engine", "at": now(), "reason": f"{change_id} 已经不在暂停了（{state}）"})
+                maintain._save(project, "signal", s)
+
+
 def paused_by(status: dict, kind: str | None = None) -> dict | None:
     """这个变更现在的暂停记录（只在暂停时有意义）。kind 给出时只在 gate 是它时返回。"""
     p = status.get("paused") if status.get("state") == "blocked" else None

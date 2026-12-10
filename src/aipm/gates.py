@@ -498,7 +498,7 @@ def _may_overlap(a: str, b: str) -> bool:
 
 
 def a3_scopes_disjoint(c: Context) -> Result:
-    """可并行的任务文件范围不重叠。列出了工作单元（units）时，不同单元的任何两个任务都不能重叠（审查报告 G1）：
+    """任务的文件范围，负责它的角色按 aipm.yaml 写得进去（permissions.scope_gaps）；可并行的任务文件范围不重叠。列出了工作单元（units）时，不同单元的任何两个任务都不能重叠（审查报告 G1）：
     不同单元在各自的工作区里同时工作、只在合并时相遇，依赖关系不能让它们错开（跨单元的依赖 A1 就不认），
     重叠就一定在合并时冲突或互相覆盖，所以在方案阶段就拦住，不留到合并。
     旧写法（dev、test、e2e 各一个单元）照旧：有先后依赖的任务不算并行，各角色的可写范围本来就分开。"""
@@ -518,7 +518,12 @@ def a3_scopes_disjoint(c: Context) -> Result:
                             "不同单元在各自的工作区里同时工作，重叠的文件合并时会冲突：把范围分开，或把这些任务放进同一个单元")
             elif hit:
                 errs.append(f"{x['id']} 和 {y['id']} 可并行但文件范围可能重叠：{hit[0][0]} 与 {hit[0][1]}")
-    return _result("A3", "可并行的任务、不同单元的任务，文件范围不重叠", errs)
+    for g in permissions.scope_gaps(c.change.project.config, c.trace):
+        allowed = "、".join(permissions.role_writes(c.change.project.config, g["role"])) or "无"
+        errs.append(f"{'、'.join(map(str, g['tasks']))} 的文件范围 {g['path']} 不在 {g['role']} 的可写范围（{allowed}）里，到了 develop 会写不进去。"
+                    + (f"它{g['why_not']}" if g["why_not"] else
+                       f"优先换一个不用改它的做法；确实要改，就留着这个范围，用 aipm escalate 交给人，问题里写明 {g['path']} 和为什么要改：人可以直接允许"))
+    return _result("A3", "任务的文件范围：负责的角色写得进去，可并行的、不同单元的不重叠", errs)
 
 
 def a4_review_clean(c: Context) -> Result:

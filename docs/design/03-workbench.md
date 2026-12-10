@@ -214,7 +214,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 | intent、spec 审批；tech-plan 审批（critical，feature 命中条件时） | 见 3.2 的审核单 | `state: awaiting_approval`、`approval_reasons` | 批准、退回修改 |
 | 发布确认；等待执行发布 | 见 3.6 | deploy 阶段的 `awaiting_approval`、`awaiting_release` | 批准、执行发布、撤回 |
 | 需求文档等人和 AI 讨论 | 由人提出的需求回到了需求阶段（3.8）：退回的理由、现在的需求文档 | `stage: plan`、`state: in_progress`、来源是人 | 讨论后提交并批准 |
-| 角色上报的问题 | 问题原文、哪个角色在哪个阶段问的 | `status.yaml` 的 `questions`；项目级的问题在信号里 | `aipm answer` |
+| 角色上报的问题 | 问题原文、哪个角色在哪个阶段问的 | `status.yaml` 的 `questions`；项目级的问题在信号里 | `aipm answer`；问的是没放开权限的文件时，主按钮是“允许改某个文件”（`--allow-write`，02-engine.md 19.8） |
 | L3、L4 的变更请求；破坏性的 L2 | 主张、证据、建议改动、被阻塞的任务 | `change-requests/` | `aipm cr resolve` |
 | 升级到人的测试争议 | 测试断言、引用的条款、仲裁结论 | 仲裁输出 | `aipm cr arbitrate` |
 | 交给人的暂停：无进展、费用上限、审查轮数、熔断、修复次数、合并、跟上主干、回滚 | 哪个闸门或哪件事、原话、接下来能做什么 | `state: blocked` 和 `paused`（[02-engine.md](02-engine.md) 第 19 节） | `aipm resume` / `regress` / `cancel`，或暂停记录里给出的命令 |

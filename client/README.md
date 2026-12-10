@@ -132,7 +132,7 @@ pnpm tauri dev
 | 撤回签名（等重新审查时） | `approve --withdraw --change CHG-n --reason <文字>` |
 | 退回修改 | `reject --change CHG-n --reason <文字>` |
 | 回答待定问题 | `open-question resolve <文档>.md:<8 位十六进制> --change CHG-n --text <文字>`，或 `… --option <1–99>` |
-| 回答上报的问题 | `answer Q-n --change CHG-n --text <文字>` |
+| 回答上报的问题 | `answer Q-n --change CHG-n --text <文字> [--allow-write <文件>]…`（后者同时放开方案分给角色的文件） |
 | 回答项目级的问题 | `answer SIG-n --text <文字>` |
 | 裁决修改请求 | `cr resolve CR-n --change CHG-n --accept\|--reject --reason <文字>` |
 | 暂缓 / 恢复 / 废弃 | `suspend\|resume\|cancel --change CHG-n --reason <文字>` |

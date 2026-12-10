@@ -66,6 +66,12 @@ export interface CardModel {
   settings: boolean;
 }
 
+/** 问题问的是方案分给了角色、项目权限却没放开的文件（引擎给出的 detail.allow_write；旧版引擎没有）。 */
+export function filesToAllow(item: InboxItem | null): string[] {
+  const list: { path: string }[] = item?.detail?.allow_write ?? [];
+  return [...new Set(list.map((x) => x.path))];
+}
+
 /** 批准前的自动检查：还在跑、结果、运行不了的原因。 */
 export interface CheckState {
   running: boolean;
@@ -318,7 +324,9 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
     }
     case "reminder":
       return { ...base, kind: "signal", headline: "引擎的提醒", lines: [`${detail.signal}${detail.severity ? ` · ${SEVERITY[detail.severity] ?? detail.severity}` : ""}`], actions: [act("dismiss", "处理好了，忽略", true)] };
-    case "question":
+    case "question": {
+      const files = filesToAllow(item);
+      const roles = [...new Set(((detail.allow_write ?? []) as { role: string }[]).map((x) => x.role))].join("、");
       return {
         ...base,
         kind: "question",
@@ -327,13 +335,19 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
           detail.stage
             ? `${detail.role ?? "角色"} 在${stageName(detail.stage)}阶段问的。回答不是批准；要改方案的，回答“这需要改方案”，让它改提修改请求。`
             : `${detail.role ?? "角色"} 问的（项目级，不属于哪个需求）。回答不是批准。`,
+          ...(files.length ? [`方案要 ${roles} 改 ${files.join("、")}，但项目权限没有放开。点“允许”会改好权限并让它继续；以后的需求里，方案列了这个文件它也能改。`] : []),
           ...base.lines,
         ],
         // 项目级的问题（triager）没有方案可改，只有回答
         actions: item.change_id
-          ? [act("needs-plan-change", "这需要改方案，让 AI 提修改请求"), act("answer", "发送回答", true)]
+          ? [
+              act("needs-plan-change", "这需要改方案，让 AI 提修改请求"),
+              act("answer", "发送回答", !files.length),
+              ...(files.length ? [act("allow-write", files.length === 1 ? `允许改 ${files[0]}` : `允许改这 ${files.length} 个文件`, true)] : []),
+            ]
           : [act("answer", "发送回答", true)],
       };
+    }
     case "change_request": {
       const what = detail.target === "intent" ? "需求" : detail.target === "spec" ? "功能方案" : (detail.target ?? "方案");
       const tasks: string[] = detail.blocking_tasks ?? [];

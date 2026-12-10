@@ -3758,6 +3758,8 @@ def cmd_answer(args) -> int:
     if not text:
         raise AipmError("回答不能是空的。")
     if args.question.startswith("SIG-"):
+        if args.allow_write:
+            raise AipmError("--allow-write 只用在变更里的问题（Q-n）上：放开的是这个变更的方案分给角色的文件。")
         return _answer_project(args, project, text)
     change = project.resolve_change(args.change)
     discuss.refuse_if_open(project, change.id, "回答上报的问题")  # 回答会让变更离开暂停（第 30 节）
@@ -3768,7 +3770,13 @@ def cmd_answer(args) -> int:
         raise AipmError(f"{change.id} 没有上报的问题 {args.question}。用 aipm status --change {change.id} 查看。")
     if q.get("answer"):
         raise AipmError(f"{args.question} 已经由 {q['answer']['by']} 在 {q['answer']['at']} 回答过了。")
-    by, signed = signing.human(project, args, "answer", {"change": change.id, "question": args.question, "reason": text})
+    grants = _write_grants(change, args.allow_write or [])
+    if grants:  # 写进回答里：接着干活的角色看得到现在能写了
+        text += "（已在 aipm.yaml 里允许：" + "；".join(f"{r} 写 {'、'.join(ps)}" for r, ps in grants.items()) + "）"
+    by, signed = signing.human(project, args, "answer", {"change": change.id, "question": args.question, "reason": text,
+                                                         **({"allow_write": grants} if grants else {})})
+    for role, files in grants.items():  # 先改配置：改不了就什么都没有回答，变更还停着
+        configedit.allow_write(project, role, files)
     with change.locked_status() as status:
         q = next(x for x in status["questions"] if x["id"] == args.question)
         q["answer"] = {"by": by, "at": now(), "text": text[:4000], **({"signed": signed} if signed else {})}
@@ -3803,8 +3811,24 @@ def cmd_answer(args) -> int:
     else:
         msg = (f"{change.id}：{by} 回答了 {args.question}。变更现在是 {state}"
                + ("（因为别的原因暂停着，处理之后用 aipm resume 继续）" if state == "blocked" else ""))
-    emit(args, {"change_id": change.id, "question": args.question, "state": state}, msg)
+    emit(args, {"change_id": change.id, "question": args.question, "state": state, "allowed": grants},
+         msg + ("。aipm.yaml 改了，还没有提交" if grants else ""))
     return 0
+
+
+def _write_grants(change: Change, files: list[str]) -> dict[str, list[str]]:
+    """人要放开的文件，按角色分好。只能放开方案已经分给某个角色、它现在写不进去的具体文件；测试、契约、配置、CI 不行。"""
+    gaps = permissions.scope_gaps(change.project.config, change.trace) if files else []
+    out: dict[str, list[str]] = {}
+    for f in dict.fromkeys(files):
+        mine = [g for g in gaps if g["path"] == f]
+        if not mine:
+            raise AipmError(f"{f} 不能放开：{change.id} 的方案没有把它分给哪个角色，或者那个角色已经能写了。没有回答，什么都没有改。")
+        for g in mine:
+            if g["why_not"]:
+                raise AipmError(f"{f} 不能放开给 {g['role']}：它{g['why_not']}。没有回答，什么都没有改。")
+            out.setdefault(g["role"], []).append(f)
+    return out
 
 
 def _answer_project(args, project: Project, text: str) -> int:
@@ -4442,6 +4466,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("answer", parents=[common, target, signer], help="回答角色上报的问题（仅限人，要签名）。回答不是批准")
     s.add_argument("question", metavar="Q-N|SIG-NNNN", help="问题的编号：变更里的 Q-n，或项目级的问题（triager）那条信号")
     s.add_argument("--text", required=True, help="回答")
+    s.add_argument("--allow-write", action="append", metavar="文件", help="同时允许负责的角色写这个文件（方案分给了它、aipm.yaml 没放开的），"
+                                                                       "改 aipm.yaml 的 roles。可以重复")
     s.add_argument("--by")
     s.set_defaults(func=cmd_answer)
     oq = sub.add_parser("open-question", help="需求文档（intent.md、spec.md）里的待定问题：列出、回答（回答仅限人，要签名）").add_subparsers(

@@ -489,7 +489,8 @@ const WRITE: &[Form] = &[
         ],
     },
     // 回答角色上报的问题（第 4 节）：变更里的 Q-n，项目级的问题是那条信号
-    Form { slots: &[Slot::Word("answer"), Slot::Id("Q"), Slot::Word("--change"), CHANGE, Slot::Text("--text")] },
+    // --allow-write：同时允许负责的角色写这几个文件；哪些能放开由引擎核对（只有方案分出去的具体文件）
+    Form { slots: &[Slot::Word("answer"), Slot::Id("Q"), Slot::Word("--change"), CHANGE, Slot::Text("--text"), Slot::Texts("--allow-write")] },
     Form { slots: &[Slot::Word("answer"), Slot::Id("SIG"), Slot::Text("--text")] },
     // 裁决修改请求（9.13）：不指定作废范围，用引擎按追溯链算的
     Form {
@@ -1370,6 +1371,10 @@ mod tests {
         assert_eq!(
             w(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2"]),
             s(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2", "--json"])
+        );
+        assert_eq!(
+            w(&["answer", "Q-1", "--change", "CHG-0003", "--text", "允许", "--allow-write", "setup.py"]),
+            s(&["answer", "Q-1", "--change", "CHG-0003", "--text=允许", "--allow-write=setup.py", "--json"])
         );
         assert_eq!(
             w(&["answer", "Q-1", "--change", "CHG-0003", "--text", "用第一个办法"]),

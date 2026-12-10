@@ -8,6 +8,7 @@ export type ActionId =
   | "reject"
   | "withdraw"
   | "answer"
+  | "allow-write"
   | "needs-plan-change"
   | "cr-accept"
   | "cr-reject"
@@ -76,6 +77,10 @@ export const argv = {
   /** 变更里的问题（Q-n）带 --change；项目级的问题（SIG-n）不带 */
   answer: (change: string | null, question: string, text: string) =>
     change ? ["answer", question, "--change", change, "--text", text] : ["answer", question, "--text", text],
+  /** 允许负责的角色写方案分给它的文件，同时回答；没写回答就用固定的一句 */
+  allowWrite: (c: string, question: string, files: string[], text: string) => [
+    "answer", question, "--change", c, "--text", text.trim() || ALLOW_TEXT, ...files.flatMap((f) => ["--allow-write", f]),
+  ],
   crResolve: (c: string, cr: string, accept: boolean, reason: string) => ["cr", "resolve", cr, "--change", c, accept ? "--accept" : "--reject", "--reason", reason],
   suspend: (c: string, reason: string) => ["suspend", "--change", c, "--reason", reason],
   resume: (c: string, reason: string) => ["resume", "--change", c, "--reason", reason],
@@ -127,6 +132,8 @@ export function isRelease(args: string[]): boolean {
 export const CR_ACCEPT_REASON = "在工作台上同意，按修改请求里建议的改动修改";
 /** 恢复时没写说明就带上这句（引擎要求 --reason）。 */
 export const RESUME_REASON = "在工作台上点了恢复";
+/** 点“允许改某个文件”时没写回答就带上这句。 */
+export const ALLOW_TEXT = "允许，按方案继续";
 /** “这需要改方案”：作为回答发回去，让角色改提修改请求（第 4 节，引擎不需要新命令）。 */
 export const NEEDS_PLAN_CHANGE = "这需要改方案";
 
@@ -518,6 +525,9 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   else if (cmd === "open-question") {
     const left: string[] = Array.isArray(o.left) ? o.left : [];
     text = left.length ? `已回答“${o.answer}”。还有 ${left.length} 个问题没回答` : `已回答“${o.answer}”。问题都答完了`;
+  } else if (cmd === "answer" && args.includes("--allow-write")) {
+    text = o.state === "blocked" ? "已允许。变更还停着，看还有什么等你处理" : "已允许，AI 接着做";
+    lines.push("改的是 aipm.yaml 里的角色权限，还没有提交到主干。");
   } else if (cmd === "answer") text = o.state && o.state !== "blocked" ? "已发送回答，AI 接着做" : "已发送回答";
   else if (cmd === "cr" && args[1] === "arbitrate") text = args.includes("spec_ambiguous") ? "已裁决，改成了一条修改请求，接着等你决定同不同意" : "已裁决，AI 按你的结论接着做";
   else if (cmd === "cr") text = args.includes("--accept") ? "已同意修改请求" : "已回复不同意，AI 按原方案接着做";

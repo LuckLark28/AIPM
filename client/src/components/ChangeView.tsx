@@ -8,7 +8,7 @@ import type { DiscussionHandle } from "../hooks/useDiscussion";
 import { isLive } from "../model/discussion";
 import { useAsync } from "../hooks/useAsync";
 import { argv, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, type ActionId, type DialogSpec } from "../model/actions";
-import { buildCards, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
+import { buildCards, filesToAllow, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
 import { docName, docPath } from "../model/docs";
 import { DOC_TITLES, inReview, stageName } from "../model/labels";
 import { clickStage, stageBar } from "../model/stages";
@@ -153,6 +153,8 @@ export default function ChangeView({ engine, project, change, items, events, rev
     const qid = item?.detail?.question_id as string | undefined;
     if (action === "approve") return void run("批准", argv.approve(id), item);
     if (action === "answer" && qid && text) return void run("发送回答", argv.answer(id, qid, text), item);
+    if (action === "allow-write" && qid)
+      return void run(card.actions.find((a) => a.id === action)?.label ?? "允许", argv.allowWrite(id, qid, filesToAllow(item), text ?? ""), item);
     if (action === "needs-plan-change" && qid) return void run("这需要改方案，让 AI 提修改请求", argv.answer(id, qid, NEEDS_PLAN_CHANGE), item);
     open(action, item);
   }
