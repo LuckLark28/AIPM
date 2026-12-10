@@ -13,7 +13,8 @@ import { isLive, money, uploadMessage } from "../model/discussion";
 import { clock } from "../model/time";
 import DocView from "./DocView";
 import OpenQuestions from "./OpenQuestions";
-import { CheckRow, Confirm } from "./setup/parts";
+import PageHead from "./PageHead";
+import { CheckRow, Confirm, ResultBox } from "./setup/parts";
 
 interface Props {
   engine: EngineApi;
@@ -127,68 +128,42 @@ export default function DraftView({ engine, project, draft, version, actions, di
     if (out?.ok) onDiscarded();
   }
 
+  const meta = `草稿 ${id} · 还没有交给 AI 去做，不占变更号 · 最后活动 ${clock(draft.updated_at)}${cost ? ` · 和 AI 聊已花 ${money(cost)}（交给引擎后转到变更上）` : ""}`;
+
   return (
     <>
-      <header className="page-head">
-        <div className="row">
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <h1>{draft.title}</h1>
-            <p className="small muted">
-              草稿 {id} · 还没有交给 AI 去做，不占变更号 · 最后活动 {clock(draft.updated_at)}
-              {cost ? ` · 和 AI 聊已花 ${money(cost)}（交给引擎后转到变更上）` : ""}
-            </p>
-          </div>
+      <PageHead title={draft.title} meta={meta} metaTitle={meta} lane={draft.lane} ruled />
+      <section className={ready ? "action-bar ready" : "action-bar calm"} aria-label="现在要你做的事">
+        <div className="what">
+          <strong>{ready ? "聊清楚了，就可以交给 AI 开始做" : "还差几项，和 AI 接着聊"}</strong>
         </div>
-      </header>
-      <section className={ready ? "card" : "card calm"} aria-label="现在要你做的事">
-        <span className="eyebrow">草稿</span>
-        <h2>{ready ? "聊清楚了，就可以交给 AI 开始做" : "还差几项，和 AI 接着聊"}</h2>
-        {show.loading && !check && <p className="small muted">正在核对草稿……</p>}
-        {show.error != null && <p className="small check-bad">读不了草稿：{engineSays(show.error)}</p>}
-        {check && <CheckList check={check} lane={draft.lane} reason={draft.lane_reason} />}
-        {draft.problems.length > 0 && <p className="small check-bad">草稿有问题：{draft.problems.join("；")}</p>}
-        {(engineOpen || live) && <p className="small tone-warn">讨论开着：交给引擎、丢弃草稿要先在右栏结束讨论，否则引擎会拒绝。</p>}
-        {scope.running && (
-          <p className="small muted" role="status">
-            正在{scope.running}……
-          </p>
-        )}
-        {scope.result && (
-          <div className={`result ${scope.result.tone}`} role="status">
-            <div>
-              <p>{scope.result.text}</p>
-              {scope.result.lines.map((l, i) => (
-                <p key={i} className="small">
-                  {l}
-                </p>
-              ))}
-            </div>
-            <button className="link" onClick={() => actions.dismiss(`draft:${id}`)} aria-label="关掉这条结果">
-              知道了
-            </button>
-          </div>
-        )}
-        <div className="row">
-          <div className="facts small muted">交给引擎是一次签名：建变更、提交需求、批准需求，签名绑定这时的文档。</div>
-          <div className="actions">
-            <button className="btn" onClick={onDiscuss}>
-              接着和 AI 聊
-            </button>
-            <button className="btn" disabled={busy} onClick={() => setConfirm("discard")}>
-              丢弃草稿
-            </button>
-            <button
-              className="btn primary"
-              disabled={busy || !ready}
-              title={!ready ? "上面的核对都通过才能交（P1–P3，9.6）" : undefined}
-              aria-busy={scope.running === "创建并批准" || undefined}
-              onClick={() => setConfirm("hand-in")}
-            >
-              {scope.running === "创建并批准" ? "正在创建并批准……" : "创建并批准"}
-            </button>
-          </div>
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={() => setConfirm("discard")}>
+            丢弃草稿…
+          </button>
+          <button className="btn" onClick={onDiscuss}>
+            接着和 AI 聊
+          </button>
+          <button
+            className="btn primary"
+            disabled={busy || !ready}
+            title={!ready ? "下面的核对都通过才能交" : "一次签名：建变更、提交需求、批准需求，签名绑定这时的文档"}
+            aria-busy={scope.running === "创建并批准" || undefined}
+            onClick={() => setConfirm("hand-in")}
+          >
+            {scope.running === "创建并批准" ? "正在创建并批准……" : "创建并批准…"}
+          </button>
         </div>
       </section>
+      <div className="page-body">
+        <section className="task" aria-label="交给引擎之前的核对">
+          {show.loading && !check && <p className="small muted">正在核对草稿……</p>}
+          {show.error != null && <p className="small check-bad">读不了草稿：{engineSays(show.error)}</p>}
+          {check && <CheckList check={check} lane={draft.lane} reason={draft.lane_reason} />}
+          {draft.problems.length > 0 && <p className="small check-bad">草稿有问题：{draft.problems.join("；")}</p>}
+          {(engineOpen || live) && <p className="small tone-warn">讨论开着：交给引擎、丢弃草稿要先在右栏结束讨论，否则引擎会拒绝。</p>}
+          <ResultBox scope={scope} onDismiss={() => actions.dismiss(`draft:${id}`)} />
+        </section>
       <OpenQuestions
         list={{ can_resolve: !aiBusy, why_not: aiBusy ? "AI 正在处理，等它这一轮做完" : null, questions }}
         docs={["intent.md"]}
@@ -210,6 +185,7 @@ export default function DraftView({ engine, project, draft, version, actions, di
         }
       />
       {pickError && <p className="small check-bad">读不了那份文档：{pickError}</p>}
+      </div>
 
       {confirm === "discard" && (
         <Confirm

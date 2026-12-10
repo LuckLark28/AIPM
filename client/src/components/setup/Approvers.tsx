@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { Approver, ConfigGet } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
 import { approverWithKey, canText, isApproverName, parseCan, setupArgv, shortKey } from "../../model/setup";
-import { Confirm, ResultBox } from "./parts";
+import { Confirm, ResultBox, SettingRow } from "./parts";
 
 const SCOPE = "config:approvers";
 const CAN_HINT = "all 表示全部；或者列出 approve、reject、deploy、rollback、suspend、resume、cancel……，只批准某个阶段写 approve:deploy";
@@ -99,56 +99,55 @@ export default function Approvers({ cfg, myKey, actions }: { cfg: ConfigGet; myK
   const [removing, setRemoving] = useState<string | null>(null);
   const state = actions.state(SCOPE);
   return (
-    <div className="approvers">
-      <p className="muted">人的动作（批准、发布、暂缓……）都用这里登记的 SSH 公钥签名。不能删掉最后一个能批准的人。</p>
+    <>
       {cfg.approver_problems.map((p) => (
         <p key={p} className="small tone-danger">
           {p}
         </p>
       ))}
-      {list.length === 0 ? (
-        <p className="small tone-warn">还没有登记审批人：人的动作都做不了。</p>
-      ) : (
-        <div className="config-rows">
-          {list.map((a) => (
-            <div key={a.name} className="config-row">
-              <span className="config-label">
-                {a.name}
-                {approverWithKey([a], myKey) && <span className="small muted">（这台电脑的密钥）</span>}
-              </span>
-              <div className="config-value">
-                <code>{shortKey(a.key)}</code>
-                {editing === a.name ? (
-                  <Editor a={a} myKey={myKey} actions={actions} onDone={() => setEditing(null)} />
-                ) : (
-                  <span className="small">能做：{canText(a.can)}</span>
-                )}
-              </div>
-              <div className="config-buttons">
-                {editing !== a.name && (
-                  <>
-                    <button className="btn" disabled={!!state.running} onClick={() => setEditing(a.name)}>
-                      修改
-                    </button>
-                    <button className="btn" disabled={!!state.running} onClick={() => setRemoving(a.name)}>
-                      删除
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      {adding ? (
-        <AddForm actions={actions} onDone={() => setAdding(false)} />
-      ) : (
-        <div className="row-buttons">
-          <button className="btn" onClick={() => setAdding(true)}>
-            添加审批人
-          </button>
-        </div>
-      )}
+      {list.length === 0 && <p className="small tone-warn">还没有登记审批人：人的动作都做不了。</p>}
+      {list.map((a) => (
+        <SettingRow
+          key={a.name}
+          title={
+            <>
+              {a.name}
+              {approverWithKey([a], myKey) && <span className="tag plain">这台电脑的密钥</span>}
+            </>
+          }
+          desc={`能做：${canText(a.can)}`}
+          control={
+            <>
+              <code title={a.key}>{shortKey(a.key)}</code>
+              {editing !== a.name && (
+                <>
+                  <button className="btn" disabled={!!state.running} onClick={() => setEditing(a.name)}>
+                    修改…
+                  </button>
+                  <button className="btn" disabled={!!state.running} onClick={() => setRemoving(a.name)}>
+                    删除…
+                  </button>
+                </>
+              )}
+            </>
+          }
+        >
+          {editing === a.name && <Editor a={a} myKey={myKey} actions={actions} onDone={() => setEditing(null)} />}
+        </SettingRow>
+      ))}
+      <SettingRow
+        title="添加审批人"
+        desc="批准、发布、暂缓这些操作，都用这里登记的 SSH 公钥签名。不能删掉最后一个能批准的人"
+        control={
+          !adding && (
+            <button className="btn" onClick={() => setAdding(true)}>
+              添加…
+            </button>
+          )
+        }
+      >
+        {adding && <AddForm actions={actions} onDone={() => setAdding(false)} />}
+      </SettingRow>
       <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
       {removing && (
         <Confirm
@@ -164,6 +163,6 @@ export default function Approvers({ cfg, myKey, actions }: { cfg: ConfigGet; myK
           }}
         />
       )}
-    </div>
+    </>
   );
 }

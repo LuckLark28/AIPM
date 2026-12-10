@@ -274,7 +274,7 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
         kind: "rolled_back",
         headline: "已经回滚，等你决定",
         lines: ["线上是这次发布之前的版本。查明原因之后再发布一次，或者退回更早的阶段重做。"],
-        actions: [act("regress", "退回……"), act("retry-release", "再发布一次", true)],
+        actions: [act("regress", "退回"), act("retry-release", "再发布一次", true)],
       };
     case "plan_discussion": {
       const r = check?.result ?? null;
@@ -368,9 +368,9 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
       };
     }
     case "paused":
-      return { ...base, kind: "paused", headline: item.title, settings: (item.text ?? "").includes("aipm.yaml"), actions: [act("regress", "退回……"), act("resume", "恢复", true)] };
+      return { ...base, kind: "paused", headline: item.title, settings: (item.text ?? "").includes("aipm.yaml"), actions: [act("regress", "退回"), act("resume", "恢复", true)] };
     case "approved_doc_edited":
-      return { ...base, kind: "paused", headline: item.title, actions: [act("regress", "退回……"), act("resume", "恢复文档后继续", true)] };
+      return { ...base, kind: "paused", headline: item.title, actions: [act("regress", "退回"), act("resume", "恢复文档后继续", true)] };
     case "incident":
       return {
         ...base,

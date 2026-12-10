@@ -19,79 +19,125 @@ export default function ReleaseSheet({ change, sheet, error, events }: { change:
   const checks = lastChecks(events, "deploy");
   const plan = sheet.plan;
   const loss = plan?.rollback?.data_loss;
-  const rows: [string, string | undefined, string[] | undefined][] = [
-    ["发布命令", plan?.deploy?.command, plan?.deploy?.steps],
-    ["发布后检查", plan?.verify?.command, undefined],
-    ["回滚命令", plan?.rollback?.command, plan?.rollback?.steps],
+  const gates = releaseGates(events, plan?.rollback?.rehearsal_command);
+  const commands: { label: string; command: string | undefined; steps?: string[]; when: string }[] = [
+    { label: "发布", command: plan?.deploy?.command, steps: plan?.deploy?.steps, when: "你点“执行发布”、再确认一次之后运行" },
+    { label: "发布后检查", command: plan?.verify?.command, when: "发布之后马上运行；没通过就自动回滚，再来找你" },
+    { label: "回滚", command: plan?.rollback?.command, steps: plan?.rollback?.steps, when: "发布或检查失败时自动运行；上线后也能在“更多操作”里手动回滚" },
   ];
   return (
     <div className="release-sheet">
       <ol className="release-steps" aria-label="发布的步骤">
         {STEPS.map((s, i) => (
           <li key={s} className={i < at ? "done" : i === at ? "now" : undefined} aria-current={i === at ? "step" : undefined}>
-            {i + 1} {s}
+            {i < at ? "✓" : i + 1} {s}
           </li>
         ))}
       </ol>
-      <dl className="release-facts">
-        <div>
-          <dt>要发布的内容</dt>
-          <dd>
-            {sheet.commit ? <code>{sheet.commit}</code> : "—"}
-            {sheet.size && <p className="small muted">改了 {sheet.size.files} 个文件，加 {sheet.size.insertions} 行，删 {sheet.size.deletions} 行。</p>}
-            {sheet.confirmation?.at ? (
-              <p className="small muted">
-                {sheet.confirmation.via === "policy" ? "引擎按策略" : sheet.confirmation.by ?? "—"} 在 {clock(sheet.confirmation.at)} 确认，只对这个提交有效。
-              </p>
-            ) : (
-              <p className="small muted">批准时确认的就是这个提交；分支再有新提交，要重新确认。</p>
-            )}
-          </dd>
-        </div>
-        {plan?.summary && (
-          <div>
-            <dt>发布方案</dt>
-            <dd>{plan.summary}</dd>
-          </div>
-        )}
-        {rows.map(([label, command, steps]) =>
-          command ? (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>
-                <code>{command}</code>
-                {steps?.map((x) => (
-                  <p key={x} className="small muted">
-                    {x}
-                  </p>
-                ))}
-              </dd>
-            </div>
-          ) : null,
-        )}
-        {loss && (
-          <div>
-            <dt>回滚会丢的数据</dt>
-            <dd>{String(loss)}</dd>
-          </div>
-        )}
-        <div>
-          <dt>发布前检查</dt>
-          <dd>{checks ? <span className={checks.passed ? "check-ok" : "check-bad"}>{checksLine(checks)}</span> : "还没有记录"}
-            {releaseGates(events, plan?.rollback?.rehearsal_command).map((g) => (
-              <p key={g.id} className="small">
-                <span className={g.ok ? "check-ok" : "check-bad"}>{g.ok ? "✓" : "✗"}</span> {g.id} {g.name}
-                {g.note && <span className="muted">：{g.note}</span>}
-              </p>
-            ))}
-          </dd>
-        </div>
-        <div>
-          <dt>发布之后</dt>
-          <dd>{sheet.live ? `${sheet.live.at ? clock(String(sheet.live.at)) : "已经"} 发布的，在线上。` : "引擎马上运行发布后检查；没通过就自动回滚，再来找你。通过了进入上线观察。"}</dd>
-        </div>
-      </dl>
       {sheet.problem && <p className="small check-bad">{sheet.problem}</p>}
+      <section className="block">
+        <h3>要发布的内容</h3>
+        <table className="table">
+          <colgroup>
+            <col style={{ width: 116 }} />
+            <col />
+          </colgroup>
+          <tbody>
+            <tr>
+              <th scope="row">提交</th>
+              <td>
+                {sheet.commit ? <code>{sheet.commit}</code> : "—"}
+                {sheet.size && <span className="muted"> · 改了 {sheet.size.files} 个文件，加 {sheet.size.insertions} 行，删 {sheet.size.deletions} 行</span>}
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">确认</th>
+              <td>
+                {sheet.confirmation?.at
+                  ? `${sheet.confirmation.via === "policy" ? "引擎按策略" : sheet.confirmation.by ?? "—"} 在 ${clock(sheet.confirmation.at)} 确认，只对这个提交有效`
+                  : "批准时确认的就是这个提交；分支再有新提交，要重新确认"}
+              </td>
+            </tr>
+            {sheet.live && (
+              <tr>
+                <th scope="row">线上</th>
+                <td>{sheet.live.at ? clock(String(sheet.live.at)) : "已经"} 发布的，在线上</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+      {plan && (
+        <section className="block">
+          <h3>发布方案</h3>
+          {plan.summary && <p className="small muted">{plan.summary}</p>}
+          <table className="table">
+            <colgroup>
+              <col style={{ width: 116 }} />
+              <col />
+              <col style={{ width: "40%" }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">步骤</th>
+                <th scope="col">命令</th>
+                <th scope="col">什么时候运行</th>
+              </tr>
+            </thead>
+            <tbody>
+              {commands.map((c) =>
+                c.command ? (
+                  <tr key={c.label}>
+                    <th scope="row">{c.label}</th>
+                    <td>
+                      <code>{c.command}</code>
+                      {c.steps?.map((x) => (
+                        <p key={x} className="small muted">
+                          {x}
+                        </p>
+                      ))}
+                    </td>
+                    <td className="muted">{c.when}</td>
+                  </tr>
+                ) : null,
+              )}
+              {loss && (
+                <tr>
+                  <th scope="row">回滚会丢</th>
+                  <td colSpan={2} className="tone-warn">
+                    {String(loss)}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </section>
+      )}
+      <section className="block">
+        <h3>
+          发布前检查 <span className={`tiny ${checks ? (checks.passed ? "tone-ok" : "tone-danger") : "muted"}`}>{checks ? checksLine(checks) : "还没有记录"}</span>
+        </h3>
+        {gates.length > 0 && (
+          <table className="table">
+            <colgroup>
+              <col style={{ width: 48 }} />
+              <col style={{ width: "34%" }} />
+              <col style={{ width: 84 }} />
+              <col />
+            </colgroup>
+            <tbody>
+              {gates.map((g) => (
+                <tr key={g.id}>
+                  <th scope="row">{g.id}</th>
+                  <td>{g.name}</td>
+                  <td className={g.ok ? "tone-ok" : "tone-danger"}>{g.ok ? "✓ 通过" : "✗ 没通过"}</td>
+                  <td className="muted">{g.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </div>
   );
 }

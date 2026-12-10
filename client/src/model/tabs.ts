@@ -1,10 +1,15 @@
-// 中栏的标签页：每个打开的需求一个，可以关。只是界面状态，不存到磁盘。
+// 标签页：每个打开的需求一个，可以关。active 是 null 时看的是总览（总览固定在左栏最上面，不占标签）。只是界面状态，不存到磁盘。
+
+/** 做完或停下的需求：一个标签页，里面分三组 */
+export type ArchiveGroup = "live" | "suspended" | "cancelled";
 
 export type TabRef =
   | { kind: "change"; id: string }
   | { kind: "draft"; id: string }
   | { kind: "candidates" }
   | { kind: "candidate"; id: string }
+  | { kind: "archive"; group: ArchiveGroup }
+  | { kind: "history"; id: string }
   | { kind: "settings" }
   | { kind: "item"; key: string };
 
@@ -32,6 +37,10 @@ export function tabKey(ref: TabRef): string {
       return "candidates";
     case "candidate":
       return `candidate:${ref.id}`;
+    case "archive":
+      return "archive";
+    case "history":
+      return `history:${ref.id}`;
     case "settings":
       return "settings";
     case "item":
@@ -39,10 +48,10 @@ export function tabKey(ref: TabRef): string {
   }
 }
 
-/** 打开：已经开着就切过去（保留它的回看状态），没开就加在最后。 */
+/** 打开：已经开着就切过去（保留它的回看状态；列表页换到点的那一组），没开就加在最后。 */
 export function openTab(state: TabsState, ref: TabRef): TabsState {
   const key = tabKey(ref);
-  if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
+  if (state.tabs.some((t) => t.key === key)) return { tabs: ref.kind === "archive" ? state.tabs.map((t) => (t.key === key ? { ...t, ref } : t)) : state.tabs, active: key };
   return { tabs: [...state.tabs, { key, ref, reviewStage: null }], active: key };
 }
 
@@ -58,6 +67,11 @@ export function closeTab(state: TabsState, key: string): TabsState {
 
 export function activateTab(state: TabsState, key: string): TabsState {
   return state.tabs.some((t) => t.key === key) ? { ...state, active: key } : state;
+}
+
+/** 去总览；开着的标签都留着。 */
+export function showOverview(state: TabsState): TabsState {
+  return { ...state, active: null };
 }
 
 export function setReview(state: TabsState, key: string, stage: string | null): TabsState {

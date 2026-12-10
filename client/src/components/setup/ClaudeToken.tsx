@@ -6,7 +6,7 @@ import { EngineFailure, errorText, type EngineApi } from "../../engine/api";
 import type { ClaudeTokenStatus, ConfigGet, ScheduleStatus } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
 import { claudeTokenArgv, claudeTokenView, looksLikeToken, TOKEN_SHAPE } from "../../model/setup";
-import { CheckRow, Confirm, ErrorLine, ResultBox } from "./parts";
+import { Confirm, ErrorLine, ResultBox, SettingRow, Status } from "./parts";
 import SetupToken from "./SetupToken";
 
 const SCOPE = "config:agents.env";
@@ -23,6 +23,7 @@ interface Props {
 
 export default function ClaudeToken({ engine, cfg, command, schedule, actions, onChanged }: Props) {
   const [status, setStatus] = useState<ClaudeTokenStatus | null>(null);
+  const [open, setOpen] = useState(false);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -69,14 +70,25 @@ export default function ClaudeToken({ engine, cfg, command, schedule, actions, o
 
   const v = claudeTokenView(status, cfg, schedule);
   return (
-    <div className="claude-token">
-      <p className="small">
-        <strong>Claude 登录令牌</strong>　macOS 上 AI 会话在隔离里刷新不了钥匙串里的 Claude 登录，要给它一个长期令牌。令牌只存在钥匙串里，不写进任何文件。
-      </p>
-      <ErrorLine text={error} />
-      <CheckRow tone={v.stored.tone} text={v.stored.text} detail={v.stored.detail} />
-      {status?.supported && (
+    <>
+    <SettingRow
+      title="Claude 登录令牌"
+      desc="macOS 上 AI 会话在隔离里刷新不了钥匙串里的 Claude 登录，要给它一个长期令牌。只存在钥匙串里，不写进任何文件，这台电脑上的项目都用它"
+      warn={v.stored.detail}
+      control={
         <>
+          <Status tone={v.stored.tone}>{v.stored.text}</Status>
+          {status?.supported && (
+            <button className="btn" aria-expanded={open} onClick={() => (setOpen(!open), setToken(""))}>
+              {open ? "收起" : status.stored ? "修改…" : "添加…"}
+            </button>
+          )}
+        </>
+      }
+    >
+      <ErrorLine text={error} />
+      {status?.supported && open && (
+        <div className="approver-editor">
           <p className="small muted">运行这条命令，把它给出的令牌粘贴到下面：</p>
           {command && <SetupToken engine={engine} command={command} />}
           <form
@@ -101,14 +113,14 @@ export default function ClaudeToken({ engine, cfg, command, schedule, actions, o
             </button>
             {status.stored && (
               <button className="btn" type="button" disabled={!!busy} onClick={() => setRemoving(true)}>
-                删掉
+                删掉…
               </button>
             )}
           </form>
           {token.trim() !== "" && !looksLikeToken(token) && (
             <p className="small tone-warn">{TOKEN_SHAPE}</p>
           )}
-        </>
+        </div>
       )}
       {busy && (
         <p className="small muted" role="status">
@@ -120,24 +132,26 @@ export default function ClaudeToken({ engine, cfg, command, schedule, actions, o
           {message.text}
         </div>
       )}
-      <CheckRow tone={v.env.tone} text={v.env.text} detail={v.env.detail}>
-        {(v.canAdd || v.canRemove) && (
-          <div className="row-buttons">
-            {v.canAdd && (
-              <button className="btn" disabled={!!state.running} onClick={() => void env("add")}>
-                加进 agents.env
-              </button>
-            )}
-            {v.canRemove && (
-              <button className="link" disabled={!!state.running} onClick={() => void env("remove")}>
-                从 agents.env 去掉
-              </button>
-            )}
-          </div>
-        )}
-      </CheckRow>
-      <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
       {v.schedule && <p className="small tone-warn">{v.schedule}</p>}
+    </SettingRow>
+    <SettingRow
+      title="把令牌交给 AI 会话"
+      desc={v.env.tone === "ok" ? v.env.text : v.env.detail}
+      warn={v.env.tone === "ok" ? v.env.detail : v.env.text}
+      control={
+        v.canAdd ? (
+          <button className="btn" disabled={!!state.running} onClick={() => void env("add")}>
+            加进 agents.env
+          </button>
+        ) : v.canRemove ? (
+          <button className="btn" disabled={!!state.running} onClick={() => void env("remove")}>
+            从 agents.env 去掉
+          </button>
+        ) : null
+      }
+    >
+      <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
+    </SettingRow>
       {removing && (
         <Confirm
           title="删掉钥匙串里的 Claude 登录令牌？"
@@ -152,6 +166,6 @@ export default function ClaudeToken({ engine, cfg, command, schedule, actions, o
           }}
         />
       )}
-    </div>
+    </>
   );
 }

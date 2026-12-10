@@ -16,12 +16,14 @@ describe("左栏分组（真实引擎输出）", () => {
     expect(g.waiting[0].subtitle).toMatch(/^功能方案等你批准 · \d+ (秒|分钟)$/);
     expect(g.waiting[1].subtitle).toMatch(/^需求等你批准/);
     expect(g.waiting[2].subtitle).toMatch(/^AI 有问题问你/);
-    expect(g.waiting[3].title).toBe("1 条新需求建议");
+    expect(g.waiting[3]).toMatchObject({ title: "新需求建议", short: "1 条" });
+    expect(g.waiting[0].short).toMatch(/^功能方案 \d+(秒|分)$/);
+    expect(g.waiting[2].short).toMatch(/^有提问 /);
   });
 
   it("AI 在做：进行中、不在等你处理里", () => {
     expect(ids(g.working)).toEqual(["CHG-0004"]);
-    expect(g.working[0].subtitle).toBe("正在写功能方案");
+    expect(g.working[0]).toMatchObject({ subtitle: "正在写功能方案", short: "写功能方案", tone: "ai" });
   });
 
   it("草稿、已上线、暂缓、废弃", () => {
@@ -62,8 +64,8 @@ describe("左栏分组（边界）", () => {
     };
     const g = buildGroups(box, [], []);
     expect(g.waiting.map((e) => e.ref)).toEqual([{ kind: "item", key: "incident:SIG-9" }, { kind: "candidates" }]);
-    expect(g.waiting[0]).toMatchObject({ title: "事故：首页打不开", subtitle: "事故 · 2 分钟", urgent: true });
-    expect(g.waiting[1].title).toBe("2 条新需求建议");
+    expect(g.waiting[0]).toMatchObject({ title: "事故：首页打不开", subtitle: "事故 · 2 分钟", short: "事故 2分", tone: "bad" });
+    expect(g.waiting[1].short).toBe("2 条");
   });
 
   it("同一个需求有两件事等你：各列一条，列表里的 id 不重复", () => {
@@ -86,5 +88,6 @@ describe("左栏分组（边界）", () => {
       mk({ change_id: "CHG-2", stage: "design", state: "awaiting_approval", rereview: { state: "waiting" } }),
     ], []);
     expect(g.working.map((e) => e.subtitle)).toEqual(["开发中 · 任务完成 1/2", "已签名，审查者在看"]);
+    expect(g.working.map((e) => e.short)).toEqual(["开发 1/2", "重新审查"]);
   });
 });

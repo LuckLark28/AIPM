@@ -1,0 +1,38 @@
+{
+  "since": null,
+  "until": null,
+  "probes": 0,
+  "failed_probes": 0,
+  "availability_percent": null,
+  "availability_excluding_infrastructure_percent": null,
+  "downtime_seconds": {
+    "change": 0.0,
+    "infrastructure": 0.0,
+    "unattributed": 0.0
+  },
+  "incidents": [],
+  "targets": {
+    "availability_percent": 99.5,
+    "recover_minutes": 5,
+    "fix_minutes": 60
+  },
+  "met": {
+    "availability": null,
+    "recovery": null,
+    "fix": null
+  },
+  "fixes": {
+    "target_minutes": 60.0,
+    "items": [],
+    "fixed_in_time": [],
+    "late": [],
+    "handed_to_human": [],
+    "in_progress": [],
+    "infrastructure": [],
+    "met": null
+  },
+  "first_rollback": {
+    "target_minutes": 5,
+    "met": null
+  }
+}

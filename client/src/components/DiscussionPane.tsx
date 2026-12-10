@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DiscussOffer } from "../engine/types";
 import type { DiscussionHandle } from "../hooks/useDiscussion";
 import { isLive, money, roleName } from "../model/discussion";
+import { isMac } from "../platform";
 
 interface Props {
   kind: "change" | "draft" | "candidate";
@@ -66,7 +67,7 @@ export default function DiscussionPane({ kind, target, discussion, offer, focus,
       case "starting":
         return "正在开讨论……";
       case "open":
-        return `讨论开着 · ${roleName(state.opened?.role ?? offer?.role)}${state.spentUsd ? ` · 这次已花 ${money(state.spentUsd)}` : ""}`;
+        return `讨论开着${state.spentUsd ? ` · 这次已花 ${money(state.spentUsd)}` : ""}`;
       case "closing":
         return "正在结束讨论……";
       default:
@@ -74,40 +75,58 @@ export default function DiscussionPane({ kind, target, discussion, offer, focus,
     }
   })();
 
+  const intro = live
+    ? "讨论开着时，批准、回答、交给引擎等要先结束讨论（引擎会拒绝）。"
+    : `第一次发送时开讨论（${target}）。每条消息是一轮 AI 会话，按用量计费，记在${kind === "draft" ? "项目上，交给引擎后转到变更" : kind === "candidate" ? "项目" : "这个需求"}上。`;
+
   return (
-    <section className={readOnly ? "discussion read-only" : "discussion"} aria-label={title}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <h2>{title}</h2>
-        <p className="small muted">{sub}</p>
-        {mock && <p className="small tone-warn">浏览器预览：回放示例项目上存下的一次讨论（假 agent），不是真的 AI，文档不会改。</p>}
+    <section className="discussion" aria-label={title}>
+      <div className="discussion-intro">
+        <p>
+          <b>{title}</b>
+          {readOnly && <span className="tag plain"> 只读</span>}
+        </p>
+        <p>{sub}</p>
+        {mock && <p className="tone-warn">浏览器预览：回放示例项目上存下的一次讨论（假 agent），不是真的 AI，文档不会改。</p>}
       </div>
 
-      {state.entries.length > 0 && (
-        <ol className="chat" ref={list} aria-live="polite">
-          {state.entries.map((e) => (
-            <li key={e.key} className={`bubble ${e.who}${e.pending ? " pending" : ""}`}>
-              {e.text}
-              {e.pending && <span className="sr-only">（还没发出）</span>}
-            </li>
-          ))}
-          {state.running && (
-            <li className="bubble note" role="status">
-              AI 正在回答……
-            </li>
-          )}
-        </ol>
-      )}
+      <ol className="chat" ref={list} aria-live="polite">
+        {state.entries.map((e) => (
+          <li key={e.key} className={`bubble ${e.who}${e.pending ? " pending" : ""}`}>
+            {e.text}
+            {e.pending && <span className="sr-only">（还没发出）</span>}
+          </li>
+        ))}
+        {state.running && (
+          <li className="bubble note" role="status">
+            AI 正在回答……
+          </li>
+        )}
+      </ol>
 
       {blocked ? (
-        <p className="small muted">讨论暂时开不了：{blocked}</p>
+        <p className="composer small muted">讨论暂时开不了：{blocked}</p>
       ) : (
-        <>
-          <label className="field">
-            <span className="small">说说你的想法</span>
+        <div className="composer">
+          <div className="composer-row">
+            {status && <span className="who">{status}</span>}
+            {!live && state.entries.length > 0 && (
+              <label className="who" title="新开一个会话：AI 不记得之前聊过的（第一条消息便宜一些）">
+                <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> 不接着上次的会话
+              </label>
+            )}
+            {live && state.status !== "closing" && (
+              <button className="btn" onClick={() => void discussion.end()} title="结束之后才能批准、回答、交给引擎">
+                结束讨论
+              </button>
+            )}
+          </div>
+          <div className="composer-box">
             <textarea
               ref={input}
               rows={3}
               value={text}
+              aria-label="说说你的想法"
               placeholder={placeholder}
               disabled={state.status === "closing" || state.status === "starting"}
               onChange={(e) => setText(e.target.value)}
@@ -118,38 +137,20 @@ export default function DiscussionPane({ kind, target, discussion, offer, focus,
                 }
               }}
             />
-          </label>
-          <div className="discussion-actions">
-            <div className="facts small">
-              {status && <span className="muted">{status}</span>}
-              {!live && state.entries.length > 0 && (
-                <label className="small muted" title="新开一个会话：AI 不记得之前聊过的（第一条消息便宜一些）">
-                  <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> 不接着上次的会话
-                </label>
-              )}
-            </div>
-            <div className="actions">
+            <div className="composer-row">
+              <span className="who ellipsis">{roleName(state.opened?.role ?? offer?.role)}</span>
               {state.running && (
                 <button className="btn" onClick={() => void discussion.interrupt()}>
                   停下这一轮
                 </button>
               )}
-              {live && state.status !== "closing" && (
-                <button className="btn" onClick={() => void discussion.end()} title="结束之后才能批准、回答、交给引擎">
-                  结束讨论
-                </button>
-              )}
-              <button className="btn primary" disabled={!text.trim() || state.status === "closing" || state.status === "starting"} onClick={() => void send()}>
-                发送
+              <button className="btn" disabled={!text.trim() || state.status === "closing" || state.status === "starting"} onClick={() => void send()}>
+                发送 {isMac ? "⌘↩" : "Ctrl+↩"}
               </button>
             </div>
           </div>
-          <p className="small muted">
-            {live
-              ? "讨论开着时，批准、回答、交给引擎等要先结束讨论（引擎会拒绝）。⌘↩ 发送。"
-              : `第一次发送时开讨论（${target}）。每条消息是一轮 AI 会话，按用量计费，记在${kind === "draft" ? "项目上，交给引擎后转到变更" : kind === "candidate" ? "项目" : "这个需求"}上。`}
-          </p>
-        </>
+          <p className="tiny muted">{intro}</p>
+        </div>
       )}
     </section>
   );

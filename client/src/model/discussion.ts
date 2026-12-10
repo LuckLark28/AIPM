@@ -57,6 +57,10 @@ const ROLE: Record<string, string> = {
   designer: "功能方案",
   architect: "技术方案",
   releaser: "发布",
+  dev: "开发",
+  test: "测试",
+  e2e: "端到端测试",
+  reviewer: "审查",
 };
 
 export function roleName(role: string | null | undefined): string {

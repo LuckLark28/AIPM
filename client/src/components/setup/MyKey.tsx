@@ -6,7 +6,7 @@ import { errorText, type EngineApi } from "../../engine/api";
 import type { ConfigGet, DoctorSigning, KeyInfo, SigningKeyInfo } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
 import { approverWithKey, canText, isApproverName, keySourceText, setupArgv, signingLine } from "../../model/setup";
-import { CheckRow, ErrorLine, ResultBox } from "./parts";
+import { ErrorLine, ResultBox, SettingRow, Status } from "./parts";
 
 const SCOPE = "config:my-key";
 /** 工作台自己的密钥的文件名（core/src/identity.rs 的 KEY_FILE） */
@@ -25,9 +25,12 @@ interface Props {
   keyInfo: SigningKeyInfo | null;
   actions: Actions;
   onChanged: () => void;
+  onRecheck: () => void;
 }
 
-export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChanged }: Props) {
+export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChanged, onRecheck }: Props) {
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const open = toggled ?? keyInfo?.source === "none"; // 还没选过的直接展开
   const [path, setPath] = useState("");
   const [picked, setPicked] = useState<KeyInfo | null>(null);
   const [name, setName] = useState("");
@@ -101,17 +104,32 @@ export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChange
   const line = signingLine(signing, keyInfo);
   const inUse = picked && keyInfo?.stored === picked.key_path;
   return (
-    <div className="my-key">
-      <CheckRow tone={line.tone} text={line.text} detail={line.detail} />
+    <SettingRow
+      title="签名密钥"
+      desc={line.detail && line.detail !== keyInfo?.path ? line.detail : keyInfo?.path ? keySourceText(keyInfo) : null}
+      control={
+        <>
+          <Status tone={line.tone}>{line.text}</Status>
+          <button className="btn" onClick={onRecheck}>
+            重新检查
+          </button>
+          <button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "收起" : "修改…"}
+          </button>
+        </>
+      }
+    >
       {keyInfo?.path && (
         <p className="small muted">
-          现在用的：<code>{keyInfo.path}</code>（{keySourceText(keyInfo)}）
+          现在用的：<code>{keyInfo.path}</code>
         </p>
       )}
       {keyInfo?.path?.endsWith(`/${WORKBENCH_KEY}`) && (
         <p className="small muted">这把是工作台生成的，没有口令：以你的身份运行的别的程序也能读到它。介意的话，换成一把有口令、放在 ssh-agent 里的密钥。</p>
       )}
       {overridden && keyInfo?.stored && <p className="small tone-warn">设置里选的 {keyInfo.stored} 现在不生效：环境变量优先。</p>}
+      {open && (
+        <div className="approver-editor">
       <div className="key-picker">
         <input
           className="text-input"
@@ -159,7 +177,6 @@ export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChange
           ) : null}
         </div>
       )}
-      <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
       {keyInfo?.stored && (
         <div className="row-buttons">
           <button className="link" disabled={saving} onClick={() => void forget()}>
@@ -167,6 +184,9 @@ export default function MyKey({ engine, cfg, signing, keyInfo, actions, onChange
           </button>
         </div>
       )}
-    </div>
+        </div>
+      )}
+      <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
+    </SettingRow>
   );
 }

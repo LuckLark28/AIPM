@@ -1,4 +1,4 @@
-// 一个需求的标签页：标题、更多操作、阶段进度条、“现在要你做的事”、待定问题、当前阶段（或回看的阶段）的文档。
+// 一个需求的标签页：标题行、更多操作、阶段条、操作栏（这几样固定在上面），下面滚的是要你做的事的内容、待定问题、当前阶段（或回看的阶段）的文档。
 // 按钮运行的命令见 model/actions.ts；能不能做由引擎判断，拒绝时卡片上显示它的原话。
 import { useEffect, useState } from "react";
 import { EngineFailure, engineSays, type EngineApi } from "../engine/api";
@@ -11,17 +11,20 @@ import { argv, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, type Ac
 import { buildCards, filesToAllow, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
 import { docName, docPath } from "../model/docs";
 import { DOC_TITLES, inReview, stageName } from "../model/labels";
+import { cardOptions } from "../model/options";
 import { clickStage, stageBar } from "../model/stages";
 import { clock } from "../model/time";
-import ActionCard from "./ActionCard";
 import Dialog from "./Dialog";
 import DocView from "./DocView";
 import Evaluation from "./Evaluation";
-import MoreMenu, { laterItem, type MenuItem } from "./MoreMenu";
+import MoreMenu, { type MenuItem } from "./MoreMenu";
 import OpenQuestions from "./OpenQuestions";
+import PageHead from "./PageHead";
+import Progress from "./Progress";
 import ReleaseSheet from "./ReleaseSheet";
 import ReviewNotes from "./ReviewNotes";
 import StageBar from "./StageBar";
+import { ActionBar, TaskBody } from "./Task";
 
 interface Props {
   engine: EngineApi;
@@ -36,12 +39,20 @@ interface Props {
   /** 这个需求的讨论（右栏）；AI 在讨论里改过的地方在文档里标出来 */
   discussion: DiscussionHandle;
   onDiscuss: () => void;
+  onHistory: () => void;
   onSettings: () => void;
   /** 从左栏点了哪一件事：滚到它的卡片（n 变了就再滚一次） */
   focus: { item: string; n: number } | null;
 }
 
+const barId = (key: string) => `bar-${key}`;
 const cardId = (key: string) => `card-${key}`;
+
+function scrollTo(id: string, block: ScrollLogicalPosition = "start"): boolean {
+  const el = document.getElementById(id);
+  el?.scrollIntoView({ behavior: "smooth", block });
+  return !!el;
+}
 const RELEASE_KINDS = ["release_approval", "awaiting_release", "rolled_back"];
 
 /** 回答待定问题只在需求、功能方案等审批时可以（引擎的 open-question 只管 intent.md、spec.md）。 */
@@ -73,7 +84,7 @@ function useCheck(engine: EngineApi, project: string, id: string, key: string | 
   return state;
 }
 
-export default function ChangeView({ engine, project, change, items, events, reviewing, version, actions, onReview, discussion, onDiscuss, onSettings, focus }: Props) {
+export default function ChangeView({ engine, project, change, items, events, reviewing, version, actions, onReview, discussion, onDiscuss, onHistory, onSettings, focus }: Props) {
   const id = change.change_id;
   const scope = actions.state(id);
   const [nonce, setNonce] = useState(0);
@@ -81,10 +92,13 @@ export default function ChangeView({ engine, project, change, items, events, rev
   const [releaseCheck, setReleaseCheck] = useState(0); // 点了几次“重新检查”（发布前检查不自动运行）
   const [last, setLast] = useState<string | null>(null); // 上一次操作的是哪一件事：结果写在它的卡片上
   const [showReview, setShowReview] = useState(false);
+  const [answers, setAnswers] = useState<Record<string, string>>({}); // 每个问题写了一半的回答
 
   // 做完一次操作（不论成败）之后重新检查、重新读待定问题
   useEffect(() => {
     if (scope.result) setNonce((n) => n + 1);
+    if (scope.result?.tone === "ok" && last) setAnswers((a) => ({ ...a, [last]: "" })); // 发出去了，清掉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope.result]);
 
   const bar = stageBar(change);
@@ -126,11 +140,13 @@ export default function ChangeView({ engine, project, change, items, events, rev
     `${id}:${reviewKind}`,
   );
 
-  // 左栏点了同一个需求的另一件事：滚到它的卡片
+  // 左栏点了同一个需求的另一件事：滚到它的操作栏和内容
   const focusItem = focus?.item;
   const focusN = focus?.n;
   useEffect(() => {
-    if (focusItem) document.getElementById(cardId(focusItem))?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!focusItem) return;
+    scrollTo(cardId(focusItem));
+    document.getElementById(barId(focusItem))?.scrollIntoView({ block: "nearest" });
   }, [focusItem, focusN]);
 
   const approval = [...(change.approvals ?? [])].reverse().find((a) => a.stage === shown && a.decision === "approved");
@@ -189,25 +205,26 @@ export default function ChangeView({ engine, project, change, items, events, rev
       disabled: lastDone ? null : "还没有做完的阶段",
       onSelect: () => lastDone && onReview(lastDone.stage),
     },
-    laterItem("history", "流转历史", "谁在什么时候做了什么"),
+    { key: "history", label: "流转历史", note: "谁在什么时候做了什么", disabled: null, onSelect: onHistory },
     ...(wantSheet
-      ? [{ key: "rollback", label: "手动回滚", note: "线上回到这次发布之前的版本", danger: true, disabled: rollbackBlocked(change, sheet), onSelect: () => open("rollback") }]
+      ? [{ key: "rollback", label: "手动回滚…", note: "线上回到这次发布之前的版本", divide: true, disabled: rollbackBlocked(change, sheet), onSelect: () => open("rollback") }]
       : []),
     {
       key: "suspend",
-      label: "暂缓",
+      label: "暂缓…",
+      divide: !wantSheet,
       note: "先停住，以后可以恢复",
       disabled: ended ?? (change.suspended ? "已经暂缓了" : null),
       onSelect: () => open("suspend"),
     },
     {
       key: "regress",
-      label: "退回到更早的阶段",
+      label: "退回到更早的阶段…",
       note: "重做，之后的批准作废",
       disabled: ended ?? (regressTargets(change).length ? null : "没有更早的阶段可以退回"),
       onSelect: () => open("regress"),
     },
-    { key: "cancel", label: "废弃", note: "不做了，分支留作记录", danger: true, disabled: ended, onSelect: () => open("cancel") },
+    { key: "cancel", label: "废弃…", note: "不做了，分支留作记录", divide: true, disabled: ended, onSelect: () => open("cancel") },
   ];
 
   let note = "AI 起草";
@@ -216,75 +233,96 @@ export default function ChangeView({ engine, project, change, items, events, rev
   else if (!reviewing && change.state === "awaiting_approval") note = "AI 起草，等你批准";
   else if (!reviewing && change.state === "in_progress") note = inReview(change) ? "AI 写好了，正在独立审查" : "AI 正在写";
 
+  const several = cards.length > 1;
+  const owner = last && cards.some((c) => c.item?.key === last) ? last : null;
+  const keyOf = (card: CardModel) => card.item?.key ?? card.kind;
+  // 上一次的结果写在那件事的内容里；那件事已经处理完了，就写在最前面的内容里
+  const scopeOf = (card: CardModel, i: number) => ((owner ? owner === card.item?.key : i === 0) ? scope : { ...scope, result: null });
+
   return (
     <>
-      <header className="page-head">
-        <div className="row">
-          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-            <h1>{change.title}</h1>
-            <p className="small muted">
-              {id} · 通道 {change.lane}（引擎判定）
-            </p>
-          </div>
-          <MoreMenu items={menu} disabled={busy ? `正在${scope.running}` : null} />
-        </div>
-        <StageBar items={bar} reviewing={reviewing} onClick={(s) => onReview(clickStage(bar, s, reviewing))} />
-      </header>
+      <PageHead title={change.title} lane={change.lane} meta={id}>
+        <MoreMenu items={menu} disabled={busy ? `正在${scope.running}` : null} />
+      </PageHead>
+      <StageBar items={bar} reviewing={reviewing} onClick={(s) => onReview(clickStage(bar, s, reviewing))} />
 
       {reviewing ? (
-        <section className="review-banner" aria-label="正在回看">
-          <p>
-            <span style={{ fontWeight: 700 }}>正在回看{DOC_TITLES[reviewing] ?? stageName(reviewing)}</span>
-            <span className="muted">
-              {" "}
-              · {approval ? `${clock(approval.at)} 已批准，` : ""}只读。现在的阶段是{stageName(change.stage)}，{current?.note}。
+        <section className="action-bar calm" aria-label="正在回看">
+          <p className="what">
+            <strong>正在回看{DOC_TITLES[reviewing] ?? stageName(reviewing)}</strong>
+            <span className="muted small">
+              {approval ? `${clock(approval.at)} 已批准，` : ""}只读。现在的阶段是{stageName(change.stage)}，{current?.note}。
             </span>
           </p>
-          <button className="btn" onClick={() => onReview(null)}>
-            回到{stageName(change.stage)}
-          </button>
+          <div className="actions">
+            <button className="btn" onClick={() => onReview(null)}>
+              回到{stageName(change.stage)}
+            </button>
+          </div>
         </section>
       ) : (
-        cards.map((card, i) => {
-          const key = card.item?.key ?? card.kind;
-          const owner = last && cards.some((c) => c.item?.key === last) ? last : null;
-          const showResult = owner ? owner === card.item?.key : i === 0; // 那件事已经处理完了：结果写在最前面的卡片上
-          const recheck =
-            card.kind === "approval" || card.kind === "plan_discussion" ? () => setNonce((n) => n + 1) : card.kind === "release_approval" ? () => setReleaseCheck((n) => n + 1) : undefined;
-          const showSheet = RELEASE_KINDS.includes(card.kind);
-          return (
-            <ActionCard
-              key={key}
-              id={cardId(key)}
-              card={card}
-              several={cards.length > 1}
-              commands={card.item?.commands}
-              scope={showResult ? scope : { ...scope, result: null }}
-              onAction={(action, text) => onAction(card, action, text)}
-              onDismiss={() => actions.dismiss(id)}
-              onRecheck={recheck}
-              onJumpToQuestions={() => document.getElementById("open-questions")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              onShowReview={() => setShowReview(true)}
-              onDiscuss={onDiscuss}
-              onSettings={onSettings}
-              discussing={change.discussion != null && card.needsYou}
-            >
-              {showSheet ? (
-                <ReleaseSheet change={change} sheet={sheet} error={sheetRead.error ? engineSays(sheetRead.error) : null} events={events} />
-              ) : card.kind === "evaluation" ? (
-                <Evaluation criteria={card.item?.detail?.all ?? card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
-              ) : showReview && card.reviewKind ? (
-                <ReviewNotes review={review.value} error={review.error ? engineSays(review.error) : null} onClose={() => setShowReview(false)} />
-              ) : null}
-            </ActionCard>
-          );
-        })
+        <div className="action-bars">
+          {cards.map((card, i) => {
+            const key = keyOf(card);
+            return (
+              <ActionBar
+                key={key}
+                id={barId(key)}
+                card={card}
+                options={cardOptions(card, change)}
+                scope={scopeOf(card, i)}
+                answer={answers[key]}
+                onAction={(action, text) => onAction(card, action, text)}
+                onRecheck={card.kind === "approval" || card.kind === "plan_discussion" ? () => setNonce((n) => n + 1) : card.kind === "release_approval" ? () => setReleaseCheck((n) => n + 1) : undefined}
+                onJumpToQuestions={() => scrollTo("open-questions")}
+                onShowReview={() => {
+                  setShowReview(true);
+                  scrollTo(cardId(key));
+                }}
+                onDiscuss={onDiscuss}
+                onSettings={onSettings}
+                onJump={several ? () => scrollTo(cardId(key)) : undefined}
+              />
+            );
+          })}
+        </div>
       )}
+
+      <div className="page-body">
+        {!reviewing &&
+          cards.map((card, i) => {
+            const key = keyOf(card);
+            return (
+              <TaskBody
+                key={key}
+                id={cardId(key)}
+                card={card}
+                several={several}
+                options={cardOptions(card, change)}
+                onAction={(action, text) => onAction(card, action, text)}
+                scope={scopeOf(card, i)}
+                answer={answers[key]}
+                onAnswer={(t) => setAnswers((a) => ({ ...a, [key]: t }))}
+                onDismiss={() => actions.dismiss(id)}
+                discussing={change.discussion != null && card.needsYou}
+              >
+                {RELEASE_KINDS.includes(card.kind) ? (
+                  <ReleaseSheet change={change} sheet={sheet} error={sheetRead.error ? engineSays(sheetRead.error) : null} events={events} />
+                ) : card.kind === "evaluation" ? (
+                  <Evaluation criteria={card.item?.detail?.all ?? card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
+                ) : showReview && card.reviewKind ? (
+                  <ReviewNotes review={review.value} error={review.error ? engineSays(review.error) : null} onClose={() => setShowReview(false)} />
+                ) : null}
+              </TaskBody>
+            );
+          })}
 
       {!reviewing && questions.value && (
         <OpenQuestions list={questions.value} docs={change.docs?.files?.[change.stage] ?? []} busy={scope.running} onResolve={resolve} />
       )}
       {!reviewing && questions.error != null && <p className="small check-bad">读不了待定问题：{engineSays(questions.error)}</p>}
+
+      {(shown === "develop" || shown === "deploy" || shown === "maintain") && <Progress change={change} stage={shown} />}
 
       {file ? (
         <DocView
@@ -297,8 +335,10 @@ export default function ChangeView({ engine, project, change, items, events, rev
           missing={path ? undefined : `工作区已经收掉了，文档只在变更分支${change.branch ? ` ${change.branch} ` : ""}上。`}
         />
       ) : (
-        <div className="placeholder">{stageName(shown)}阶段没有单独的文档。{shown === "develop" ? "开发的进展（任务、测试、审查）在后面的批次显示。" : ""}</div>
+        shown !== "develop" && shown !== "maintain" && <p className="placeholder">{stageName(shown)}阶段没有单独的文档。</p>
       )}
+
+      </div>
 
       {dialog && (
         <Dialog

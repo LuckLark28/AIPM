@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CheckOutput, InboxItem } from "../engine/types";
 import { argv } from "./actions";
 import { buildCard, buildCards, buildItemCard, filesToAllow, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
+import { barActions, cardOptions } from "./options";
 import { change, checkOf, historyOf, inbox, liveSheet } from "./fixtures";
 
 const approval = inbox.items.find((i) => i.change_id === "CHG-0002")!;
@@ -131,10 +132,28 @@ describe("现在要你做的事：别的事项", () => {
   it("交给人的暂停：退回和恢复", () => {
     const item: InboxItem = { ...approval, type: "paused", title: "V7：同一个测试修了 3 次没通过", text: "TS-04 没通过" };
     expect(buildCard(change("CHG-0002"), [item]).actions.map((a) => [a.id, a.label])).toEqual([
-      ["regress", "退回……"],
+      ["regress", "退回"],
       ["resume", "恢复"],
     ]);
     expect(buildCard(change("CHG-0002"), [{ ...item, type: "approved_doc_edited" }]).actions[1].label).toBe("恢复文档后继续");
+  });
+
+  it("暂停、争议：办法、会怎样、按钮一行一条，操作栏不重复；修改请求只说明", () => {
+    const c = change("CHG-0002");
+    const of = (type: string, detail = {}) => buildCard(c, [{ ...approval, type, detail }]);
+    const paused = of("paused");
+    const o = cardOptions(paused, c)!;
+    expect(o.rows.map((r) => [r.name, r.action?.id])).toEqual([["退回到更早的阶段", "regress"], ["让 AI 接着做", "resume"], ["不做了", "cancel"]]);
+    expect(o.rows.every((r) => r.after.length > 0)).toBe(true);
+    expect(barActions(paused, o)).toEqual([]);
+    const dispute = of("test_dispute", { cr_id: "CR-002", disputed_test: "TS-04" });
+    expect(cardOptions(dispute, c)!.rows.map((r) => r.action?.id)).toEqual(["spec-ambiguous", "test-wrong", "code-wrong"]);
+    expect(cardOptions(dispute, c)!.rows[2].after).toContain("TS-04");
+    const cr = of("change_request", { cr_id: "CR-001", target: "spec" });
+    const co = cardOptions(cr, c)!;
+    expect(co.rows.map((r) => [r.name, r.action])).toEqual([["同意修改", null], ["不同意", null]]);
+    expect(barActions(cr, co).map((a) => a.id)).toEqual(["cr-reject", "cr-accept"]);
+    expect(cardOptions(of("approval"), c)).toBeNull();
   });
 
   it("项目级的问题也能回答", () => {

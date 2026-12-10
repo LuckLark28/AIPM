@@ -29,11 +29,11 @@ export function ErrorLine({ text }: { text: string | null | undefined }) {
 
 const Mark = ({ tone }: { tone: Tone }) =>
   tone === "ok" ? (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#1A7F47" strokeWidth="2" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <path d="M3 8.5l3.2 3.2L13 5" />
     </svg>
   ) : (
-    <span aria-hidden="true" className={`dot ${tone === "danger" ? "off" : tone === "warn" ? "warn" : "idle"}`} />
+    <span aria-hidden="true" className={`dot ${tone === "danger" ? "bad" : tone === "warn" ? "warn" : ""}`} />
   );
 
 export function CheckRow({ tone, text, detail, children }: { tone: Tone; text: string; detail?: string | null; children?: ReactNode }) {
@@ -48,6 +48,31 @@ export function CheckRow({ tone, text, detail, children }: { tone: Tone; text: s
     </div>
   );
 }
+
+/** 设置页的一行：左边标题和说明，右边控件；展开编辑、结果这些放在下面一整行。 */
+export function SettingRow({ title, desc, warn, control, children }: { title: ReactNode; desc?: ReactNode; warn?: ReactNode; control?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-main">
+        <div className="set-text">
+          <h3>{title}</h3>
+          {desc && <p>{desc}</p>}
+          {warn && <p className="tone-warn">{warn}</p>}
+        </div>
+        {control && <div className="set-control">{control}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** 右边的状态：几个字，颜色和检查结果一样 */
+export const Status = ({ tone, children }: { tone: Tone; children: ReactNode }) => (
+  <span className={`set-status tone-${tone}`}>
+    {tone === "ok" ? "✓ " : ""}
+    {children}
+  </span>
+);
 
 /** 确认框：标题、说明、内容；Esc 或“取消”关掉。 */
 export function Confirm({ title, lines, confirm, danger, busy, onConfirm, onCancel, children }: {

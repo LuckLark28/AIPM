@@ -4,7 +4,7 @@
 import type { ConfigGet, DoctorIsolation, OnboardShow } from "../../engine/types";
 import type { Actions, ScopeState } from "../../hooks/useActions";
 import { isolationArgv, isolationView, ISOLATION_RECOMMENDED, isolationLine } from "../../model/setup";
-import { CheckRow, ResultBox } from "./parts";
+import { ResultBox, SettingRow, Status } from "./parts";
 
 const SCOPE = "config:isolation";
 
@@ -35,53 +35,75 @@ export default function IsolationSwitches({ cfg, actions, onChanged, isolation, 
   }
 
   const iso = isolation ? isolationLine(isolation) : null;
+  const checked = iso ? { tone: iso.tone, text: iso.text } : auto?.ok != null ? { tone: auto.ok ? ("ok" as const) : ("warn" as const), text: auto.ok ? "通过" : "没通过" } : null;
+  const lines = iso ? [...iso.lines, ...(isolation?.claude_sandbox ?? [])] : auto?.ok != null ? auto.lines : [];
   return (
-    <div className="isolation-switches">
+    <>
       {!v.supported && <p className="small tone-warn">引擎版本太旧，读不到隔离的配置（config get 里没有 isolation.mode）。</p>}
-      <CheckRow tone={v.mode.tone} text={v.mode.text} detail={v.mode.detail}>
-        <div className="row-buttons">
-          {(["required", "warn"] as const).map((m) => (
-            <button key={m} className={v.mode.value === m ? "btn primary" : "btn"} disabled={busy || v.mode.value === m || !v.supported} onClick={() => void set([isolationArgv.mode(m)], m === "required" ? "打开隔离" : "改成用不上时照常运行")}>
-              {m === "required" ? "用不上就不运行（推荐）" : "用不上也照常运行"}
-            </button>
-          ))}
-        </div>
-      </CheckRow>
-      <CheckRow tone={v.replace.tone} text={v.replace.text} detail={v.replace.detail}>
-        <div className="row-buttons">
-          {([true, false] as const).map((b) => (
-            <button key={String(b)} className={v.replace.value === b ? "btn primary" : "btn"} disabled={busy || v.replace.value === b || !v.supported} onClick={() => void set([isolationArgv.replace(b)], b ? "由引擎的隔离代替" : "保留 Claude Code 自己的沙箱")}>
-              {b ? "由引擎的隔离代替（推荐）" : "不代替"}
-            </button>
-          ))}
-        </div>
-      </CheckRow>
+      <SettingRow
+        title="隔离用不上时"
+        desc={v.mode.tone === "ok" ? v.mode.text : v.mode.detail}
+        warn={v.mode.tone === "ok" ? (v.mode.detail === "isolation.mode" ? null : v.mode.detail) : v.mode.text}
+        control={
+          <select
+            className="select"
+            aria-label="隔离用不上时"
+            value={v.mode.value ?? ""}
+            disabled={busy || !v.supported}
+            onChange={(e) => {
+              const m = e.target.value as "required" | "warn";
+              void set([isolationArgv.mode(m)], m === "required" ? "打开隔离" : "改成用不上时照常运行");
+            }}
+          >
+            {v.mode.value == null && <option value="">没有隔离</option>}
+            <option value="required">不运行（推荐）</option>
+            <option value="warn">照常运行</option>
+          </select>
+        }
+      />
+      <SettingRow
+        title="代替 Claude Code 自己的命令沙箱"
+        desc={v.replace.tone === "ok" ? v.replace.text : v.replace.detail}
+        warn={v.replace.tone === "ok" ? (v.replace.detail?.startsWith("isolation.") ? null : v.replace.detail) : v.replace.text}
+        control={
+          <button
+            className="switch"
+            role="switch"
+            aria-checked={v.replace.value === true}
+            aria-label="代替 Claude Code 自己的命令沙箱"
+            disabled={busy || !v.supported}
+            onClick={() => void set([isolationArgv.replace(v.replace.value !== true)], v.replace.value !== true ? "由引擎的隔离代替" : "保留 Claude Code 自己的沙箱")}
+          />
+        }
+      />
       {v.supported && !v.recommended && (
-        <div className="row-buttons">
-          <button className="btn primary" disabled={busy} onClick={() => void set(v.toRecommended, "按推荐设置")}>
-            按推荐设置（{ISOLATION_RECOMMENDED}）
-          </button>
-        </div>
+        <SettingRow
+          title="改回推荐的设置"
+          desc={ISOLATION_RECOMMENDED}
+          control={
+            <button className="btn primary" disabled={busy} onClick={() => void set(v.toRecommended, "按推荐设置")}>
+              按推荐设置
+            </button>
+          }
+        />
       )}
       <ResultBox scope={state} onDismiss={() => actions.dismiss(SCOPE)} />
-      {iso ? (
-        <CheckRow tone={iso.tone} text={iso.text} detail={iso.detail}>
-          <Lines of={[...iso.lines, ...(isolation?.claude_sandbox ?? [])]} />
-        </CheckRow>
-      ) : auto?.ok != null ? (
-        <CheckRow tone={auto.ok ? "ok" : "warn"} text={auto.ok ? "隔离自检通过" : "隔离自检没通过"} detail="初始化时自动检查的">
-          <Lines of={auto.lines} />
-        </CheckRow>
-      ) : (
-        <p className="small muted">隔离自检：真的在隔离里试一遍，看这台电脑上用不用得上。初始化时会自动跑一次。</p>
-      )}
-      {!isolation && selftest.result && <ResultBox scope={selftest} onDismiss={onDismissSelftest} />}
-      <div className="row-buttons">
-        <button className="btn" disabled={!!selftest.running} onClick={onSelftest}>
-          {selftest.running ? "正在运行隔离自检……（可能要一分钟）" : iso || auto?.ok != null ? "重新运行隔离自检" : "运行隔离自检"}
-        </button>
-      </div>
-    </div>
+      <SettingRow
+        title="隔离自检"
+        desc={`真的在隔离里试一遍，看这台电脑上用不用得上。${iso ? iso.detail ?? "" : auto?.ok != null ? "上次是初始化时自动检查的。" : "初始化时会自动跑一次。"}`}
+        control={
+          <>
+            {checked && <Status tone={checked.tone}>{checked.text}</Status>}
+            <button className="btn" disabled={!!selftest.running} title="可能要一分钟" onClick={onSelftest}>
+              {selftest.running ? "正在检查……" : checked ? "重新检查" : "检查"}
+            </button>
+          </>
+        }
+      >
+        <Lines of={lines} />
+        {!isolation && selftest.result && <ResultBox scope={selftest} onDismiss={onDismissSelftest} />}
+      </SettingRow>
+    </>
   );
 }
 

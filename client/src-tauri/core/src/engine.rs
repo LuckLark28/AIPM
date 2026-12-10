@@ -41,7 +41,7 @@ pub struct EngineCommand {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct EngineError {
-    /// not_allowed（不在白名单里）、bad_project、config、spawn、timeout、exit（退出码表示出错）、bad_output（不是 JSON）
+    /// not_allowed（不在白名单里）、bad_project、missing_project（项目目录确实不存在）、config、spawn、timeout、exit（退出码表示出错）、bad_output（不是 JSON）
     pub kind: String,
     pub message: String,
     pub exit_code: Option<i32>,
@@ -253,6 +253,26 @@ const READ_ONLY: &[Rule] = &[
         path: &["history"],
         positional: None,
         opts: &[CHG_OPT],
+        no_is_answer: false,
+    },
+    // 总览的系统健康（第 6 节）：流程指标、会话和费用、可用率和事故。三条都只读记录再汇总（metrics.gather、agents.stats、health.report）；
+    // health check（会判定事故、自动回滚）不在这里
+    Rule {
+        path: &["metrics"],
+        positional: None,
+        opts: &[],
+        no_is_answer: false,
+    },
+    Rule {
+        path: &["stats"],
+        positional: None,
+        opts: &[],
+        no_is_answer: false,
+    },
+    Rule {
+        path: &["health", "report"],
+        positional: None,
+        opts: &[],
         no_is_answer: false,
     },
     Rule {
@@ -934,8 +954,14 @@ pub fn check_project(project: &str) -> Result<PathBuf, EngineError> {
     if !p.is_absolute() {
         return Err(EngineError::new("bad_project", format!("项目路径要是绝对路径：{project}")));
     }
-    if !p.is_dir() {
-        return Err(EngineError::new("bad_project", format!("找不到项目目录：{project}")));
+    // 只有系统明确说不存在才算找不到；没有权限、不是目录是别的原因
+    match std::fs::metadata(p) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(EngineError::new("bad_project", format!("不是目录：{project}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(EngineError::new("missing_project", format!("找不到项目目录：{project}")))
+        }
+        Err(e) => return Err(EngineError::new("bad_project", format!("读不了项目目录 {project}：{e}"))),
     }
     Ok(p.to_path_buf())
 }
@@ -1154,6 +1180,9 @@ mod tests {
             check_args(&s(&["history", "--change", "CHG-0012"])).unwrap(),
             s(&["history", "--change", "CHG-0012", "--json"])
         );
+        assert_eq!(check_args(&s(&["metrics"])).unwrap(), s(&["metrics", "--json"]));
+        assert_eq!(check_args(&s(&["stats"])).unwrap(), s(&["stats", "--json"]));
+        assert_eq!(check_args(&s(&["health", "report"])).unwrap(), s(&["health", "report", "--json"]));
         assert_eq!(check_args(&s(&["draft", "list"])).unwrap(), s(&["draft", "list", "--json"]));
         assert_eq!(check_args(&s(&["draft", "show", "D-0001"])).unwrap(), s(&["draft", "show", "D-0001", "--json"]));
         assert_eq!(check_args(&s(&["draft", "check", "D-0012"])).unwrap(), s(&["draft", "check", "D-0012", "--json"]));
@@ -1275,6 +1304,9 @@ mod tests {
             vec!["draft"],
             vec!["new", "--title", "x"],
             vec!["dispatch"],
+            vec!["health"],
+            vec!["health", "check"],
+            vec!["monitor", "run"],
             vec!["deploy", "run"],
             vec!["config", "set", "x", "y"],
             vec!["init"],
@@ -1304,6 +1336,8 @@ mod tests {
             vec!["status", "CHG-0001"],
             vec!["history", " --change", "CHG-0001"],
             vec!["history", "--all"],
+            vec!["metrics", "--since", "2026-01-01"],
+            vec!["health", "report", "check"],
             vec!["draft", "list", "--all"],
             vec!["Inbox"],
         ] {
@@ -1958,7 +1992,8 @@ mod tests {
     #[test]
     fn project_must_be_an_existing_absolute_dir() {
         assert_eq!(check_project("relative/path").unwrap_err().kind, "bad_project");
-        assert_eq!(check_project("/nonexistent/aipm-project").unwrap_err().kind, "bad_project");
+        assert_eq!(check_project("/nonexistent/aipm-project").unwrap_err().kind, "missing_project");
+        assert_eq!(check_project(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap_err().kind, "bad_project");
         let dir = crate::testdir::TempDir::new();
         assert!(check_project(&dir.path().to_string_lossy()).is_ok());
     }
@@ -1990,6 +2025,9 @@ mod tests {
         );
         assert!(run(&cmd, &dir, &s(&["history", "--change", &first]), TIMEOUT).unwrap()["events"].is_array());
         assert!(run(&cmd, &dir, &s(&["draft", "list"]), TIMEOUT).unwrap()["drafts"].is_array());
+        assert!(run(&cmd, &dir, &s(&["metrics"]), TIMEOUT).unwrap()["missing"].is_object());
+        assert!(run(&cmd, &dir, &s(&["stats"]), TIMEOUT).unwrap()["by_change"].is_array());
+        assert!(run(&cmd, &dir, &s(&["health", "report"]), TIMEOUT).unwrap()["incidents"].is_array());
         let e = run(&cmd, &dir, &s(&["history", "--change", "CHG-9999"]), TIMEOUT).unwrap_err();
         assert_eq!((e.kind.as_str(), e.exit_code), ("exit", Some(2)), "{e:?}");
     }

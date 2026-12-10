@@ -13,6 +13,18 @@ export function duration(seconds: number | null | undefined): string {
   return `${Math.floor(seconds / 86400)} 天`;
 }
 
+/** 左栏一行里的短写法：“12秒”“40分”“2时”“4天”。 */
+export function shortDuration(seconds: number | null | undefined): string {
+  return duration(seconds).replace(" ", "").replace("分钟", "分").replace("小时", "时");
+}
+
+/** 从 since 到 now 过了多久（秒）；读不出来时 null。 */
+export function secondsSince(since: string | null | undefined, now: string): number | null {
+  const a = parseTime(since);
+  const b = parseTime(now);
+  return a == null || b == null ? null : Math.max(0, (b - a) / 1000);
+}
+
 /** 本地时间，精确到分钟：“12 月 9 日 18:31”。 */
 export function clock(s: string | null | undefined): string {
   const t = parseTime(s);

@@ -4,20 +4,25 @@ import type { InboxItem } from "../engine/types";
 import type { Actions } from "../hooks/useActions";
 import { argv, dialogArgs, dialogFor, type ActionId, type DialogSpec } from "../model/actions";
 import { buildItemCard } from "../model/card";
-import ActionCard from "./ActionCard";
 import Dialog from "./Dialog";
+import PageHead from "./PageHead";
+import { ActionBar, TaskBody } from "./Task";
 import { ResultBox } from "./setup/parts";
 
 const NO_CHANGE = { change_id: "", stage: "", suspended: false } as never; // 这几个确认框不看需求
 
 export default function ItemView({ item, itemKey, actions }: { item: InboxItem | null; itemKey: string; actions: Actions }) {
   const [dialog, setDialog] = useState<DialogSpec | null>(null);
+  const [answer, setAnswer] = useState("");
   const scope = `item:${itemKey}`;
   if (!item)
     return (
       <>
-        <div className="placeholder">这件事已经处理完了。</div>
-        <ResultBox scope={actions.state(scope)} onDismiss={() => actions.dismiss(scope)} />
+        <PageHead title="事项" ruled />
+        <div className="page-body">
+          <p className="muted">这件事已经处理完了。</p>
+          <ResultBox scope={actions.state(scope)} onDismiss={() => actions.dismiss(scope)} />
+        </div>
       </>
     );
   const card = buildItemCard(item);
@@ -28,11 +33,11 @@ export default function ItemView({ item, itemKey, actions }: { item: InboxItem |
   }
   return (
     <>
-      <header className="page-head">
-        <h1>{item.title}</h1>
-        <p className="small muted">项目级的事项，不属于哪个需求</p>
-      </header>
-      <ActionCard card={card} commands={item.commands} scope={actions.state(scope)} onAction={onAction} onDismiss={() => actions.dismiss(scope)} />
+      <PageHead title={item.title} meta="项目级的事项，不属于哪个需求" ruled />
+      <ActionBar card={card} scope={actions.state(scope)} answer={answer} onAction={onAction} />
+      <div className="page-body">
+        <TaskBody card={card} commands={item.commands} scope={actions.state(scope)} answer={answer} onAnswer={setAnswer} onDismiss={() => actions.dismiss(scope)} />
+      </div>
       {dialog && (
         <Dialog
           spec={dialog}

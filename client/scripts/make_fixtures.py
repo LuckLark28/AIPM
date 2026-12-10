@@ -273,6 +273,12 @@ def capture_connect() -> None:
     print(f"写了 {len(files)} 个接入项目的样例到 {OUT}")
 
 
+def capture_health(root: Path) -> dict[str, object]:
+    """总览的系统健康和费用：三条都是只读命令。"""
+    run = runner(root)
+    return {"metrics.json": run("metrics"), "stats.json": run("stats"), "health-report.json": run("health", "report")}
+
+
 def capture(root: Path) -> None:
     """运行客户端用到的只读命令，存下输出。"""
     run = runner(root)
@@ -286,6 +292,7 @@ def capture(root: Path) -> None:
     status_all = run("status", "--all")
     files["status-all.json"] = status_all
     files["draft-list.json"] = run("draft", "list")
+    files.update(capture_health(root))
     for cid in [c["change_id"] for c in status_all["changes"]]:
         files[f"history-{cid}.json"] = run("history", "--change", cid)
     # 等审批的变更：待定问题和批准前的自动检查（卡片上用）。check 只看不记，不改变示例项目的状态
@@ -340,6 +347,7 @@ def main() -> int:
     p.add_argument("--dir", help="示例项目建在哪里（不存在或空的目录）")
     p.add_argument("--capture-only", action="store_true", help="项目已经建好，只重新存输出")
     p.add_argument("--connect-only", action="store_true", help="只重新存接入项目和初始化的样例（connect-*.json）")
+    p.add_argument("--health-only", action="store_true", help="项目已经建好，只存系统健康和费用的样例，别的样例不动")
     args = p.parse_args()
     if args.connect_only:
         capture_connect()
@@ -347,6 +355,11 @@ def main() -> int:
     if not args.dir:
         p.error("要写 --dir")
     root = Path(args.dir).resolve()
+    if args.health_only:
+        clean = cleaner({str(root): DEMO_ROOT})
+        for name, obj in capture_health(root).items():
+            (OUT / name).write_text(clean(obj), encoding="utf-8")
+        return 0
     if not args.capture_only:
         build(root)
     capture(root)

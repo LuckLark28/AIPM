@@ -59,7 +59,43 @@ export const DOC_TITLES: Record<string, string> = {
   deploy: "发布方案",
 };
 
-/** 等你处理的事项在左栏的第二行怎么写。type 的取值见 02-engine.md 27.1。 */
+/** 等你处理的事项在左栏一行里的几个字（全文在鼠标提示里）。 */
+export function itemShort(type: string, stage: string | null): string {
+  switch (type) {
+    case "incident":
+      return "事故";
+    case "rolled_back":
+      return "已回滚";
+    case "release_approval":
+      return "发布确认";
+    case "awaiting_release":
+      return "可发布";
+    case "paused":
+      return "已暂停";
+    case "approved_doc_edited":
+      return "文档被改";
+    case "approval":
+      return stageName(stage);
+    case "plan_discussion":
+      return "聊需求";
+    case "question":
+      return "有提问";
+    case "change_request":
+      return "要改方案";
+    case "test_dispute":
+      return "有争议";
+    case "evaluation":
+      return "待验收";
+    case "postmortem_overdue":
+      return "复盘逾期";
+    case "reminder":
+      return "提醒";
+    default:
+      return type;
+  }
+}
+
+/** 等你处理的事项一句话怎么写（左栏的鼠标提示、总览的“现在”）。type 的取值见 02-engine.md 27.1。 */
 export function itemSubtitle(type: string, stage: string | null): string {
   switch (type) {
     case "incident":
@@ -96,6 +132,3 @@ export function itemSubtitle(type: string, stage: string | null): string {
       return type;
   }
 }
-
-/** 还没做的按钮上的提示。 */
-export const NOT_YET = "还没做";

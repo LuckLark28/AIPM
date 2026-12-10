@@ -4,7 +4,7 @@ import { useState } from "react";
 import { errorText, EngineFailure, type EngineApi } from "../../engine/api";
 import type { SchedulePlan, ScheduleStatus } from "../../engine/types";
 import { scheduleDetail, scheduleTone } from "../../model/setup";
-import { CheckRow, Confirm, ErrorLine } from "./parts";
+import { Confirm, ErrorLine, SettingRow, Status } from "./parts";
 
 interface Props {
   engine: EngineApi;
@@ -47,9 +47,26 @@ export default function Schedule({ engine, project, status, error, onChanged }: 
   const installed = status && status.state !== "not_installed" && !unsupported;
   const detail = status ? scheduleDetail(status) : null;
   return (
-    <div className="schedule">
-      <p className="small muted">AI 靠一个每分钟运行一次的定时任务往前走（aipm dispatch）。装好以后，关掉这个应用 AI 也照常干活。</p>
-      {status && <CheckRow tone={scheduleTone(status)} text={status.text} detail={detail} />}
+    <SettingRow
+      title="在后台运行 AI"
+      desc="AI 靠一个每分钟运行一次的定时任务往前走（aipm dispatch）。装好以后，关掉这个应用 AI 也照常干活"
+      warn={detail}
+      control={
+        <>
+          {status && <Status tone={scheduleTone(status)}>{status.text}</Status>}
+          {!unsupported && (
+            <button className={installed ? "btn" : "btn primary"} disabled={!!busy} onClick={() => void preview()}>
+              {installed ? "重新安装…" : "安装…"}
+            </button>
+          )}
+          {installed && (
+            <button className="btn" disabled={!!busy} onClick={() => setRemoving(true)}>
+              移除…
+            </button>
+          )}
+        </>
+      }
+    >
       {installed && (
         <p className="small muted">
           日志：<code>{status.log_path}</code>
@@ -58,18 +75,6 @@ export default function Schedule({ engine, project, status, error, onChanged }: 
       <ErrorLine text={error} />
       {message && <div className={`result ${message.tone}`}>{message.text}</div>}
       {busy && <p className="small muted" role="status">正在{busy}……</p>}
-      {!unsupported && (
-        <div className="row-buttons">
-          <button className={installed ? "btn" : "btn primary"} disabled={!!busy} onClick={() => void preview()}>
-            {installed ? "重新安装" : "安装定时任务"}
-          </button>
-          {installed && (
-            <button className="btn" disabled={!!busy} onClick={() => setRemoving(true)}>
-              移除
-            </button>
-          )}
-        </div>
-      )}
       {plan && (
         <Confirm
           title={installed ? "重新安装定时任务？" : "安装定时任务？"}
@@ -111,6 +116,6 @@ export default function Schedule({ engine, project, status, error, onChanged }: 
           }}
         />
       )}
-    </div>
+    </SettingRow>
   );
 }

@@ -2,6 +2,7 @@
 import DOMPurify from "dompurify";
 import { marked, type Token, type Tokens } from "marked";
 import { useMemo, useRef, type MouseEvent, type ReactNode } from "react";
+import { segments, type CriterionRow } from "../model/criteria";
 import { diffBlocks } from "../model/docdiff";
 
 /** 去掉开头的 YAML front matter，单独返回。 */
@@ -14,19 +15,38 @@ function sanitize(html: string): string {
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "iframe"], FORBID_ATTR: ["style"] });
 }
 
-function render(markdown: string): string {
-  return sanitize(marked.parse(markdown, { gfm: true, async: false }) as string);
+const inline = (text: string) => marked.parseInline(text, { gfm: true, async: false }) as string;
+const AI_TAG = '<span class="ai-changed-tag">AI 刚改的</span>';
+
+function criteriaTable(rows: CriterionRow[]): string {
+  const body = rows
+    .map((r) => {
+      const open = r.changed ? '<tr class="ai-changed" data-ai-changed="1">' : "<tr>";
+      const cells = [r.precondition, r.action, r.expected, r.covers].map((x) => `<td>${inline(x)}</td>`).join("");
+      return `${open}<th scope="row">${inline(r.name)}${r.changed ? ` ${AI_TAG}` : ""}</th>${cells}</tr>`;
+    })
+    .join("");
+  return `<table class="criteria-table"><thead><tr><th>标准</th><th>前置条件</th><th>操作</th><th>预期结果</th><th>对应</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
-/** 逐块渲染，AI 在讨论里改过的块包一层标记（讨论开始时的那一份是 before）。 */
-function renderMarked(before: string, after: string): { html: string; changed: number; removed: number } {
-  const d = diffBlocks(before, after);
+/** 逐块渲染：验收标准整理成表；给了 before（讨论开始时的那一份）就把 AI 在讨论里改过的块标出来。 */
+function render(after: string, before?: string): { html: string; changed: number; removed: number } {
+  const d = diffBlocks(before ?? after, after);
   const all = marked.lexer(after, { gfm: true }) as Tokens.Generic[] & { links?: unknown };
   const one = (t: Token) => marked.parser(Object.assign([t], { links: all.links ?? {} }) as never, { gfm: true });
-  const html = d.blocks
-    .map((b) => (b.changed ? `<div class="ai-changed" data-ai-changed="1"><span class="ai-changed-tag">AI 刚改的</span>${one(b.token)}</div>` : one(b.token)))
+  let changed = 0;
+  const html = segments(d.blocks)
+    .map((s) => {
+      if (s.kind === "criteria") {
+        changed += s.rows.filter((r) => r.changed).length;
+        return criteriaTable(s.rows);
+      }
+      if (!s.block.changed) return one(s.block.token);
+      changed++;
+      return `<div class="ai-changed" data-ai-changed="1">${AI_TAG}${one(s.block.token)}</div>`;
+    })
     .join("");
-  return { html: sanitize(html), changed: d.changed, removed: d.removed };
+  return { html: sanitize(html), changed, removed: d.removed };
 }
 
 // 文档里的链接不能把窗口导航走：页内锚点照常滚动，别的都不跳
@@ -57,11 +77,7 @@ export default function DocView({ title, file, note, text, missing, baseline, on
     if (text == null) return null;
     if (!file.endsWith(".md")) return { meta: null, html: null, changed: 0, removed: 0 };
     const { meta, body } = splitFrontMatter(text);
-    if (baseline !== undefined) {
-      const m = renderMarked(splitFrontMatter(baseline ?? "").body, body);
-      if (m.changed || m.removed) return { meta, ...m };
-    }
-    return { meta, html: render(body), changed: 0, removed: 0 };
+    return { meta, ...render(body, baseline === undefined ? undefined : splitFrontMatter(baseline ?? "").body) };
   }, [text, file, baseline]);
   const box = useRef<HTMLDivElement | null>(null);
   const changes = (doc?.changed ?? 0) + (doc?.removed ?? 0);
@@ -73,12 +89,10 @@ export default function DocView({ title, file, note, text, missing, baseline, on
   return (
     <article className="doc" aria-label={title}>
       <div className="doc-head">
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <span className="title">{title}</span>
-          <span className="small muted">
-            {file} · {note}
-          </span>
-        </div>
+        <h2>{title}</h2>
+        <span className="meta ellipsis" title={`${file} · ${note}`}>
+          <code>{file}</code> · {note}
+        </span>
         <div className="doc-head-actions">
           {changes > 0 && (
             <>

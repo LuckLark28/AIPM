@@ -2,6 +2,7 @@
 // 回答由引擎写回文档的“待定问题”一节并单独提交（aipm open-question resolve，要签名），不算编辑方案。
 import { useState } from "react";
 import type { OpenQuestion, OpenQuestionList } from "../engine/types";
+import { Check } from "./Task";
 
 interface Props {
   list: OpenQuestionList;
@@ -18,19 +19,24 @@ function Question({ q, canResolve, busy, onResolve }: { q: OpenQuestion; canReso
   const open = !q.answered && q.resolvable && canResolve;
   return (
     <li className={q.answered ? "oq answered" : "oq"}>
-      <div className="oq-head">
-        <span className="t">{q.text}</span>
-        <span className={q.answered ? "tag ok" : "tag wait"}>{q.answered ? "已回答" : "等你回答"}</span>
+      {q.answered && (
+        <span className="check-ok">
+          <Check />
+          <span className="sr-only">已回答</span>
+        </span>
+      )}
+      <div className="q">
+        {q.answered ? q.text : <b>{q.text}</b>}
+        {q.answered && q.answer && <span className="muted">　{q.answer}</span>}
+        {!q.answered && !q.resolvable && q.why_not && <p className="check-bad">不能在这里回答：{q.why_not}</p>}
+        {!q.answered && q.suggestion && !q.options.length && <p className="muted">AI 的建议：{q.suggestion}</p>}
       </div>
-      {q.answered && q.answer && <p className="small">答案：{q.answer}</p>}
-      {!q.answered && !q.resolvable && q.why_not && <p className="small check-bad">不能在这里回答：{q.why_not}</p>}
-      {!q.answered && q.suggestion && !q.options.length && <p className="small muted">AI 的建议：{q.suggestion}</p>}
       {open && q.options.length > 0 && (
         <div className="oq-options">
           {q.options.map((o, i) => (
             <button key={o.text} className={o.suggested ? "btn suggested" : "btn"} disabled={!!busy} onClick={() => onResolve(q, { option: i + 1 })}>
               {o.text}
-              {o.suggested ? "（AI 建议）" : ""}
+              {o.suggested ? " · AI 建议" : ""}
             </button>
           ))}
         </div>
@@ -62,7 +68,7 @@ export default function OpenQuestions({ list, docs, busy, onResolve, onAllSugges
   return (
     <section className="open-questions" id="open-questions" aria-label="待定问题">
       <div className="oq-title">
-        <h3>待定问题</h3>
+        <h2>待定问题</h2>
         <span className="small muted">{left ? `还有 ${left} 个没回答，答完才能批准` : "都答完了"}</span>
         {onAllSuggested && list.can_resolve && qs.some((q) => !q.answered && q.resolvable && q.suggestion) && (
           <button className="btn" disabled={!!busy} onClick={onAllSuggested}>

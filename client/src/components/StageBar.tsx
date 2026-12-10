@@ -1,11 +1,6 @@
 // 阶段进度条（2026-12-09 定）：做完的阶段可以点，切到那一阶段的文档回看；点当前阶段回来；没开始的不能点。
 import type { StageItem } from "../model/stages";
-
-const Check = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-    <path d="M3 8.5l3.2 3.2L13 5" />
-  </svg>
-);
+import { Check } from "./Task";
 
 export default function StageBar({ items, reviewing, onClick }: { items: StageItem[]; reviewing: string | null; onClick: (stage: string) => void }) {
   return (
@@ -28,8 +23,7 @@ export default function StageBar({ items, reviewing, onClick }: { items: StageIt
                 : undefined
               : "还没开始";
         return (
-          <li key={s.stage} style={{ display: "contents" }}>
-            {i > 0 && <span aria-hidden="true" className="sep" />}
+          <li key={s.stage}>
             <button
               className={cls}
               disabled={!s.clickable}
@@ -40,6 +34,11 @@ export default function StageBar({ items, reviewing, onClick }: { items: StageIt
               {s.status === "done" && <Check />}
               {label}
             </button>
+            {i < items.length - 1 && (
+              <span aria-hidden="true" className="sep">
+                ›
+              </span>
+            )}
           </li>
         );
       })}

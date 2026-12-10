@@ -52,7 +52,34 @@ function mockOnboard(project: string): OnboardShow {
   return { ...fixture<OnboardShow>("connect-onboard-queued.json")!, state: "none", needed: mode !== null && mode !== "folder", step: null, updated_at: null, notes: [] };
 }
 
-const recent: RecentProject[] = [{ path: MOCK_PROJECT, name: "textkit", opened_at: 0 }];
+// 最近的项目：网址参数 ?recent=0…12 看不同的个数。除了 textkit 都是编的，用来看卡片的各种样子，点了打不开
+const RECENT_SAMPLES: [name: string, days: number, result: number | "missing" | "broken" | "reading"][] = [
+  ["website", 1, 2],
+  ["内部工具", 7, 0],
+  ["old-reports", 28, "missing"],
+  ["payments-service-with-a-very-long-repository-name-that-does-not-fit", 40, 128],
+  [".dotfiles", 60, "broken"],
+  ["data-pipeline", 90, "reading"],
+  ["移动端", 120, 1],
+  ["design-system", 200, 0],
+  ["search", 300, 4],
+  ["infra", 380, 0],
+  ["docs", 400, 0],
+];
+const samplePath = (name: string) => `/demo/code/${name.length > 30 ? "clients/a-customer-with-a-long-name/backend/services/" : ""}${name}`;
+const askedRecent = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("recent");
+let recent: RecentProject[] = [
+  { path: MOCK_PROJECT, name: "textkit", opened_at: askedRecent ? Math.floor(Date.now() / 1000) - 600 : 0 },
+  ...RECENT_SAMPLES.map(([name, days]) => ({ path: samplePath(name), name, opened_at: Math.floor(Date.now() / 1000) - days * 86_400 })),
+].slice(0, askedRecent ? Number(askedRecent) || 0 : 1);
+
+function sampleInbox(project: string): Promise<unknown> | null {
+  const result = RECENT_SAMPLES.find(([name]) => samplePath(name) === project)?.[2];
+  if (result === undefined) return null;
+  if (result === "reading") return new Promise(() => undefined);
+  if (typeof result === "number") return Promise.resolve({ ...fixture<object>("inbox.json"), items: Array(result).fill({}) });
+  return Promise.reject(new EngineFailure({ kind: result === "missing" ? "missing_project" : "exit", message: "模拟的", exit_code: null, stderr: "" }));
+}
 
 function refuse(message: string): never {
   throw new EngineFailure({ kind: "not_allowed", message, exit_code: null, stderr: "" });
@@ -87,6 +114,9 @@ export function mockRun(args: string[], project: string = MOCK_PROJECT): unknown
   }
   if (only("config", "get")) return fixture("config-get.json");
   if (only("doctor", "signing")) return fixture("doctor-signing.json");
+  if (only("metrics")) return fixture("metrics.json");
+  if (only("stats")) return fixture("stats.json");
+  if (only("health", "report")) return fixture("health-report.json");
   if (cmd === "draft" && a1 === "list" && args.length === 2) return fixture("draft-list.json");
   if (cmd === "status" && a1 === "--all" && args.length === 2) return fixture("status-all.json");
   if (cmd === "draft" && a1 === "show" && args.length === 3) {
@@ -259,6 +289,8 @@ export function mockClaudeInfo(): ClaudeInfo {
 export const mockEngine: EngineApi = {
   mode: "mock",
   async run<T>(project: string, args: string[]) {
+    const sample = args[0] === "inbox" ? sampleInbox(project) : null;
+    if (sample) return (await sample) as T;
     if (!MOCK_PROJECTS.includes(project)) refuse("mock 模式只有示例项目");
     return mockRun(args, project) as T;
   },
@@ -279,7 +311,8 @@ export const mockEngine: EngineApi = {
   async recentProjects() {
     return recent;
   },
-  async forgetProject() {
+  async forgetProject(path) {
+    recent = recent.filter((p) => p.path !== path);
     return recent;
   },
   async pickFolder() {

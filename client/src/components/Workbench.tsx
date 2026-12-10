@@ -1,28 +1,36 @@
-// 主窗口：左栏需求列表、中栏标签页和文档、右栏动态（docs/design/03-workbench.md 第 2 节）。
-import { useEffect, useMemo, useState } from "react";
+// 主窗口：左栏；右边从上到下是标签栏、一行提示、页面和右栏（docs/design/03-workbench.md 第 2 节）。
+import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText, type EngineApi } from "../engine/api";
 import type { ConfigGet, ConnectOutcome, History } from "../engine/types";
 import { useActions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { say, useDiscussion } from "../hooks/useDiscussion";
 import { useOnboard, useRemembered } from "../hooks/useOnboard";
 import { useProjectData } from "../hooks/useProjectData";
 import { useSigning } from "../hooks/useSigning";
 import { dispatcherView } from "../model/dispatcher";
-import { buildGroups } from "../model/groups";
+import { buildGroups, isLive, type EntryTone } from "../model/groups";
 import { onboardNotice } from "../model/onboard";
+import { overviewRows } from "../model/overview";
 import { setupArgv } from "../model/setup";
-import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, type Tab, type TabRef, type TabsState } from "../model/tabs";
+import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, showOverview, tabKey, type Tab, type TabRef, type TabsState } from "../model/tabs";
+import { isMac } from "../platform";
+import ArchiveView from "./ArchiveView";
 import CandidatesView, { isCandidate } from "./CandidatesView";
 import CandidateView from "./CandidateView";
 import ChangeView from "./ChangeView";
 import DiscussionPane from "./DiscussionPane";
 import DraftView from "./DraftView";
+import HistoryView from "./HistoryView";
 import ItemView from "./ItemView";
 import LeftColumn from "./LeftColumn";
 import NewDraftDialog, { type NewDraft } from "./NewDraftDialog";
+import NoticeBar from "./NoticeBar";
 import OnboardBar from "./OnboardBar";
-import RightColumn from "./RightColumn";
+import OverviewView from "./OverviewView";
+import { AsideContext } from "./PageHead";
+import RightColumn, { type Pane } from "./RightColumn";
 import SettingsView from "./SettingsView";
 import SigningNotice from "./SigningNotice";
 import TabBar from "./TabBar";
@@ -48,6 +56,10 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
   const actions = useActions(engine, project, data.refresh);
   const [tabs, setTabs] = useState<TabsState>(EMPTY_TABS);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(RIGHT_KEY) === "1");
+  // 窗口窄的时候右栏盖在页面上，默认收着，开关不记
+  const narrow = useMediaQuery("(max-width: 1139px)");
+  const [narrowOpen, setNarrowOpen] = useState(false);
+  const [pane, setPane] = useState<Pane>("chat");
   const [engineCmd, setEngineCmd] = useState("");
 
   useEffect(() => {
@@ -85,6 +97,8 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
   /** 点了“先和 AI 讨论”“接着和 AI 聊”：展开右栏，光标放进输入框 */
   function openDiscussion() {
     setCollapsed(false);
+    setNarrowOpen(true);
+    setPane("chat");
     setFocus((n) => n + 1);
   }
 
@@ -118,12 +132,29 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
     if (r.kind === "draft") return data.drafts.find((d) => d.id === r.id)?.title ?? r.id;
     if (r.kind === "candidates") return "新需求建议";
     if (r.kind === "candidate") return items.find((i) => i.detail?.candidate_id === r.id)?.title ?? r.id;
+    if (r.kind === "archive") return "已上线、暂缓和废弃";
+    if (r.kind === "history") return `历史：${data.changes.find((c) => c.change_id === r.id)?.title ?? r.id}`;
     if (r.kind === "settings") return "设置";
     return items.find((i) => i.key === r.key)?.title ?? "事项";
   }
 
+  /** 标签上的状态点：和左栏同一条的一样；已上线的绿点 */
+  function tone(t: Tab): EntryTone | "ok" | null {
+    const r = t.ref;
+    if (r.kind === "settings" || r.kind === "archive" || r.kind === "history") return null;
+    const mine = [...groups.waiting, ...groups.working, ...groups.drafts].filter((e) => tabKey(e.ref) === t.key);
+    if (mine.length) return mine.some((e) => e.tone === "bad") ? "bad" : mine[0].tone;
+    const c = r.kind === "change" ? data.changes.find((x) => x.change_id === r.id) : undefined;
+    return c && c.state !== "cancelled" && !c.suspended && isLive(c) ? "ok" : "none";
+  }
+
+  function open(ref: TabRef, item?: string) {
+    setTabs((t) => openTab(t, ref));
+    if (item) setFocusItem((f) => ({ item, n: (f?.n ?? 0) + 1 }));
+  }
+
   function body(t: Tab | null) {
-    if (!t) return <div className="placeholder">从左边选一个需求。</div>;
+    if (!t) return <OverviewView engine={engine} project={project} version={data.version} rows={overviewRows(groups, data.changes, data.drafts, items)} onOpen={open} />;
     const r: TabRef = t.ref;
     if (r.kind === "change") {
       const change = data.changes.find((c) => c.change_id === r.id);
@@ -142,6 +173,7 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
           onReview={(s) => setTabs((x) => setReview(x, t.key, s))}
           discussion={discussion}
           onDiscuss={openDiscussion}
+          onHistory={() => open({ kind: "history", id: r.id })}
           onSettings={() => setTabs((x) => openTab(x, { kind: "settings" }))}
           focus={focusItem}
         />
@@ -169,6 +201,19 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
       );
     }
     if (r.kind === "candidates") return <CandidatesView items={items} actions={actions} onOpen={(id) => setTabs((x) => openTab(x, { kind: "candidate", id }))} />;
+    if (r.kind === "history")
+      return (
+        <HistoryView
+          key={t.key}
+          engine={engine}
+          project={project}
+          id={r.id}
+          title={data.changes.find((c) => c.change_id === r.id)?.title ?? r.id}
+          version={data.version}
+          onBack={() => open({ kind: "change", id: r.id })}
+        />
+      );
+    if (r.kind === "archive") return <ArchiveView groups={groups} group={r.group} actions={actions} onGroup={(group) => open({ kind: "archive", group })} onOpen={open} />;
     if (r.kind === "candidate")
       return (
         <CandidateView
@@ -196,92 +241,115 @@ export default function Workbench({ engine, project, opened, onSwitchProject, on
   const errors = [...data.errors, ...(onboard.error ? [onboard.error] : [])].map(errorText);
   const openSettings = () => setTabs((t) => openTab(t, { kind: "settings" }));
 
+  const asideAvailable = data.loaded && (activeChange != null || !!draftId || !!candidateId);
+  const asideOpen = narrow ? narrowOpen : !collapsed;
+  const toggleAside = () => (narrow ? setNarrowOpen(!narrowOpen) : setCollapsed(!collapsed));
+
+  // 快捷键：新建需求、设置、右栏。有确认框或者表单开着时不响应；批准这样要签名的没有快捷键，只能点按钮
+  const shortcuts = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  shortcuts.current = (e) => {
+    if (!(isMac ? e.metaKey : e.ctrlKey) || e.shiftKey || document.querySelector('[role="dialog"]')) return;
+    const run = e.altKey ? (e.code === "Digit0" && asideAvailable ? toggleAside : null) : e.key === "n" ? () => setNewDraft(true) : e.key === "," ? openSettings : null;
+    if (!run) return;
+    e.preventDefault();
+    run();
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => shortcuts.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
+
+  const schedulerOff = task.value != null && !task.value.active && task.value.state !== "unsupported" && tab?.ref.kind !== "settings";
+
   return (
-    <div className="workbench">
-      <LeftColumn
-        projectName={projectName(project)}
-        groups={groups}
-        activeKey={tabs.active}
-        dispatcher={dispatcher}
-        onOpen={(ref, item) => {
-          setTabs((t) => openTab(t, ref));
-          if (item) setFocusItem((f) => ({ item, n: (f?.n ?? 0) + 1 }));
-        }}
-        onSwitchProject={onSwitchProject}
-        onNew={() => setNewDraft(true)}
-      />
-      <main className="middle">
-        {engine.mode === "mock" && (
-          <p className="mock-note">浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。按钮和确认框都能点开，但写操作不会执行。</p>
-        )}
-        {errors.length > 0 && (
-          <div className="global-alert danger">
-            读取引擎状态出错（显示的是上一次读到的）：{errors.join("\n")}
-            {engineCmd ? `\n引擎命令：${engineCmd}` : ""}
+    <AsideContext.Provider value={{ available: asideAvailable, open: asideOpen, toggle: toggleAside }}>
+      <div className="workbench">
+        <LeftColumn
+          projectName={projectName(project)}
+          groups={groups}
+          activeKey={tabs.active}
+          archive={tab?.ref.kind === "archive" ? tab.ref.group : null}
+          dispatcher={dispatcher}
+          onOpen={open}
+          onOverview={() => setTabs(showOverview)}
+          onSwitchProject={onSwitchProject}
+          onNew={() => setNewDraft(true)}
+        />
+        <div className="main-col">
+          <TabBar tabs={tabs.tabs} active={tabs.active} title={title} tone={tone} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))}>
+            {engine.mode === "mock" && (
+              <span className="tag plain" title="浏览器预览（mock 模式）：数据来自 src/mock/fixtures，是示例项目上真实引擎的输出。按钮和确认框都能点开，但写操作不会执行。">
+                浏览器预览
+              </span>
+            )}
+          </TabBar>
+          <div className="strips">
+            {errors.length > 0 && <NoticeBar label="读取出错" tone="danger" title="读取引擎状态出错，显示的是上一次读到的" lines={[...errors, ...(engineCmd ? [`引擎命令：${engineCmd}`] : [])]} />}
+            {dispatcher.tone !== "ok" && data.loaded && !notice?.coversDispatcher && (
+              <NoticeBar label="调度器" tone="warn" title={dispatcher.text} lines={dispatcher.detail ? [dispatcher.detail] : []}>
+                {schedulerOff && (
+                  <button className="btn" onClick={openSettings}>
+                    去设置
+                  </button>
+                )}
+              </NoticeBar>
+            )}
+            <OnboardBar
+              notice={notice}
+              onboard={onboard}
+              project={project}
+              cfg={cfg.value}
+              actions={actions}
+              onSettings={openSettings}
+              onToken={onToken}
+              onClose={() => setSeen(onboard.show?.finished_at ?? "")}
+            />
+            <SigningNotice signing={signing} onSettings={openSettings} />
           </div>
-        )}
-        {dispatcher.tone !== "ok" && data.loaded && !notice?.coversDispatcher && (
-          <div className="global-alert warn">
-            {dispatcher.text}
-            {dispatcher.detail ? `。${dispatcher.detail}` : ""}
-            {task.value && !task.value.active && task.value.state !== "unsupported" && tab?.ref.kind !== "settings" && (
-              <>
-                {" "}
-                <button className="link" onClick={openSettings}>
-                  去设置
-                </button>
-              </>
+          <div className="page-row">
+            <main className="page">{data.loaded ? body(tab) : <div className="placeholder">正在读取项目……</div>}</main>
+            {asideAvailable && (
+              <RightColumn
+                open={asideOpen}
+                pane={pane}
+                onPane={setPane}
+                change={activeChange}
+                items={items}
+                events={history.value}
+                onHistory={() => changeId && open({ kind: "history", id: changeId })}
+                error={history.error ? errorText(history.error) : null}
+                discussion={
+                  (draftId && data.drafts.some((d) => d.id === draftId)) ||
+                  (candidateId && (items.some((i) => isCandidate(i) && i.detail?.candidate_id === candidateId) || discussion.state.entries.length > 0)) ||
+                  (activeChange && (activeChange.discuss || discussion.state.entries.length > 0)) ? (
+                    <DiscussionPane
+                      key={draftId ?? candidateId ?? changeId}
+                      kind={draftId ? "draft" : candidateId ? "candidate" : "change"}
+                      target={(draftId ?? candidateId ?? changeId) as string}
+                      discussion={discussion}
+                      offer={activeChange?.discuss ?? null}
+                      focus={focus}
+                      mock={engine.mode === "mock"}
+                    />
+                  ) : null
+                }
+              />
             )}
           </div>
+        </div>
+        {newDraft && (
+          <NewDraftDialog
+            engine={engine}
+            scope={actions.state("new-draft")}
+            onCreate={(d) => void createDraft(d)}
+            onCancel={() => {
+              setNewDraft(false);
+              actions.dismiss("new-draft");
+            }}
+          />
         )}
-        <OnboardBar
-          notice={notice}
-          onboard={onboard}
-          project={project}
-          cfg={cfg.value}
-          actions={actions}
-          onSettings={openSettings}
-          onToken={onToken}
-          onClose={() => setSeen(onboard.show?.finished_at ?? "")}
-        />
-        <SigningNotice signing={signing} onSettings={openSettings} />
-        <TabBar tabs={tabs.tabs} active={tabs.active} title={title} onActivate={(k) => setTabs((t) => activateTab(t, k))} onClose={(k) => setTabs((t) => closeTab(t, k))} />
-        {data.loaded ? body(tab) : <div className="placeholder">正在读取项目……</div>}
-      </main>
-      <RightColumn
-        collapsed={collapsed}
-        onToggle={() => setCollapsed(!collapsed)}
-        events={history.value}
-        hasChange={!!changeId}
-        isDraft={!!draftId || !!candidateId}
-        error={history.error ? errorText(history.error) : null}
-        discussion={
-          (draftId && data.drafts.some((d) => d.id === draftId)) ||
-          (candidateId && (items.some((i) => isCandidate(i) && i.detail?.candidate_id === candidateId) || discussion.state.entries.length > 0)) ||
-          (activeChange && (activeChange.discuss || discussion.state.entries.length > 0)) ? (
-            <DiscussionPane
-              key={draftId ?? candidateId ?? changeId}
-              kind={draftId ? "draft" : candidateId ? "candidate" : "change"}
-              target={(draftId ?? candidateId ?? changeId) as string}
-              discussion={discussion}
-              offer={activeChange?.discuss ?? null}
-              focus={focus}
-              mock={engine.mode === "mock"}
-            />
-          ) : null
-        }
-      />
-      {newDraft && (
-        <NewDraftDialog
-          engine={engine}
-          scope={actions.state("new-draft")}
-          onCreate={(d) => void createDraft(d)}
-          onCancel={() => {
-            setNewDraft(false);
-            actions.dismiss("new-draft");
-          }}
-        />
-      )}
-    </div>
+      </div>
+    </AsideContext.Provider>
   );
 }

@@ -1,6 +1,7 @@
 // 打开项目时停下来的两种情况（docs/design/03-workbench.md 第 2 节）：这个目录接入不了，或者还没有 Claude 登录令牌。
 // 别的都自动做（命令层 core/src/connect.rs）。令牌存进钥匙串之后界面上不再出现它。
 import { useEffect, useState } from "react";
+import { fusedTitleBar } from "../platform";
 import { errorText, type EngineApi } from "../engine/api";
 import type { ClaudeInfo, ConnectStop } from "../engine/types";
 import { looksLikeToken, TOKEN_SHAPE } from "../model/setup";
@@ -37,6 +38,7 @@ export default function ConnectProject({ engine, path, stop, onOpen, onBack }: P
   const title = stop.at === "token" ? "还差一样：Claude 登录令牌" : stop.at === "claude" ? "没有找到 Claude" : `还打不开 ${name}`;
   return (
     <div className="picker">
+      {fusedTitleBar && <div className="drag-strip" data-tauri-drag-region />}
       <main>
         <header className="connect-head">
           <div>

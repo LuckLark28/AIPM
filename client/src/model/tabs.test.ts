@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, tabKey } from "./tabs";
+import { activateTab, activeTab, closeTab, EMPTY_TABS, openTab, setReview, showOverview, tabKey } from "./tabs";
 
 const a = { kind: "change", id: "CHG-0001" } as const;
 const b = { kind: "change", id: "CHG-0002" } as const;
@@ -13,6 +13,12 @@ describe("标签页", () => {
     s = openTab(s, a);
     expect(s.tabs).toHaveLength(3);
     expect(s.active).toBe("change:CHG-0001");
+  });
+
+  it("已上线、暂缓、废弃共用一个标签，点哪一组换到哪一组", () => {
+    const s = openTab(openTab(openTab(EMPTY_TABS, { kind: "archive", group: "live" }), a), { kind: "archive", group: "cancelled" });
+    expect(s.tabs).toHaveLength(2);
+    expect(activeTab(s)?.ref).toEqual({ kind: "archive", group: "cancelled" });
   });
 
   it("重新打开保留回看的阶段", () => {
@@ -39,6 +45,14 @@ describe("标签页", () => {
     expect(s.active).toBe(tabKey(b));
     expect(closeTab(s, "nope")).toBe(s);
     expect(activateTab(s, "nope")).toBe(s);
+  });
+
+  it("去总览：标签都留着，再点回来还在原来的地方", () => {
+    const s = showOverview(setReview(openTab(openTab(EMPTY_TABS, a), b), tabKey(a), "plan"));
+    expect(s.active).toBeNull();
+    expect(activeTab(s)).toBeNull();
+    expect(s.tabs).toHaveLength(2);
+    expect(activeTab(openTab(s, a))?.reviewStage).toBe("plan");
   });
 
   it("每种标签页的 key", () => {

@@ -14,6 +14,7 @@ import { CandidateFacts, isCandidate } from "./CandidatesView";
 import DocView from "./DocView";
 import { CheckList } from "./DraftView";
 import OpenQuestions from "./OpenQuestions";
+import PageHead from "./PageHead";
 import { ResultBox } from "./setup/parts";
 
 interface Props {
@@ -67,61 +68,66 @@ export default function CandidateView({ engine, project, id, items, version, act
 
   return (
     <>
-      <header className="page-head">
-        <div className="row">
-          <button className="link" onClick={onBack}>
-            回到新需求建议
+      <PageHead title={item?.title ?? c?.title ?? id} lane={doc?.lane ?? c?.suggested_lane} meta={`新需求建议 ${id}${c ? ` · ${clock(c.created_at)} 提出` : ""}`} ruled>
+        {item && cands.length > 1 && (
+          <span className="tiny muted nowrap">
+            第 {at + 1} 条，共 {cands.length} 条
+          </span>
+        )}
+        <button className="btn" onClick={onBack}>
+          全部建议
+        </button>
+        {next && (
+          <button className="btn" onClick={() => onOpen(next)}>
+            下一条
           </button>
-          {item && cands.length > 1 && (
-            <span className="small muted">
-              第 {at + 1} 条，共 {cands.length} 条{" "}
-              {next && (
-                <button className="link" onClick={() => onOpen(next)}>
-                  下一条
-                </button>
+        )}
+      </PageHead>
+      <section className={item ? (item.detail?.ready === false ? "action-bar" : "action-bar ready") : "action-bar calm"} aria-label={item ? "现在要你做的事" : "现在不需要你"}>
+        <div className="what">
+          {item ? (
+            <strong>看完需求文档，决定做不做</strong>
+          ) : (
+            <>
+              <span className="tag plain">现在不需要你</span>
+              {c && (
+                <span>
+                  这条建议{STATUS[c.status] ?? c.status}
+                  {c.decision?.reason ? `：${c.decision.reason}` : ""}。
+                </span>
               )}
-            </span>
+            </>
           )}
         </div>
-        <h1>{item?.title ?? c?.title ?? id}</h1>
-        <p className="small muted">
-          新需求建议 {id}
-          {c ? ` · ${clock(c.created_at)} 提出` : ""}
-        </p>
-      </header>
+        {item && (
+          <div className="actions">
+            <button className="btn" onClick={onDiscuss}>
+              先和 AI 讨论
+            </button>
+            <button className="btn" disabled={busy} onClick={() => setAsk({ kind: "reject", ids: [id] })}>
+              否决…
+            </button>
+            <button className="btn" disabled={busy || cands.length < 2} title={cands.length < 2 ? "没有别的建议可以合并" : "合并到另一条建议"} onClick={() => setAsk({ kind: "merge", ids: [id] })}>
+              合并…
+            </button>
+            <button className="btn primary" disabled={busy || item.detail?.ready === false} title={item.detail?.why_not ?? undefined} onClick={() => setAsk({ kind: "approve", ids: [id] })}>
+              批准，开始做…
+            </button>
+          </div>
+        )}
+      </section>
+      <div className="page-body">
       {show.error != null && <p className="small check-bad">读不了这条建议：{engineSays(show.error)}</p>}
-
-      <section className={item ? "card tall" : "card calm"} aria-label="现在要你做的事">
-        <span className="eyebrow">{item ? "现在要你做的事" : "现在不需要你"}</span>
-        {item ? <h2>看完需求文档，决定做不做</h2> : c && <p>这条建议{STATUS[c.status] ?? c.status}{c.decision?.reason ? `：${c.decision.reason}` : ""}。</p>}
+      <section className="task" aria-label="这条建议的来源和核对">
         {item && <CandidateFacts item={item} />}
         {doc?.check && item && <CheckList check={doc.check} lane={doc.lane} reason={doc.lane_reason} />}
         {item && (item.discussion != null || live) && <p className="small tone-warn">讨论开着：批准、否决、合并、回答问题要先在右栏结束讨论，否则引擎会拒绝。</p>}
         <ResultBox scope={scope} onDismiss={() => actions.dismiss(scopeKey)} />
-        {item && (
-          <div className="row">
-            <div className="facts" />
-            <div className="actions">
-              <button className="btn" onClick={onDiscuss}>
-                先和 AI 讨论
-              </button>
-              <button className="btn" disabled={busy} onClick={() => setAsk({ kind: "reject", ids: [id] })}>
-                否决
-              </button>
-              <button className="btn" disabled={busy || cands.length < 2} title={cands.length < 2 ? "没有别的建议可以合并" : undefined} onClick={() => setAsk({ kind: "merge", ids: [id] })}>
-                合并到另一条建议
-              </button>
-              <button className="btn primary" disabled={busy || item.detail?.ready === false} title={item.detail?.why_not ?? undefined} onClick={() => setAsk({ kind: "approve", ids: [id] })}>
-                批准，开始做
-              </button>
-            </div>
-          </div>
-        )}
       </section>
 
       {c && (c.problem || c.proposal) && (
-        <section className="cand" aria-label="AI 为什么建议做这个">
-          <h3>AI 为什么建议做这个</h3>
+        <section className="block" aria-label="AI 为什么建议做这个">
+          <h2>AI 为什么建议做这个</h2>
           {c.problem && <p>{c.problem}</p>}
           {c.proposal && <p>建议的做法：{c.proposal}</p>}
         </section>
@@ -138,6 +144,7 @@ export default function CandidateView({ engine, project, id, items, version, act
         onClearMarks={() => discussion.forget(docKey)}
         missing={doc?.why_not ?? "AI 还没有起草好这条建议的需求文档。"}
       />
+      </div>
       {ask && (
         <CandidateDialogs
           ask={ask}

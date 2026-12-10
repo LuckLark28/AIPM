@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { ConfigGet } from "../../engine/types";
 import type { Actions } from "../../hooks/useActions";
 import { CONFIG_HINTS, mutationView, setupArgv, suggestTestReport, trunkNote, type ScalarKey } from "../../model/setup";
-import { CheckRow, ResultBox } from "./parts";
+import { ResultBox, SettingRow } from "./parts";
 
 const LABELS: Record<ScalarKey, string> = { base_branch: "主干分支", "agents.command": "启动 AI 的命令", "commands.test": "项目的测试命令", "commands.test_report": "逐个用例的测试命令" };
 const PLACEHOLDERS: Record<ScalarKey, string> = {
@@ -33,10 +33,23 @@ function Row({ k, cfg, actions, onChanged }: { k: ScalarKey; cfg: ConfigGet; act
   }
 
   return (
-    <div className="config-row">
-      <span className="config-label">{LABELS[k]}</span>
-      <div className="config-value">
-        {editing ? (
+    <SettingRow
+      title={LABELS[k]}
+      desc={CONFIG_HINTS[k]}
+      warn={note}
+      control={
+        !editing && (
+          <>
+            <code title={value}>{value || "（空）"}</code>
+            <button className="btn" onClick={() => (setText(value), setEditing(true))}>
+              修改…
+            </button>
+          </>
+        )
+      }
+    >
+      {editing && (
+        <div className="set-edit">
           <input
             className="text-input"
             value={text}
@@ -45,50 +58,36 @@ function Row({ k, cfg, actions, onChanged }: { k: ScalarKey; cfg: ConfigGet; act
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void save()}
           />
-        ) : (
-          <code>{value || "（空）"}</code>
-        )}
-        <p className="small muted">{CONFIG_HINTS[k]}</p>
-        {suggestion && text !== suggestion && (
-          <p className="small">
-            按你的测试命令，可以用 <code>{suggestion}</code>{" "}
-            <button className="link" onClick={() => setText(suggestion)}>
-              填进去
+          {value && (
+            <button className="btn" onClick={() => (setEditing(false), setText(value))}>
+              取消
             </button>
-          </p>
-        )}
-        {note && <p className="small tone-warn">{note}</p>}
-        <ResultBox scope={state} onDismiss={() => actions.dismiss(scope)} />
-      </div>
-      <div className="config-buttons">
-        {editing ? (
-          <>
-            <button className="btn primary" disabled={!args || args[3] === value || !!state.running} onClick={() => void save()}>
-              保存
-            </button>
-            {value && (
-              <button className="btn" onClick={() => (setEditing(false), setText(value))}>
-                取消
-              </button>
-            )}
-          </>
-        ) : (
-          <button className="btn" onClick={() => (setText(value), setEditing(true))}>
-            修改
+          )}
+          <button className="btn primary" disabled={!args || args[3] === value || !!state.running} onClick={() => void save()}>
+            保存
           </button>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+      {editing && suggestion && text !== suggestion && (
+        <p className="small">
+          按你的测试命令，可以用 <code>{suggestion}</code>{" "}
+          <button className="link" onClick={() => setText(suggestion)}>
+            填进去
+          </button>
+        </p>
+      )}
+      <ResultBox scope={state} onDismiss={() => actions.dismiss(scope)} />
+    </SettingRow>
   );
 }
 
 export default function ConfigRows({ cfg, actions, onChanged, keys }: { cfg: ConfigGet; actions: Actions; onChanged: () => void; keys: ScalarKey[] }) {
   return (
-    <div className="config-rows">
+    <>
       {keys.filter((k) => cfg.items[k]).map((k) => (
         <Row key={`${k}:${cfg.items[k]!.value ?? ""}`} k={k} cfg={cfg} actions={actions} onChanged={onChanged} />
       ))}
-    </div>
+    </>
   );
 }
 
@@ -100,20 +99,24 @@ export function MutationRow({ cfg, actions, onChanged }: { cfg: ConfigGet; actio
   if (!v) return null;
   const state = actions.state(MUTATION);
   const set = (to: "required" | "off") => void actions.run(MUTATION, to === "off" ? "放弃变异检查" : "恢复变异检查", setupArgv.mutation(to)).then(onChanged);
+  const hasCommand = !!cfg.items["commands.mutation"]?.value;
   return (
-    <div className="config-row">
-      <span className="config-label">变异检查</span>
-      <div className="config-value">
-        <CheckRow tone={v.blocks ? "warn" : "ok"} text={v.text} detail={v.detail} />
-        <ResultBox scope={state} onDismiss={() => actions.dismiss(MUTATION)} />
-      </div>
-      <div className="config-buttons">
-        {!cfg.items["commands.mutation"]?.value && (
-          <button className="btn" disabled={!!state.running} onClick={() => set(v.value === "off" ? "required" : "off")}>
-            {v.value === "off" ? "恢复这一项核对" : "放弃这一项核对"}
-          </button>
-        )}
-      </div>
-    </div>
+    <SettingRow
+      title="核对测试是否真的管用（变异检查）"
+      desc={hasCommand ? v.text : v.detail}
+      warn={v.blocks ? v.text : null}
+      control={
+        hasCommand ? (
+          <code title={v.detail ?? undefined}>{v.detail}</code>
+        ) : (
+          <select className="select" aria-label="没有变异检查命令时" value={v.value} disabled={!!state.running} onChange={(e) => set(e.target.value as "required" | "off")}>
+            <option value="required">必须核对</option>
+            <option value="off">放弃这一项核对</option>
+          </select>
+        )
+      }
+    >
+      <ResultBox scope={state} onDismiss={() => actions.dismiss(MUTATION)} />
+    </SettingRow>
   );
 }

@@ -100,6 +100,12 @@ export interface ChangeStatus {
   branch?: string;
   approvals: Approval[];
   tasks: Record<string, { status: string; [k: string]: unknown }>;
+  /** 测试的状态、修过几次（旧版引擎没有） */
+  tests?: Record<string, { status: string; fix_attempts: number; disputes: number; [k: string]: unknown }>;
+  /** 引擎执行过的发布、发布后检查和回滚 */
+  releases?: { action: string; ok: boolean; at: string; by: string; commit: string; reason: string; detail: string }[];
+  /** 成功标准的结论；观察期没结束、还没评估时 null */
+  outcome?: { evaluated_at: string; criteria: Record<string, string>; evaluations?: Record<string, { by: string; at: string; note: string }> } | null;
   approval_reasons?: string[];
   paused?: Paused | null;
   rereview?: Rereview | null;
@@ -107,7 +113,7 @@ export interface ChangeStatus {
   updated_at: string;
   suspended: boolean;
   /** 这台电脑上正在跑的会话；key 是 变更:角色:哪件事 */
-  running_sessions: { key: string; role: string | null; [k: string]: unknown }[];
+  running_sessions: { key: string; role: string | null; started_at?: string | null; [k: string]: unknown }[];
   discussion: unknown;
   discuss: DiscussOffer | null;
   /** 通道走哪些阶段（lanes.yaml）；读不到通道定义时 null。旧版引擎没有这一项。 */
@@ -218,6 +224,41 @@ export interface History {
   change: string | null;
   changes: string[];
   events: HistoryEvent[];
+}
+
+/** aipm metrics：流程类指标。算不出来的给 null，原因在 missing（02-engine.md 27.3） */
+export interface Span {
+  count: number;
+  median: number | null;
+  max: number | null;
+}
+
+export interface Metrics {
+  cr_bounce: { changes: number; by_stage: Record<string, { changes: number; bounced: number; rate: number | null; why_null: string | null }> } | null;
+  test_disputes: { disputes: number; verdicts: Record<string, number>; escalated_to_human: number } | null;
+  flow_times: { lane: string; stage: string; visits: number; total_seconds: Span; human_wait_seconds: Span }[] | null;
+  lane_changes: { changes_seen: number; upgrades: number; downgrades: number } | null;
+  outcomes: { changes: number; criteria: { met: number; not_met: number; not_evaluated: number }; rate: number | null; observing: number } | null;
+  ai_config_evals: { at: string; smoke: boolean; pass_rate: number | null; passed: boolean | null; regressions: number }[] | null;
+  missing: Record<string, string>;
+}
+
+/** aipm stats：会话和费用 */
+export interface Stats {
+  by_change: { change: string; sessions: number; failed: number; cost_usd: number; usage_unreadable: number; cost_assumed_usd: number }[];
+  discussions: { target: string; change: string | null; turns: number; cost_usd: number; usage_unreadable: number; cost_assumed_usd: number }[];
+  interventions: { escalations: number; answers: number; handoffs: number };
+  attention: string[];
+}
+
+/** aipm health report：可用率和事故 */
+export interface HealthReport {
+  probes: number;
+  failed_probes: number;
+  availability_percent: number | null;
+  incidents: { signal: string; detected_at: string; kind: string; recovered_at: string | null; seconds_to_recover: number | null }[];
+  targets: { availability_percent: number; recover_minutes: number };
+  met: { availability: boolean | null; recovery: boolean | null };
 }
 
 /** 引擎调用失败时 Rust 命令层返回的结构（src-tauri/src/engine.rs 的 EngineError）。 */

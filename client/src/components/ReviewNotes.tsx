@@ -19,7 +19,7 @@ export default function ReviewNotes({ review, error, onClose }: { review: Review
   return (
     <section className="review-notes" aria-label="审查意见">
       <div className="oq-title">
-        <h3>审查意见</h3>
+        <h3 className="grow">审查意见</h3>
         <button className="link" onClick={onClose}>
           收起
         </button>

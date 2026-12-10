@@ -1,0 +1,282 @@
+{
+  "since": null,
+  "until": null,
+  "cr_bounce": {
+    "changes": 1,
+    "by_stage": {
+      "plan": {
+        "levels": [
+          "L4"
+        ],
+        "changes": 1,
+        "bounced": 0,
+        "rate": 0.0,
+        "why_null": null
+      },
+      "design": {
+        "levels": [
+          "L3"
+        ],
+        "changes": 1,
+        "bounced": 0,
+        "rate": 0.0,
+        "why_null": null
+      },
+      "architect": {
+        "levels": [
+          "L1",
+          "L2"
+        ],
+        "changes": 1,
+        "bounced": 0,
+        "rate": 0.0,
+        "why_null": null
+      }
+    },
+    "by_level": {
+      "L1": {
+        "raised": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "open": 0
+      },
+      "L2": {
+        "raised": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "open": 0
+      },
+      "L3": {
+        "raised": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "open": 0
+      },
+      "L4": {
+        "raised": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "open": 0
+      }
+    }
+  },
+  "test_disputes": null,
+  "flow_times": [
+    {
+      "lane": "feature",
+      "stage": "plan",
+      "visits": 5,
+      "total_seconds": {
+        "count": 5,
+        "median": 1,
+        "max": 2
+      },
+      "human_wait_seconds": {
+        "count": 5,
+        "median": 1,
+        "max": 1
+      },
+      "suspended_seconds": {
+        "count": 5,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 5,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {
+        "awaiting_approval": {
+          "count": 5,
+          "median": 1,
+          "max": 1
+        }
+      }
+    },
+    {
+      "lane": "feature",
+      "stage": "design",
+      "visits": 1,
+      "total_seconds": {
+        "count": 1,
+        "median": 4,
+        "max": 4
+      },
+      "human_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "suspended_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {
+        "awaiting_approval": {
+          "count": 1,
+          "median": 0,
+          "max": 0
+        }
+      }
+    },
+    {
+      "lane": "feature",
+      "stage": "architect",
+      "visits": 1,
+      "total_seconds": {
+        "count": 1,
+        "median": 4,
+        "max": 4
+      },
+      "human_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "suspended_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {}
+    },
+    {
+      "lane": "feature",
+      "stage": "develop",
+      "visits": 1,
+      "total_seconds": {
+        "count": 1,
+        "median": 17,
+        "max": 17
+      },
+      "human_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "suspended_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {}
+    },
+    {
+      "lane": "feature",
+      "stage": "deploy",
+      "visits": 1,
+      "total_seconds": {
+        "count": 1,
+        "median": 7,
+        "max": 7
+      },
+      "human_wait_seconds": {
+        "count": 1,
+        "median": 4,
+        "max": 4
+      },
+      "suspended_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {
+        "awaiting_approval": {
+          "count": 1,
+          "median": 1,
+          "max": 1
+        },
+        "awaiting_release": {
+          "count": 2,
+          "median": 1,
+          "max": 1
+        },
+        "blocked": {
+          "count": 1,
+          "median": 1,
+          "max": 1
+        }
+      }
+    },
+    {
+      "lane": "feature",
+      "stage": "maintain",
+      "visits": 1,
+      "total_seconds": {
+        "count": 1,
+        "median": 1,
+        "max": 1
+      },
+      "human_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "suspended_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "rereview_wait_seconds": {
+        "count": 1,
+        "median": 0,
+        "max": 0
+      },
+      "waits": {
+        "awaiting_evaluation": {
+          "count": 1,
+          "median": 0,
+          "max": 0
+        }
+      }
+    }
+  ],
+  "lane_changes": {
+    "changes_seen": 7,
+    "upgrades": 0,
+    "downgrades": 0,
+    "by_pair": []
+  },
+  "outcomes": {
+    "changes": 1,
+    "criteria": {
+      "met": 1,
+      "not_met": 0,
+      "not_evaluated": 0
+    },
+    "rate": 1.0,
+    "why_null": null,
+    "observing": 0
+  },
+  "ai_config_evals": null,
+  "missing": {
+    "test_disputes": "还没有测试争议",
+    "ai_config_evals": "这台机器上还没有 aipm eval run 的结果（结果在本机的 .aipm/evals/，不在状态分支上）"
+  },
+  "see_also": {
+    "sessions_and_cost": "aipm stats --json",
+    "availability_and_incidents": "aipm health report --json"
+  }
+}

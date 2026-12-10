@@ -16,7 +16,7 @@
 第三批是接入项目和设置：
 
 - **接入项目**（设计第 2 节）：见下面“打开项目时自动做的”。
-- **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；最近一次项目初始化的结果和“重新了解项目”（`onboard start --again`）；隔离的开关和自检（初始化时自动跑过的结果，也能手动再跑）；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康是下一批。
+- **设置**（左栏底部的“设置”，中栏的一个标签页；设计 9.12，画布 Settings）：项目配置三项和审批人名单（`aipm config get/set`、`aipm config approver add|update|remove`），文件里改了、主干上还不是这样的写明“还没提交到主干”和主干上的旧值；最近一次项目初始化的结果和“重新了解项目”（`onboard start --again`）；隔离的开关和自检（初始化时自动跑过的结果，也能手动再跑）；这台电脑：定时任务（装没装、安装、移除）、签名密钥、环境检查、引擎命令。系统健康在总览里。
 - **调度器在不在运行**（第 7 节）现在也看定时任务：没装、没加载、被停用时左栏写“调度器没有在运行”，横幅上有“去设置”。
 
 第四批是讨论、新建需求和草稿，以及接入时的 Claude Code 命令和隔离：
@@ -36,7 +36,15 @@
 - **签名自动准备**：见下面“签名”。
 - **测试证据的两项配置**（设置）：逐个用例的测试命令 `commands.test_report`，和没有变异检查命令时要不要放弃那项核对 `test_evidence.mutation`。没配的话，新增函数的需求都会停在开发的检查 V7。放弃核对只由人点：初始化做完、没有变异检查命令时主窗口问一次，“以后再说”就不再问。
 
-系统健康、完整的流转历史、系统通知（9.8）、打包仍然没有做，按钮不可点（提示“还没做”）。引擎拒绝时（检查没通过、状态不对、签名不了、讨论开着）卡片上显示它的原话，客户端不自己判断能不能做。
+2026-12-10 按高密度 macOS 原型重做了样式和布局（设计第 2 节），并加上了：
+
+- **总览**：左栏最上面，全部需求一张表，每个需求的花费来自 `aipm stats`；下面是系统健康（`aipm metrics`、`aipm stats`、`aipm health report`）。
+- **流转历史**：`aipm history` 的全部记录，可以筛选。
+- **已上线、暂缓和废弃**：一个标签页里的三个列表。
+
+上面各批说的“卡片”现在是页面顶上的操作条加下面的内容（`Task.tsx`），能做的事没有变。
+
+系统通知（9.8）、打包仍然没有做，设置里写明“还没做”。引擎拒绝时（检查没通过、状态不对、签名不了、讨论开着）卡片上显示它的原话，客户端不自己判断能不能做。
 
 ## 目录
 
@@ -59,13 +67,15 @@ cd client
 pnpm install
 ```
 
-**浏览器预览（mock 模式）**：不在 Tauri 里运行时自动用样例数据，不运行引擎。按钮、确认框都能点开，但写操作不会执行：卡片上写明“浏览器预览（mock 模式）里不能执行写操作”和本来要运行的命令，不假装成功。批准前的自动检查用样例数据里存下的 `check` 输出。讨论回放示例项目上存下的一次讨论（`discuss-D-0001.json`、`discuss-CHG-0002.json`，假 agent 的回答），窗格上方和开头都写明是回放的样例、文档不会改；别的对象的讨论被拒绝。新建草稿、丢弃、交给引擎、改隔离、写 claude 的启动脚本、删 Claude 登录令牌都不执行；推荐的 claude 命令是模拟的。点“打开项目”会选到 `/demo/new-project`：先是令牌页（粘贴的内容不保存，随便填 20 个以上的字母），再进主窗口，正在初始化。
+**浏览器预览（mock 模式）**：不在 Tauri 里运行时自动用样例数据，不运行引擎。按钮、确认框都能点开，但写操作不会执行：卡片上写明“浏览器预览（mock 模式）里不能执行写操作”和本来要运行的命令，不假装成功。批准前的自动检查用样例数据里存下的 `check` 输出。讨论回放示例项目上存下的一次讨论（`discuss-D-0001.json`、`discuss-CHG-0002.json`，假 agent 的回答），窗格上方和开头都写明是回放的样例、文档不会改；别的对象的讨论被拒绝。新建草稿、丢弃、交给引擎、改隔离、写 claude 的启动脚本、删 Claude 登录令牌都不执行；推荐的 claude 命令是模拟的。点“打开其他项目…”会选到 `/demo/new-project`：先是令牌页（粘贴的内容不保存，随便填 20 个以上的字母），再进主窗口，正在初始化。
 
 ```sh
 pnpm dev          # 打开 http://localhost:1420
 ```
 
-项目初始化的别的状态用网址参数看，例如 `http://localhost:1420/?onboard=done`，再打开任何一个示例项目：`queued`（排着队）、`running`、`done`、`blocked`、`claude`（找不到 claude）、`token`（没有令牌）、`schedule`（定时任务装不了）、`folder`（选的是子目录，只对“打开项目”）。不带参数时示例项目 textkit 照旧。
+项目初始化的别的状态用网址参数看，例如 `http://localhost:1420/?onboard=done`，再打开任何一个示例项目：`queued`（排着队）、`running`、`done`、`blocked`、`claude`（找不到 claude）、`token`（没有令牌）、`schedule`（定时任务装不了）、`folder`（选的是子目录，只对“打开其他项目…”）。不带参数时示例项目 textkit 照旧。
+
+打开项目页的卡片用 `?recent=0` 到 `?recent=12` 看不同的个数；除了 textkit 都是编的（待办数、读取中、找不到、打不开、很长的名字），点了打不开。
 
 **桌面应用**：要 Rust 工具链。
 
@@ -84,7 +94,7 @@ pnpm tauri dev
 
 ### 打开项目时自动做的
 
-项目选择页只有一个“打开项目”：选了目录就打开它，从最近的项目打开也走同一条路。人最多给一样东西，Claude 登录令牌；别的由 Tauri 命令 `connect_project`（`src-tauri/core/src/connect.rs`）做，返回能不能进主窗口、停在哪里、为什么：
+项目选择页是最近项目的卡片，最后一张是“打开其他项目…”：选了目录就打开它，从最近的项目打开也走同一条路。人最多给一样东西，Claude 登录令牌；别的由 Tauri 命令 `connect_project`（`src-tauri/core/src/connect.rs`）做，返回能不能进主窗口、停在哪里、为什么：
 
 1. `init --check`。接入不了（不是仓库、没有提交、在别的项目里面）就显示原因和“改好了，重新识别”；选的是子目录时有“改用 <仓库根目录>”。
 2. 没有令牌（钥匙串里没有，引擎命令里也没写，而且系统支持钥匙串；只在工作台自己的环境里有的不算，定时任务拿不到）：什么都不动，先到令牌页。页上是能直接运行的完整命令，可以复制，也可以“在终端里运行”（命令层写好固定内容的 `claude-setup-token.command`，用 `/usr/bin/open` 打开，不接受界面传来的命令）。这时连 claude 也找不到的话，说明先装什么，可以重新找，也可以先进主窗口去设置里填启动命令。
@@ -121,7 +131,7 @@ pnpm tauri dev
 
 `src-tauri/core/src/engine.rs` 里有两张，别的子命令、别的选项、格式不对的编号一律拒绝，引擎不会被启动。参数直接交给进程，不经过 shell，最后都加 `--json`。
 
-**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`、`onboard show`。`init --check`、`config get`、`doctor signing` 是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。`open-question list` 也接受 `--draft D-n`。
+**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`metrics`、`stats`、`health report`（这三条不带选项；`health check` 会判定事故、自动回滚，不在里面）、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`、`onboard show`。`init --check`、`config get`、`doctor signing` 是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。`open-question list` 也接受 `--draft D-n`。
 
 **写**（`WRITE`，Tauri 命令 `engine_act`）：每条命令只有下面这几种写法，顺序固定。`CHG-n` 这样的编号按种类核对格式；自由文字（理由、回答）只能出现在 `--reason`、`--text` 后面，去掉首尾空白后不能是空的，最多 4000 字，不能有换行和制表以外的控制字符，交给引擎时写成一个参数 `--reason=<文字>`，以 `-` 开头也不会被当成选项。
 
@@ -296,6 +306,12 @@ cargo test -- --ignored --nocapture one_person_from_connect
 
 ```sh
 .venv/bin/python client/scripts/make_fixtures.py --connect-only
+```
+
+只重新生成系统健康和费用的那三份（示例项目已经建好，别的样例不动）：
+
+```bash
+.venv/bin/python client/scripts/make_fixtures.py --health-only --dir "$TMPDIR/aipm-workbench-demo"
 ```
 
 ## 客户端自己存什么

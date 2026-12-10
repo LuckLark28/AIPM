@@ -32,6 +32,21 @@ function who(e: HistoryEvent): string {
   return "";
 }
 
+const CR_STATUS: Record<string, string> = { open: "等处理", under_review: "正在评估", accepted: "同意了", rejected: "没有同意", applied: "改好了" };
+
+/** 修改请求、测试争议的变化（history.object_events）：新建时 fields 是内容，之后是 {键: {from, to}}。 */
+function crText(e: HistoryEvent): string | null {
+  const id = String(e.subject ?? "").split("/").pop();
+  const f = e.fields ?? {};
+  const name = `修改请求 ${id}`;
+  if (e.created) return `提出${f.disputed_test ? `测试争议 ${id}（${f.disputed_test}）` : name}${f.claim ? `：${f.claim}` : ""}`;
+  const to = f.status?.to;
+  if (to) return `${name}：${CR_STATUS[to] ?? to}${e.why ? `，${e.why}` : ""}`;
+  return f.arbitration ? `${name}：有了仲裁结论` : null;
+}
+
+const REREVIEW: Record<string, string> = { signed: "已签名，等重新审查", voided: "签名作废", effective: "重新审查通过，签名生效" };
+
 function where(x: { stage?: string; state?: string } | undefined): string {
   if (!x) return "";
   return `${stageName(x.stage)}·${stateName(x.state)}`;
@@ -84,6 +99,19 @@ export function activityLine(e: HistoryEvent): ActivityLine | null {
       if (e.event === "closed") return { ...base, who: "", text: `讨论结束${e.cost_usd != null ? `，共 ${Number(e.cost_usd).toFixed(2)} 美元` : ""}` };
       return null;
     }
+    case "cr": {
+      const text = crText(e);
+      return text ? { ...base, text } : null;
+    }
+    case "rereview":
+      return { ...base, text: `${stageName(e.stage)}：${REREVIEW[e.event] ?? e.event}${e.reason ? `（${e.reason}）` : ""}`, tone: e.event === "voided" ? "bad" : "normal" };
+    case "unsuspend":
+      return { ...base, text: "从暂缓恢复" };
+    case "answer":
+    case "open_question":
+      return { ...base, text: `回答 ${e.question}：${e.answer ?? e.text ?? ""}` };
+    case "candidate":
+    case "followup":
     case "update":
       return null;
     default:
@@ -98,4 +126,52 @@ export function activity(events: HistoryEvent[] | null | undefined, limit = 50):
     if (line) out.push(line);
   }
   return out;
+}
+
+// ---------- 流转历史页的筛选 ----------
+
+export type HistoryFilter = "all" | "human" | "cr" | "lane" | "ai";
+
+export const HISTORY_FILTERS: [HistoryFilter, string][] = [
+  ["all", "全部"],
+  ["human", "人的操作"],
+  ["cr", "修改请求"],
+  ["lane", "通道变更"],
+  ["ai", "AI 会话和花费"],
+];
+
+function inFilter(e: HistoryEvent, f: HistoryFilter): boolean {
+  switch (f) {
+    case "all":
+      return true;
+    case "human":
+      return e.type === "human" || e.type === "approval";
+    case "cr":
+      return e.type === "cr" || /(^|\/)CR-/.test(String(e.subject ?? ""));
+    case "lane":
+      return e.from?.lane != null && e.to?.lane != null && e.from.lane !== e.to.lane;
+    case "ai":
+      return e.type === "session" || e.type === "discussion";
+  }
+}
+
+export interface HistoryRow extends ActivityLine {
+  /** 记录里能核对的东西：审计号、花费、提交 */
+  record: string;
+}
+
+/** 全部流转记录，新的在上面。和动态用同一套翻译；字段更新这种不单独列的照样不列。 */
+export function historyRows(events: HistoryEvent[] | null | undefined, f: HistoryFilter): HistoryRow[] {
+  const out: HistoryRow[] = [];
+  for (const e of events ?? []) {
+    const line = inFilter(e, f) ? activityLine(e) : null;
+    if (!line) continue;
+    const record = [
+      e.audit ? `审计 ${String(e.audit).slice(0, 8)}` : "",
+      e.type === "session" && e.cost_usd != null ? `$${Number(e.cost_usd).toFixed(2)}` : "",
+      e.commit ? String(e.commit).slice(0, 8) : "",
+    ];
+    out.push({ ...line, record: record.filter(Boolean).join(" · ") });
+  }
+  return out.reverse();
 }
