@@ -518,7 +518,7 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   } else if (cmd === "approve") text = o.state === "awaiting_release" ? "已批准发布，等你点“执行发布”" : `已批准，进入${stageName(o.stage)}`;
   else if (cmd === "submit") text = o.state === "awaiting_approval" ? "已提交，等你批准" : "已提交";
   else if (cmd === "reject" && o.withdrawn) text = "已撤回发布确认，线上没有变化";
-  else if (cmd === "outcome") text = o.state === "done" ? "已记下。全部成功标准都有结论，这个需求关闭了" : "已记下";
+  else if (cmd === "outcome") text = o.state === "done" ? "全部验收完了，这个需求关闭了" : `${args[2]} 已记为${args[3] === "met" ? "达成" : "没达成"}，请接着验收剩下的`;
   else if (cmd === "signal") text = "已忽略";
   else if (cmd === "reject") {
     const then = o.stage === "plan" ? "" : "，AI 会按你的理由改"; // 由人提的需求停在需求阶段，没有角色在改，等人接着讨论

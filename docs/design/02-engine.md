@@ -2422,7 +2422,7 @@ contracts:
 | 4 | `question` | 角色上报、还没回答的问题；triager 的问题是项目级的（`change_id` 为 null） | `question_id`（`Q-n` 或信号编号）、`role`、`stage`、`signal` |
 | 4 | `change_request` | 要人裁决的变更请求（L3、L4、破坏性的 L2），`open` 或 `under_review` | `cr_id`、`level`、`target`、`breaking`、`raised_by`、`evidence`、`proposed_change`、`blocking_tasks`、`signal` |
 | 4 | `test_dispute` | 升级到人的测试争议 | `cr_id`、`disputed_test`、`raised_by`、`evidence`、`blocking_tasks`、`arbitration`（`verdict`、`cited_clauses`、`reasoning`，没有仲裁过是 null）、`signal` |
-| 5 | `evaluation` | `awaiting_evaluation`：等人评估不可度量的成功标准 | `criteria`（每条：`id`、`statement`、`how`、`by`、`when`）、`evaluate_by`、`overdue` |
+| 5 | `evaluation` | `awaiting_evaluation`：等人评估不可度量的成功标准 | `criteria`（还没评估的，每条：`id`、`statement`、`how`、`by`、`when`）、`all`（由人评估的全部，按需求里的顺序，多两项：`verdict` 是 `met`、`not_met` 或 null，`note` 是写下的依据）、`evaluate_by`、`overdue` |
 | 6 | `postmortem_overdue` | 来源是复盘、`due_at` 已过的候选 | 同 `candidate` |
 | 7 | `candidate` | 待处理的需求候选 | `candidate_id`、`sources`（每条：`signal`、`type`、`summary`）、`suggested_lane`、`priority`、`related_changes`、`previously_rejected`、`due_at`、`postmortem` |
 | 8 | `reminder` | 其余没处理的提醒信号（偶发失败、会话启动不起来、评估逾期……），没有被哪个暂停代表 | `signal`、`severity` |

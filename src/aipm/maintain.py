@@ -409,16 +409,24 @@ def monitor_change(project: Project, change: Change, at: str, keep_done: bool = 
     return report
 
 
-def pending_evaluations(change: Change) -> list[dict]:
-    """还在等人评估的成功标准，带上当初写下的判断方式。"""
+def human_evaluations(change: Change) -> list[dict]:
+    """由人评估的成功标准，按需求里的顺序，带上当初写下的判断方式。verdict 是人的结论（met、not_met），还没评估的是 None。"""
     outcome = change.status.get("outcome") or {}
+    verdicts, done = outcome.get("criteria") or {}, outcome.get("evaluations") or {}
     out = []
     for sc in (change.trace or {}).get("success_criteria") or []:
-        if (outcome.get("criteria") or {}).get(sc["id"]) == "not_evaluated":
+        waiting = verdicts.get(sc["id"]) == "not_evaluated"
+        if waiting or sc["id"] in done:
             ev = sc.get("evaluation") or {}
             out.append({"id": sc["id"], "statement": sc["statement"], "how": sc.get("reason") or "",
-                        "by": ev.get("by") or "未指定", "when": ev.get("when") or "未指定"})
+                        "by": ev.get("by") or "未指定", "when": ev.get("when") or "未指定",
+                        "verdict": None if waiting else verdicts.get(sc["id"]), "note": (done.get(sc["id"]) or {}).get("note")})
     return out
+
+
+def pending_evaluations(change: Change) -> list[dict]:
+    """还在等人评估的成功标准。"""
+    return [{k: c[k] for k in ("id", "statement", "how", "by", "when")} for c in human_evaluations(change) if c["verdict"] is None]
 
 
 def set_outcome(project: Project, change: Change, sc_id: str, verdict: str, note: str, by: str) -> tuple[dict, str | None]:

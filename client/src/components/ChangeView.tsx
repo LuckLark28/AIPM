@@ -272,7 +272,7 @@ export default function ChangeView({ engine, project, change, items, events, rev
               {showSheet ? (
                 <ReleaseSheet change={change} sheet={sheet} error={sheetRead.error ? engineSays(sheetRead.error) : null} events={events} />
               ) : card.kind === "evaluation" ? (
-                <Evaluation criteria={card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
+                <Evaluation criteria={card.item?.detail?.all ?? card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
               ) : showReview && card.reviewKind ? (
                 <ReviewNotes review={review.value} error={review.error ? engineSays(review.error) : null} onClose={() => setShowReview(false)} />
               ) : null}

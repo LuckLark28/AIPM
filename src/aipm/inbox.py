@@ -205,7 +205,7 @@ def _change_items(change: Change, s: dict, entered: tuple[dict, str] | None, at:
                          since=outcome.get("evaluated_at") or since_state,
                          commands=[f"aipm outcome show --change {cid}",
                                    f"aipm outcome set <SC-n> <met|not_met> --change {cid} --note \"<依据>\"（要签名）"],
-                         detail={"criteria": maintain.pending_evaluations(change), "evaluate_by": by,
+                         detail={"criteria": maintain.pending_evaluations(change), "all": maintain.human_evaluations(change), "evaluate_by": by,
                                  "overdue": bool(by and parse_time(by) and parse_time(at) and parse_time(at) > parse_time(by))}))
     elif state == "blocked":
         p = handoff.paused_by(s) or {}

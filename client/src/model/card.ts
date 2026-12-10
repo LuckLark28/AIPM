@@ -315,10 +315,11 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
     }
     case "evaluation": {
       const n = (detail.criteria ?? []).length;
+      const judged = (detail.all ?? []).length - n; // 旧版引擎没有 all
       return {
         ...base,
         kind: "evaluation",
-        headline: `已上线，有 ${n} 条成功标准等你验收`,
+        headline: judged > 0 ? `已验收 ${judged} 条，还有 ${n} 条等你验收` : `已上线，有 ${n} 条成功标准等你验收`,
         lines: [`这几条没有线上指标，要你亲自试。每条选达成或没达成，全部选完这个需求就关闭。${detail.evaluate_by ? `请在 ${clock(detail.evaluate_by)} 之前验收${detail.overdue ? "，已经过了" : ""}。` : ""}`],
       };
     }

@@ -139,6 +139,17 @@ def test_an_evaluation_after_the_window(live):
     assert of(live, "evaluation", "2026-04-01T00:00:00Z")[0]["detail"]["overdue"] is False
 
 
+def test_an_evaluated_criterion_stays_in_the_list_with_its_verdict(live):
+    """评估过的留在原来的位置、带着结论，客户端不会让下一条顶上来；指标判定的不在里面。"""
+    live.write_trace(success_criteria=TRACE_SC + [SUBJECTIVE, {**SUBJECTIVE, "id": "SC-3"}])
+    metric(live, 0.4)
+    monitor(live, "2026-03-31T00:00:00Z")
+    assert live.run("outcome", "set", "SC-2", "met", "--note", "顺手", "--by", "alice")[0] == 0
+    detail = of(live, "evaluation")[0]["detail"]
+    assert [(c["id"], c["verdict"], c["note"]) for c in detail["all"]] == [("SC-2", "met", "顺手"), ("SC-3", None, None)]
+    assert [c["id"] for c in detail["criteria"]] == ["SC-3"]
+
+
 def test_candidates_incidents_and_reminders_at_project_level(ws):
     a = ingest(ws, "引导第三步看不懂")
     assert new_candidate(ws, a)[0] == 0
