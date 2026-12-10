@@ -30,7 +30,14 @@
 
 **启动**：项目选择，列出最近打开的项目，可以打开其他本地项目或新建项目。
 
-**接入一个项目**：选目录 → 识别 Git 仓库和主干 → `aipm init` → 项目配置（主干分支、审批身份和 SSH 公钥、Agent 启动命令、项目的测试命令）→ 环境检查（Git 和签名、`aipm doctor isolation`、发布凭据是否配置）→ 安装定时任务。
+**接入一个项目**（2026-12-09 重新定：人只选项目、给一次 Claude 登录令牌，别的都自动做，要改的去设置里改）：
+
+1. 选目录。选了就是它，不再出现“接入这个目录”“换一个目录”。只有接入不了时（不是 Git 仓库、没有提交、选的是仓库的子目录、在别的 AIPM 项目里面）停下来说明要做什么。
+2. 钥匙串里还没有 Claude 登录令牌时，停在令牌页：给出能直接运行的 `claude setup-token`（找到的 claude 的完整路径，它常常不在 PATH 上），人把令牌粘贴回来。已经有令牌的（第二个项目起）没有这一页。
+3. 进入主窗口，顶上写“项目正在初始化”和现在做到哪一步。下面这些自动做，不问人：`aipm init`；生成签名密钥、登记审批人（不提示）；找 claude、写 `agents.command`；把令牌的名字加进 `agents.env`；打开引擎的隔离，并由它代替 Claude Code 自己的命令沙箱；装定时任务（令牌页上有一句说明，设置里可以移除）；交给引擎初始化（9.15）：隔离自检、AI 了解项目、补上测试指令并真的运行一遍。
+4. 找不到 claude 时停在这里，提示去设置里填启动命令，填了接着做。初始化没做成的写明原因，可以重试。
+
+自动做的只填空着的项，人写过的值不改。没有变异检查命令时要不要放弃那项核对（`test_evidence.mutation`）仍由人决定：它放宽的是质量检查，不是准备工作。初始化做完时问一次，不挡着人用面板。
 
 **主窗口**分三栏：
 
@@ -465,6 +472,51 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 2026-12-07 定：minor 通道的人工批准从技术方案出口改到需求上，技术方案靠独立审查和闸门。原来在技术方案出口批准一次、同时覆盖需求文档和技术方案，是因为需求文档由 planner 起草，人到那一步才第一次看到它；有了工作台，minor 的需求文档也是人聊出来的（或在评审页上看过的），再让人批准技术方案和“人只管需求”不一致。
 
 `templates/config/lanes.yaml` 里 minor 的 `human_gates` 已改成 `[plan, deploy]`，并带上 feature 的后两条条件审批（新增外部依赖或服务、任务数超过阈值）：不然 minor 的技术方案在这两种情况下比 feature 还少一次人工审批。通道表见 [01-protocol.md](01-protocol.md) 第 7 节和 7.1.1。引擎的逻辑没有改：“一次批准覆盖需求文档和技术方案”的处理留着，给自己把 minor 配成 `[architect, deploy]` 的项目用。已经接入的项目用的是自己的 `lanes.yaml`，不会自动变；`aipm upgrade` 把新模板放进 `.aipm/upgrade/`，由项目决定跟不跟。
+
+### 9.15 项目初始化（已实现）
+
+接入之后由调度器做一次：了解项目，补上测试指令。放在调度器里，不放在客户端里：检查命令以后就在调度器的环境（PATH、隔离、令牌）里运行，在别的环境里验证过不算数；关掉客户端也不中断。代码在 `src/aipm/onboard.py`。
+
+**命令**
+
+- `aipm onboard start [--again]`：只能由人（客户端）运行，不签名。把初始化记为要做；已经在做或做完了时不变，`--again` 重新做（次数从头算）。`blocked` 的直接 `start` 就是重试，也从头算。`--json` 输出和 `show` 一样的字段，另有 `started`（这次有没有记下新的）。
+- `aipm onboard show --json`：只读。字段见下。
+
+```json
+{"state": "none|queued|running|done|blocked",
+ "needed": true,
+ "step": "isolation|survey|verify|null",
+ "attempt": 1, "max_attempts": 3,
+ "started_at": null, "updated_at": null, "finished_at": null,
+ "summary": "AI 对项目的了解，几句话",
+ "notes": ["人应当知道的事"],
+ "commands": {"commands.test": {"value": "…", "by": "ai|human", "verified": true, "detail": "在主干 abc1234 上通过，12 秒"},
+              "commands.test_report": {"value": "…", "by": "ai", "verified": true, "detail": "…"}},
+ "isolation": {"ok": true, "lines": ["检查命令：通过", "会话：通过"]},
+ "problem": null, "log": null, "cost_usd": 0.0}
+```
+
+还没有结果的字段：`summary` 是空字符串，`notes` 是 `[]`，`commands` 是 `{}`，`isolation` 是 `{"ok": null, "lines": []}`。`isolation.ok` 是两样都在隔离里；`mode: warn` 或没有 `isolation` 这一节时是 false，照常做，`lines` 里写明没有隔离。`state` 是 `queued` 时，`notes` 里写明在等什么（额度、还没有调度过、最近一次调度出错）。
+
+`needed`：还没初始化过（`none`），而且 `agents.command`、`commands.test`、`commands.test_report` 有空着的。以前手工配好的项目是 false，打开时不触发初始化。
+
+**状态**在本机的 `.aipm/onboard/state.json`，不进状态分支（它说的是这台机器），会话读不到也写不了。
+
+**步骤**（调度器的一轮里，和别的事一样受调度锁、额度、费用记录约束）
+
+1. `isolation`：检查命令和会话的隔离自检。`mode: required` 而用不上时 `blocked`，原因写进 `problem`。
+2. `survey`：启动一个会话，角色 `surveyor`，工作目录 `.aipm/onboard/work/`。主检出只读（和起草候选的 planner 一样），只能写工作目录里的 `proposal.json`（`schemas/onboard-proposal.schema.json`），Bash 里没有项目的程序，也不能运行 `aipm`。能写什么由引擎按角色写死，不看 `aipm.yaml` 的 `roles`。它写：项目的几句话介绍、`has_tests`、两条测试指令、一两个现成的测试文件作样本、要人知道的事。
+3. `verify`：引擎自己核对，不信会话的话。指令要是一行，`test_report` 要有 `{tests}` 和 `{report}`，样本要是主干上有的文件。然后导出主干的干净副本（每条指令各一份，不是 git 工作区），经 `checks.run` 运行：`test` 退出码为 0；`test_report` 在样本上产出读得懂的结果，而且至少有一个用例通过。都过了才写进 `aipm.yaml`。没过就带着指令的输出再启动一次会话，最多 3 次，用完 `blocked`，写明最后一次的指令和输出。
+
+**规则**
+
+- AI 不改 `aipm.yaml`。会话只交提议，引擎核对之后写，只填空着的项；人已经写了的那一条不动，只拿来验证，验证没过写进 `notes`。写之前重新读一遍文件：初始化期间人填了的以人的为准。
+- 项目还没有测试（`has_tests: false`，引擎自己也核对样本是空的）时，指令没法验证：照样写进去，`verified: false`，说明第一批测试写出来之后才知道对不对。连该用什么指令都说不出的（还没有代码），那一条留空，写进 `notes`。主干的测试目录（`paths`）里其实有文件时也写进 `notes`。
+- 会话没有启动起来（登录失效、额度用完）不算一次尝试，连续两次就 `blocked`，把会话的原话写进 `problem`。
+- 引擎从不因为初始化去改 `test_evidence`、`paths`、角色权限。源码和测试目录和 `paths` 对不上时写进 `notes`。
+- 调度器在中途被停掉，下一次从当前步骤重做，不会一直停在 `running`（没有调度在运行时 `show` 给出 `queued`）。连续 3 次都在中途停掉就 `blocked`。
+- 引擎自己出错（git 判定不了、没有主干、没有 `agents.command`、`aipm.yaml` 的写法只能手工改……）不算 AI 的尝试，直接 `blocked`，原因写进 `problem`。
+- 次数和提醒只有这一套：不按 `max_no_progress` 停，也不另发提醒信号。
 
 ## 10. 不做的东西
 

@@ -32,7 +32,7 @@ from . import permissions, units
 from .repo import AipmError, Project, git, spawn_fast
 
 # agent 能用的引擎命令。没列出的（approve、reject、resume、suspend、regress、cancel、lane set、deploy run、rollback run、outcome set、
-# candidate approve/reject、answer、open-question resolve、config set、config approver、config env、dispatch、new（含 new --draft）、draft new/discard、
+# candidate approve/reject、answer、open-question resolve、config set、config approver、config env、dispatch、onboard、new（含 new --draft）、draft new/discard、
 # init、develop、eval run、health、monitor、verify、guard……）
 # 只能由人或引擎运行
 AGENT_AIPM = {
@@ -68,7 +68,8 @@ def discussion_allows(positional: list[str], candidate: str | None) -> bool:
 # 只有审查的角色能运行的：给结论、结束一轮、确认意见解决没有。角色不能给自己的产出下审查结论（引擎这边 review.py 也核对）
 REVIEWER_ONLY = {("review", "verdict"), ("review", "done"), ("review", "resolve"), ("review", "reopen")}
 # 审查的角色不运行项目配置的程序（agents.bash）：那些程序执行被审的代码，被审的代码不该在审查者的会话里运行（第 22 节）
-NO_CONFIGURED_COMMANDS = {"reviewer"}
+# 项目初始化的 surveyor 也一样：它提议的指令由引擎在干净副本里运行
+NO_CONFIGURED_COMMANDS = {"reviewer", permissions.SURVEYOR}
 # ---------- git：每个子命令一份参数白名单 ----------
 # 参数的形态：flags 不带值；stuck 的值只能贴着写（--x=值、-x值），不会吃掉下一个词；value 必须带值，可以是下一个词。
 # 值的类型：int 只能是数字，plain 不核对，rev 是提交（按版本规则核对），path 是工作区里的文件。
@@ -179,8 +180,8 @@ class Who:
                          if not _under(self.work_root, x)]
         # 起草候选需求文档的 planner 在主检出里只读（03-workbench.md 第 5 节）：能读主检出的代码和文档，读不到引擎的本机文件、
         # 状态、各变更的工作区、草稿和别的候选的起草目录；写和运行命令仍只在自己的起草目录里
-        # 讨论草稿的 planner 一样：主检出只读，写和运行命令只在草稿的目录里
-        self.read_roots = [real(self.project.root)] if self.candidate or self.draft else []
+        # 讨论草稿的 planner、项目初始化的 surveyor 一样：主检出只读，写和运行命令只在自己的目录里
+        self.read_roots = [real(self.project.root)] if self.candidate or self.draft or self.role == permissions.SURVEYOR else []
         self.read_excluded = [real(self.project.root / ".aipm"), real(self.project.state_root), real(self.project.worktrees_root)]
 
     @property
@@ -380,6 +381,8 @@ def decide_bash(who: Who, command: str) -> str | None:
 
 
 def _allowed_text(who: Who) -> str:
+    if who.role == permissions.SURVEYOR:
+        return "你用不着 Bash：读主检出用 Read、Glob、Grep 工具，写 proposal.json 用 Write、Edit 工具，测试指令由引擎来运行"
     extra, quick = configured(who.project, who.role, who.unit), quick_check(who.project, who.role)
     return ("能运行的命令：aipm 里给 agent 用的子命令（aipm status、aipm check、aipm submit、aipm task、aipm cr、aipm review、"
             "aipm test result 等）；git 在自己工作区里的日常操作（status、diff、log、show、add、commit、restore、"
@@ -489,6 +492,8 @@ def _paths(who: Who, raws: list[str], cwds: list[Path]) -> None:
 # ---------- aipm ----------
 
 def _aipm(who: Who, args: list[str]) -> None:
+    if who.role == permissions.SURVEYOR:
+        raise Refused("了解项目的会话不运行 aipm 命令，要人知道的事写进 proposal.json 的 notes。" + _allowed_text(who))
     positional = [a for a in args if not a.startswith("-")]
     head = tuple(positional[:2])
     if not any(head[:len(k)] == k for k in AGENT_AIPM):

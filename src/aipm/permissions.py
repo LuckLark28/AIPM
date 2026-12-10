@@ -20,6 +20,9 @@ ROLE_STAGE = {
     "dev": "develop", "test": "develop", "e2e": "develop", "arbiter": "develop", "releaser": "deploy",
 }
 STAGELESS_ROLES = {"triager"}
+# 项目初始化的会话（03-workbench.md 9.15）。这个角色只有这一种会话，所以角色名就是标记；能写什么由引擎写死，不看 aipm.yaml 的 roles
+SURVEYOR = "surveyor"
+ONBOARD_WORK = ".aipm/onboard/work"  # 它的工作目录，相对主检出
 TASK_ROLES = units.TASK_ROLES  # develop 的任务只由这三种角色做；按任务、组件分的工作单元见 units.py
 
 
@@ -95,6 +98,14 @@ def _candidate_doc(project: Project, role: str, change_id: str | None, candidate
                            f"{candidate} --lane <通道> --reason <理由> 交给引擎。")
 
 
+def _survey(project: Project, target: Path) -> Decision:
+    """项目初始化的会话：主检出只读，只写工作目录里的 proposal.json。引擎核对、真的运行之后才写 aipm.yaml。"""
+    proposal = project.root.resolve() / ONBOARD_WORK / "proposal.json"
+    if target == proposal or (_in_temp(target) and not _is_under(target, project.root.resolve())):
+        return Decision(True)
+    return Decision(False, f"你在了解这个项目，只能写 {proposal}（临时文件写到系统临时目录）。主检出只读，aipm.yaml 由引擎在核对之后写。")
+
+
 def _draft_doc(project: Project, role: str, change_id: str | None, draft: str, target: Path) -> Decision:
     """讨论人的草稿的会话（02-engine.md 第 30 节）：没有变更，只写这份草稿的 intent.md、trace.yaml。
     draft.yaml（标题、建议的通道、交给引擎的记录）由人改；别的草稿、候选、变更的文件和主检出都不行。"""
@@ -165,6 +176,9 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
         return Decision(True)  # 不是引擎启动的 agent 会话，不归这里管
     if discussion is False:
         return Decision(False, "这次讨论已经结束或过期了，讨论的会话不能再写文件。人要接着讨论就重新打开。")
+
+    if role == SURVEYOR:  # 在看 roles 之前：旧项目的 aipm.yaml 里没有这个角色，也不能靠配置放宽
+        return _survey(project, (target if target.is_absolute() else work_root / target).resolve())
 
     config = project.config
     paths_cfg = config.get("paths") or {}

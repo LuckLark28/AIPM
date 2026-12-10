@@ -3,6 +3,7 @@
 M1：init / new / status / check / submit / approve / reject
 M2：guard write / develop start / develop merge / task start / task done
 调度器：dispatch
+项目初始化：onboard start / show（03-workbench.md 9.15）
 讨论：discuss（人和当前阶段的角色讨论变更、草稿、需求候选，02-engine.md 第 30 节）
 发布方案：deploy run / rollback run / hotfix scope；人工评估：outcome show / outcome set
 M6：signal ingest / list / dismiss，candidate new / list / show / brief / merge / approve / reject，monitor run
@@ -34,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import agents, checks, contracts, evals, flaky, forge, handoff, health, history, incident, maintain, owners, policy, release, remote, steps, workspace
 from . import state as store
 from . import cr as crs
-from . import broker, configedit, develop, discuss, docs, gates, guard, inbox, isolation, lanes, md, metrics, permissions, quality, questions, reqdoc, rereview, review, signing, units
+from . import broker, configedit, develop, discuss, docs, gates, guard, inbox, isolation, lanes, md, metrics, onboard, permissions, quality, questions, reqdoc, rereview, review, signing, units
 from .repo import (ENGINE_COMMIT, STAGES, AipmError, Change, Project, dump_yaml, find_project_root, find_work_root, git, git_run,
                    load_yaml, now, resource_root, sha256)
 
@@ -2806,6 +2807,8 @@ def _monitor_report(project: Project, r: dict, auto_rollback: bool, at: str | No
 def _engine_action(project: Project, job: agents.Job) -> dict:
     """调度器自己执行的确定性动作。不需要 agent。
     执行期间拿着这件事的锁（讨论据此不在这时打开），拿到锁之后再看一次讨论的标记（决定这一轮做什么之后才打开的讨论，第 30 节）。"""
+    if job.action == "onboard":  # 项目级的，没有变更。没通过也算做了这一步：接下来怎样记在初始化自己的状态里（9.15）
+        return {"key": job.key, "ok": True, "note": f"项目初始化：{onboard.resume_verify(project)}"}
     with agents.engine_lock(project, job) as held:
         if not held:
             return {"key": job.key, "ok": False, "skipped": "这件事已经在本机的别处执行"}
@@ -3176,6 +3179,30 @@ def cmd_config_env(args) -> int:
     return _config_written(args, data, what)
 
 
+def cmd_onboard_start(args) -> int:
+    """记下要做项目初始化，由调度器来做（03-workbench.md 9.15）。不签名。只能由人（客户端）运行。"""
+    _refuse_agents()
+    project = Project(find_project_root())
+    new = onboard.start(project, args.again)
+    data = onboard.show(project)
+    emit(args, {**data, "started": new}, "记下了，下一次调度开始初始化（aipm dispatch）。用 aipm onboard show 看做到哪一步" if new else
+         f"初始化{'已经做完了' if data['state'] == 'done' else '已经在做了'}，没有改动。要重新做用 --again")
+    return 0
+
+
+def cmd_onboard_show(args) -> int:
+    """项目初始化做到哪一步、结果（只读，9.15）。"""
+    d = onboard.show(Project(find_project_root()))
+    name = {"none": "没有做过", "queued": "等着做", "running": "正在做", "done": "做完了", "blocked": "停下了，等人处理"}[d["state"]]
+    lines = [f"项目初始化：{name}" + (f"（{d['step']}，第 {d['attempt']}/{d['max_attempts']} 次）" if d["step"] else "")
+             + ("。还有空着的配置，用 aipm onboard start 开始" if d["needed"] else "")]
+    lines += [f"  {x}" for x in (d["summary"], d["problem"] and f"原因：{d['problem']}", *d["isolation"]["lines"]) if x]
+    lines += [f"  {k}：{c['value'] or '（空）'}\n    {'验证过' if c['verified'] else '没有验证'}：{c['detail']}" for k, c in d["commands"].items()]
+    lines += [f"  注意：{n}" for n in d["notes"]] + ([f"  会话日志：{d['log']}"] if d["log"] else [])
+    emit(args, d, "\n".join(lines))
+    return 0
+
+
 def cmd_discuss(args) -> int:
     """aipm discuss <变更|草稿|候选>：人和这个阶段的角色讨论（03-workbench.md 9.3，02-engine.md 第 30 节）。
     标准输入一行一个 JSON（message、interrupt、end、ping），标准输出一行一个 JSON；字段见 30.3。只能由人（客户端）运行。"""
@@ -3317,7 +3344,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
                     flaky.record_findings(project.change(j.change_id), j.findings)
         state = agents.load_state(project)
         limit = conf.get("max_no_progress", 2)
-        stalled = [j for j in jobs if state.get(j.key, {}).get("no_progress", 0) >= limit]
+        stalled = [j for j in jobs if j.action != "onboard" and state.get(j.key, {}).get("no_progress", 0) >= limit]  # 初始化有自己的次数（9.15）
         jobs = [j for j in jobs if j not in stalled]
         waiting += [agents.Waiting(j.change_id, f"{j.role or '引擎'} 已连续 {limit} 次没有进展，不再自动重试（aipm dispatch --retry {j.key}）") for j in stalled]
         entry = {"round": number, "jobs": [j.as_dict() for j in jobs], "queued": drained,
@@ -3372,6 +3399,12 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             else:
                 lines.append(f"  {j.change_id} {j.role}：{note}")
                 entry["results"].append({"key": j.key, "ok": False, "handed_off": True, "paused": True, "note": note, "skipped": note})
+        for j in [j for j in sessions if j.action == "onboard"]:  # 项目初始化：先过隔离自检。用不上时它自己停下，不影响别的会话（9.15）
+            why = onboard.begin(project, j)
+            if why:
+                sessions.remove(j)
+                lines.append(f"  项目初始化：{why}")
+                entry["results"].append({"key": j.key, "skipped": why})
         if sessions and not conf.get("command"):
             raise AipmError("aipm.yaml 没有配置 agents.command（用来启动 agent 会话的命令）。用 --dry-run 可以只看计划。")
         guarded = agents.protections(project)
@@ -3398,7 +3431,7 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
             if reqdoc.doc_meta(maintain.candidate(project, j.candidate))["state"] != "drafting":
                 reqdoc.set_state(project, j.candidate, "drafting", "调度器启动 planner 起草")
         with ThreadPoolExecutor(max_workers=max(1, conf.get("max_parallel", 3))) as pool:
-            results = list(pool.map(lambda j: agents.launch(project, j), sessions))
+            results = list(pool.map(lambda j: (onboard if j.action == "onboard" else agents).launch(project, j), sessions))
         if sessions:  # 会话可能改了被 git 忽略的文件（提交和干净与否看不出来）：之前的检查结果不再复用（审查报告 G5）
             checks.forget()
         for job, result in zip(sessions, results):
@@ -3420,11 +3453,13 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
                 if job.key in rework_before and job.change_id:
                     owners.undo_relaunch(project.change(job.change_id), job.role, rework_before[job.key])
                 lines.append(f"  {who}：没有启动起来（{result['not_started']}）。模型一个 token 都没有用，不算 {job.role} 没有进展。日志 {result['log']}")
+                unstarted_sessions = unstarted_sessions or job.action == "onboard"
                 continue
             lines.append(f"  {who}：{outcome}，{'有进展' if result['progressed'] else '没有进展'}{cost}{'，' + quota if quota else ''}。日志 {result['log']}")
-            if hit:
+            if hit and job.action != "onboard":
                 lines.append(f"  {job.role} 连续 {count} 次没有进展：已暂停并提醒人处理（信号 {agents.stall(project, job, count)}）")
-        launched = [(j, r) for j, r in zip(sessions, results) if not r.get("skipped")]
+        # 初始化的会话没有启动起来由它自己数、自己停下（9.15），不再另发一条提醒；启动起来了照样说明会话能启动
+        launched = [(j, r) for j, r in zip(sessions, results) if not r.get("skipped") and not (j.action == "onboard" and r.get("not_started"))]
         trouble = agents.startup_check(project, launched) if launched else None
         if trouble and any(r.get("not_started") for _, r in launched):
             unstarted_sessions = True
@@ -3440,6 +3475,9 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
         entry["queued"] += drain()  # 会话刚留下的，马上执行，下一轮就能看到结果
         lines += [f"  {n}" for n in incident.sync(project)]
         store.checkpoint(f"第 {number} 轮")  # 一轮可能要几十分钟，不等整个调度结束才让别处看到
+        for j, r in zip(sessions, results):  # 放在最后：核对要真的运行项目的测试，别的变更这一轮的事先做完
+            if j.action == "onboard":
+                lines.append(f"  项目初始化：{onboard.finish(project, j, r)}")
         if entry.get("not_started", {}).get("signal"):  # 已经提醒过人了还是启动不了：这次调度不再一轮一轮地试
             break
     final = agents.load_state(project)
@@ -4255,6 +4293,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("stats", parents=[common, target], help="汇总 agent 会话的埋点：费用、额度、轮数、失败和暂停")
     s.set_defaults(func=cmd_stats)
 
+    ob = sub.add_parser("onboard", help="项目初始化：AI 了解项目，引擎核对并补上测试指令（03-workbench.md 9.15）").add_subparsers(
+        dest="onboard_command", required=True)
+    s = ob.add_parser("start", parents=[common], help="记下要做，由调度器来做；已经在做或做完了时不变（仅限人）")
+    s.add_argument("--again", action="store_true", help="重新做，次数从头算")
+    s.set_defaults(func=cmd_onboard_start)
+    s = ob.add_parser("show", parents=[common], help="做到哪一步、结果（只读）")
+    s.set_defaults(func=cmd_onboard_show)
+
     s = sub.add_parser("discuss", parents=[common],
                        help="和当前阶段的角色讨论一个变更、草稿或需求候选（仅限人；标准输入、输出一行一个 JSON，02-engine.md 第 30 节）")
     s.add_argument("target", metavar="CHG-NNNN|D-NNNN|CAND-NNNN", help="讨论的对象：变更（当前阶段的角色）、草稿或需求候选（planner）")
@@ -4388,6 +4434,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _own_change_only(args) -> None:
     """agent 会话（有角色、有变更）只能对自己的变更运行命令。不只靠 hook：待办箱代执行的命令也走这里。"""
     role, mine = os.environ.get("AIPM_ROLE"), os.environ.get("AIPM_CHANGE")
+    if role == permissions.SURVEYOR and args.func not in (cmd_guard_write, cmd_guard_bash, cmd_guard_read):
+        raise AipmError("了解项目的会话不运行 aipm 命令，要人知道的事写进 proposal.json 的 notes。")
     asked = getattr(args, "change", None)
     if role and mine and asked not in (None, mine):
         raise AipmError(f"你在处理 {mine}，不能对 {asked} 运行 aipm 命令。")

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aipm.local/schemas/onboard-proposal.schema.json",
+  "title": "项目初始化时 surveyor 交的提议（.aipm/onboard/work/proposal.json）",
+  "description": "只是提议：引擎核对、真的运行之后才写进 aipm.yaml。规则见 docs/design/03-workbench.md 9.15。",
+  "type": "object",
+  "required": ["summary", "has_tests", "test", "test_report", "samples", "notes"],
+  "properties": {
+    "summary": {"type": "string", "minLength": 1, "description": "项目是什么，几句话"},
+    "has_tests": {"type": "boolean", "description": "主干上现在有没有能运行的测试"},
+    "test": {"type": "string", "description": "commands.test：运行全部测试，一行。没有测试、也说不出以后怎么跑时可以是空的"},
+    "test_report": {"type": "string", "description": "commands.test_report：只跑 {tests}，结果写到 {report}，一行"},
+    "samples": {"type": "array", "maxItems": 5, "items": {"type": "string", "minLength": 1}, "description": "一两个主干上现成的测试文件，相对仓库根目录"},
+    "notes": {"type": "array", "items": {"type": "string"}, "description": "人应当知道的事"}
+  }
+}

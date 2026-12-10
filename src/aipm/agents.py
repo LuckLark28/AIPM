@@ -474,7 +474,8 @@ def plan(project: Project, only_change: str | None = None, only_role: str | None
         jobs.append(Job("project:triager:signals", "agent", "triager", None, project.root, "整理未处理的信号",
                         [f"{s['id']}（{s['type']}）：{s['summary']}" for s in fresh] + answered))
     if only_change is None:
-        jobs += candidate_doc_jobs(project)
+        from . import onboard  # 避免循环导入
+        jobs += candidate_doc_jobs(project) + onboard.jobs(project)
     # 人主动暂缓的变更：它的提醒（和暂缓之前那条暂停的信号）暂缓期间不列，恢复之后照旧（03-workbench.md 9.2）
     quiet, held = handoff.hidden_while_suspended({cid: project.change(cid).status for cid in project.change_ids()})
     for s in (s for s in everything if s["status"] == "new" and s["type"] == "incident" and s["id"] not in held):
@@ -698,6 +699,9 @@ def fingerprint(project: Project, job: Job) -> str:
     if job.candidate:  # 起草候选的需求文档：进展是这个候选和它存下的文档变了（别的候选、主检出的变化不算）
         roots, places = [state / "candidates" / job.candidate], set()
         own = state / "candidates" / f"{job.candidate}.yaml"
+        digest.update(own.read_bytes() if own.is_file() else b"")
+    if job.action == "onboard":  # 项目初始化：进展就是交了 proposal.json
+        own, roots, places = job.cwd / "proposal.json", [], set()
         digest.update(own.read_bytes() if own.is_file() else b"")
     if job.change_id:
         ws = project.change(job.change_id).workspace
