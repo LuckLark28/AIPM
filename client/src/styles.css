@@ -40,7 +40,7 @@
   --ctl-h: 28px;
   --ctl-h-s: 26px;
   --row-h: 34px;
-  --tabs-h: 28px;
+  --tabs-h: 36px;
   --head-h: 40px;
   --side-head-h: 44px;
   --side-w: 304px;
@@ -694,6 +694,9 @@ td > :is(.lane, .tag) {
 .tabs {
   display: flex;
   flex: none;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
   height: var(--tabs-h);
   border-bottom: 1px solid var(--line);
   background: var(--side);
@@ -705,9 +708,9 @@ td > :is(.lane, .tag) {
   flex: 0 1 210px;
   align-items: center;
   min-width: 64px;
-  height: 27px;
-  padding-right: 5px;
-  border-right: 1px solid var(--line);
+  height: 26px;
+  padding-right: 4px;
+  border-radius: 8px;
   color: var(--muted);
   font-size: var(--fs-s);
 }
@@ -717,7 +720,8 @@ td > :is(.lane, .tag) {
 }
 
 .tab.active {
-  background: var(--bg);
+  background: var(--ctl);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.14);
   color: var(--text);
   font-weight: 500;
 }
@@ -731,8 +735,14 @@ td > :is(.lane, .tag) {
   height: 100%;
   padding: 0 4px 0 10px;
   border: 0;
+  border-radius: 8px;
   background: none;
   text-align: left;
+}
+
+/* 关闭按钮只在当前标签、鼠标所在的标签和键盘聚焦时显示 */
+.tab:not(:hover, .active) .close:not(:focus-visible) {
+  opacity: 0;
 }
 
 .tab .close {
@@ -741,7 +751,7 @@ td > :is(.lane, .tag) {
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 50%;
   background: transparent;
   color: var(--muted);
   font: 14px/17px system-ui;

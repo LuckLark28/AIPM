@@ -1,4 +1,4 @@
-// 标签栏（28px，画布 Tabs）：每个打开的需求一个，开多了一起变窄。右边空着的地方可以拖动窗口。
+// 标签栏（36px，标签是 26px 的圆角块，画布 Tabs）：每个打开的需求一个，开多了一起变窄。右边空着的地方可以拖动窗口。
 import type { ReactNode } from "react";
 import type { EntryTone } from "../model/groups";
 import type { Tab } from "../model/tabs";
