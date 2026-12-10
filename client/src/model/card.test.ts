@@ -210,7 +210,7 @@ describe("引擎会给的每一种事项都有能点的操作", () => {
     expect(buttons(dispute).map((b) => b[0])).toEqual(["spec-ambiguous", "test-wrong", "code-wrong"]);
     expect(dispute.details.map((d) => d.text)).toEqual(["TS-01", "判断不了。都说得通", "spec.md#AC-1"]);
     // 评估的结论逐条填，按钮在 Evaluation 里
-    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-1" }, { id: "SC-2" }] })])).toMatchObject({ kind: "evaluation", headline: "观察期结束了，还有 2 条成功标准等你评估" });
+    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-1" }, { id: "SC-2" }] })])).toMatchObject({ kind: "evaluation", headline: "已上线，有 2 条成功标准等你验收" });
     expect(buttons(buildItemCard(of("reminder", { signal: "SIG-0001" }, { change_id: null })))).toEqual([["dismiss", null]]);
   });
 

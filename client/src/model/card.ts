@@ -318,8 +318,8 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
       return {
         ...base,
         kind: "evaluation",
-        headline: `观察期结束了，还有 ${n} 条成功标准等你评估`,
-        lines: [`这几条没有线上指标，要人来看。每条都写结论和依据，全部有结论之后这个需求就关闭。${detail.evaluate_by ? `约定在 ${clock(detail.evaluate_by)} 之前评估${detail.overdue ? "，已经过了" : ""}。` : ""}`],
+        headline: `已上线，有 ${n} 条成功标准等你验收`,
+        lines: [`这几条没有线上指标，要你亲自试。每条选达成或没达成，全部选完这个需求就关闭。${detail.evaluate_by ? `请在 ${clock(detail.evaluate_by)} 之前验收${detail.overdue ? "，已经过了" : ""}。` : ""}`],
       };
     }
     case "reminder":
@@ -417,7 +417,7 @@ function idle(c: ChangeStatus): CardModel {
     return { ...base, kind: "suspended", lines, actions: [act("resume", "恢复", true)] };
   }
   if (c.state === "done") return { ...base, lines: ["已上线，已关闭。"] };
-  if (c.stage === "maintain" && c.state === "in_progress") return { ...base, lines: ["已上线，在观察期内。观察期结束时引擎给出结论，有要你评估的会来找你。"] };
+  if (c.stage === "maintain" && c.state === "in_progress") return { ...base, lines: ["已上线，在观察期内。观察期结束时引擎给出结论，有要你验收的会来找你。没有线上指标的不用等，几分钟内就会请你验收。"] };
   if (c.rereview?.state === "waiting") {
     const rr = c.rereview;
     return {

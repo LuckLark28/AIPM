@@ -742,7 +742,7 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，只有 in_progress 才能提交。")
     stage = status["stage"]
     if stage == "maintain":
-        raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run 在观察期结束时给出结论并关闭，不用提交。")
+        raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run（调度器也会定时检查）在观察期结束时给出结论并关闭，不用提交。")
     _require_m1_stage(stage)
     with history.gate_purpose("submit"):  # 出阶段的闸门结果记进流转记录
         results = gates.run(change, stage)
@@ -2764,6 +2764,27 @@ def cmd_monitor_run(args) -> int:
     return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
 
 
+def _watch_live(project: Project, only: str | None) -> list[str]:
+    """调度器顺带检查上线了的变更，到时间的才查（maintain.due）：只装了调度定时任务的电脑上，观察期也会结束。
+    和 aipm monitor run 走同一条路。别的进程正在处理事故时这次不查；查不成只说明，不影响推进别的变更。"""
+    at = now()
+    ids = [c for c in maintain.due(project, at) if only in (None, c)]
+    if not ids:
+        return []
+    with _incident_lock(project) as mine:
+        if not mine:
+            return []
+        lines = _resume_incidents(project)
+        auto_rollback = (project.config.get("monitoring") or {}).get("auto_rollback", False)
+        for cid in ids:
+            try:
+                for r in maintain.run_monitor(project, at, cid):
+                    lines += _monitor_report(project, r, auto_rollback, at)
+            except AipmError as e:
+                lines.append(f"{cid} 的线上检查没有做成：{e}")
+    return lines
+
+
 def _monitor_report(project: Project, r: dict, auto_rollback: bool, at: str | None) -> list[str]:
     lines = [f"{r['change_id']}：观察期到 {r['window_ends_at']}" + ("（发布之后的跟踪，变更已完成）" if r.get("after_done") else "")]
     fresh = [s for s in r["signals"] if s in r["incidents"]]
@@ -3309,6 +3330,9 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
                 if project.change(cid).live and not discuss.active(project, cid):  # 讨论开着的变更：工作区归讨论用（第 30 节）
                     workspace.ensure(project.change(cid))
             lines += [f"  {n}" for n in workspace.sweep(project)]
+            # 没有发布凭据的调度器（--no-release）不查：查出事故要回滚。限定了角色的也不查
+            if number == 1 and not args.role and not getattr(args, "no_release", False):
+                lines += [f"  {n}" for n in _watch_live(project, args.change)]
             lines += [f"  {n}" for n in incident.sync(project)]  # 事故的修复停下来了：结局记为交给人，通知人
         drained = drain()  # 上一次调用留下的
         jobs, waiting = agents.plan(project, args.change, args.role)

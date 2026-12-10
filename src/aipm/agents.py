@@ -293,7 +293,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if stage in GATED_STAGES:
         return _gated(change, stage, agent), []
     if stage == "maintain":
-        return [], [Waiting(cid, "线上观察中，由 aipm monitor run 定时检查")]
+        return [], [Waiting(cid, "线上观察中，调度器定时检查（aipm monitor run 可以马上查一次）")]
     if stage != "develop":
         return [], []
 

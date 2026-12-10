@@ -247,7 +247,7 @@ agent 不能批准发布，不能触发发布和回滚，也拿不到生产密�
 
 ```mermaid
 flowchart TD
-    CRON["aipm monitor run<br/>定时运行，确定性脚本"] --> Q["按 trace.yaml 的监控项取数"]
+    CRON["aipm monitor run，或调度器顺带检查<br/>定时运行，确定性脚本"] --> Q["按 trace.yaml 的监控项取数"]
     Q --> ERR{"取到数了？"}
     ERR -->|"否"| NOVERDICT["报告取数失败<br/>不下结论，等下一次"]
     ERR -->|"是"| SLO{"突破事故阈值？"}

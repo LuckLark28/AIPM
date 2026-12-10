@@ -132,6 +132,8 @@ export function isRelease(args: string[]): boolean {
 export const CR_ACCEPT_REASON = "在工作台上同意，按修改请求里建议的改动修改";
 /** 恢复时没写说明就带上这句（引擎要求 --reason）。 */
 export const RESUME_REASON = "在工作台上点了恢复";
+/** 验收时点“达成”、没写说明就带上这句（引擎要求有依据）。 */
+export const MET_NOTE = "人验收通过，没有另写说明";
 /** 点“允许改某个文件”时没写回答就带上这句。 */
 export const ALLOW_TEXT = "允许，按方案继续";
 /** “这需要改方案”：作为回答发回去，让角色改提修改请求（第 4 节，引擎不需要新命令）。 */

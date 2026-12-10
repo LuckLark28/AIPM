@@ -15,7 +15,7 @@ export const STATE_NAMES: Record<string, string> = {
   in_progress: "AI 在做",
   awaiting_approval: "等你批准",
   awaiting_release: "等你执行发布",
-  awaiting_evaluation: "等你评估",
+  awaiting_evaluation: "等你验收",
   blocked: "暂停",
   done: "已完成",
   cancelled: "已废弃",
@@ -85,7 +85,7 @@ export function itemSubtitle(type: string, stage: string | null): string {
     case "test_dispute":
       return "测试争议等你裁决";
     case "evaluation":
-      return "上线评估等你记录";
+      return "已上线，等你验收";
     case "postmortem_overdue":
       return "复盘逾期";
     case "candidate":
