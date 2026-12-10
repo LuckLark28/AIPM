@@ -1,4 +1,4 @@
-// 标签栏（36px，标签是 26px 的圆角块，画布 Tabs）：每个打开的需求一个，开多了一起变窄。右边空着的地方可以拖动窗口。
+// 标签栏（36px，标签是 26px 的圆角块，画布 Tabs）：每个打开的需求一个，开多了一起变窄。空着的地方可以拖动窗口，双击放大或还原。
 import type { ReactNode } from "react";
 import type { EntryTone } from "../model/groups";
 import type { Tab } from "../model/tabs";
@@ -17,7 +17,7 @@ interface Props {
 
 export default function TabBar({ tabs, active, title, tone, onActivate, onClose, children }: Props) {
   return (
-    <div className="tabs" role="group" aria-label="打开的页面">
+    <div className="tabs" role="group" aria-label="打开的页面" data-tauri-drag-region>
       {tabs.map((t) => {
         const name = title(t);
         const dot = tone(t);
@@ -40,7 +40,7 @@ export default function TabBar({ tabs, active, title, tone, onActivate, onClose,
           </div>
         );
       })}
-      <div className="tabs-rest" data-tauri-drag-region>
+      <div className="tabs-rest" data-tauri-drag-region="deep">
         {children}
       </div>
     </div>

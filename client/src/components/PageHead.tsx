@@ -1,4 +1,4 @@
-// 每一页顶上的标题行（36px）：标题、通道标签、一行说明、这一页自己的按钮、显示或隐藏右栏。空白的地方可以拖动窗口（macOS 的融合式标题栏）。
+// 每一页顶上的标题行（36px）：标题、通道标签、一行说明、这一页自己的按钮、显示或隐藏右栏。按钮以外的地方（包括标题文字）可以拖动窗口，双击放大或还原（macOS 的融合式标题栏）。
 import { createContext, useContext, type ReactNode } from "react";
 import { key } from "../platform";
 
@@ -35,16 +35,16 @@ interface Props {
 export default function PageHead({ title, lane, meta, metaTitle, ruled, lead, children }: Props) {
   const aside = useContext(AsideContext);
   return (
-    <header className={ruled ? "page-head ruled" : "page-head"} data-tauri-drag-region>
+    <header className={ruled ? "page-head ruled" : "page-head"} data-tauri-drag-region="deep">
       <h1 className="ellipsis" title={title}>
         {title}
       </h1>
       <Lane lane={lane} />
       {lead}
-      <span className="meta ellipsis" title={metaTitle} data-tauri-drag-region>
+      <span className="meta ellipsis" title={metaTitle}>
         {meta}
       </span>
-      <div className="head-tools">
+      <div className="head-tools" data-tauri-drag-region="false">
         {children}
         {aside.available && (
           <button className="btn icon" aria-label="显示或隐藏右栏" title={`右栏 ${key("0", true)}`} aria-pressed={aside.open} onClick={aside.toggle}>

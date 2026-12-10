@@ -767,9 +767,11 @@ td > :is(.lane, .tag) {
   outline-offset: -3px;
 }
 
+/* 里面通常是空的，要撑满高度，不然高度是 0，拖动和双击都点不到 */
 .tabs-rest {
   display: flex;
   flex: 1 0 auto;
+  align-self: stretch;
   align-items: center;
   justify-content: flex-end;
   padding: 0 10px;
@@ -856,6 +858,12 @@ td > :is(.lane, .tag) {
 
 .page-head.ruled {
   border-bottom: 1px solid var(--line);
+}
+
+/* 双击放大窗口时不选中文字；不写在 .page-head 上，WebKit 里会让搜索框打不了字 */
+.page-head :is(h1, .lane, .meta) {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .page-head h1 {
