@@ -4,7 +4,7 @@
 // “批准后审查者会再看一遍”；别的没通过时批准不可点。能不能批准仍由引擎在批准时判断。
 import type { ChangeStatus, CheckOutput, HistoryEvent, InboxItem, ReleaseRun, ReleaseSheet } from "../engine/types";
 import type { ActionId } from "./actions";
-import { DOC_TITLES, itemSubtitle, stageName, STAGE_DOING } from "./labels";
+import { doing, DOC_TITLES, inReview, itemSubtitle, stageName } from "./labels";
 import { clock } from "./time";
 
 export interface Checks {
@@ -422,7 +422,7 @@ function idle(c: ChangeStatus): CardModel {
       const done = tasks.filter((t) => t.status === "done").length;
       return { ...base, lines: [tasks.length ? `AI 正在开发，任务完成 ${done}/${tasks.length}。` : "AI 正在开发。"] };
     }
-    return { ...base, lines: [`AI 正在${STAGE_DOING[c.stage] ?? stageName(c.stage)}。`] };
+    return { ...base, lines: [inReview(c) ? `${stageName(c.stage)}写好了，另一个 AI 正在独立审查。通过了自动往下走，有问题会退回去改。` : `AI 正在${doing(c)}。`] };
   }
   return { ...base, lines: [c.blocked_reason ?? `${stageName(c.stage)}：${c.state}`] };
 }

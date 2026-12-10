@@ -10,7 +10,7 @@ import { useAsync } from "../hooks/useAsync";
 import { argv, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, type ActionId, type DialogSpec } from "../model/actions";
 import { buildCards, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
 import { docName, docPath } from "../model/docs";
-import { DOC_TITLES, stageName } from "../model/labels";
+import { DOC_TITLES, inReview, stageName } from "../model/labels";
 import { clickStage, stageBar } from "../model/stages";
 import { clock } from "../model/time";
 import ActionCard from "./ActionCard";
@@ -212,7 +212,7 @@ export default function ChangeView({ engine, project, change, items, events, rev
   if (approval) note = `${clock(approval.at)} 由 ${approval.by} 批准，只读`;
   else if (!reviewing && change.rereview?.state === "waiting") note = "已签名，等重新审查，只读";
   else if (!reviewing && change.state === "awaiting_approval") note = "AI 起草，等你批准";
-  else if (!reviewing && change.state === "in_progress") note = "AI 正在写";
+  else if (!reviewing && change.state === "in_progress") note = inReview(change) ? "AI 写好了，正在独立审查" : "AI 正在写";
 
   return (
     <>

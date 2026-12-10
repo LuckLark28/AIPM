@@ -1,3 +1,5 @@
+import type { ChangeStatus } from "../engine/types";
+
 // 界面上的用词（docs/design/03-workbench.md 第 12 节：比设计文档更口语）。只是名字的翻译，不含规则。
 
 export const STAGE_NAMES: Record<string, string> = {
@@ -28,6 +30,16 @@ export const STAGE_DOING: Record<string, string> = {
   deploy: "准备发布",
   maintain: "观察线上数据",
 };
+
+/** 方案写完了，审查者正在独立审查（只看正在跑的会话；裁决修改请求也是 reviewer，不算）。 */
+export function inReview(c: ChangeStatus): boolean {
+  return c.state === "in_progress" && (c.running_sessions ?? []).some((s) => /:reviewer:review(-|$)/.test(s.key));
+}
+
+/** “正在……”后面的话。 */
+export function doing(c: ChangeStatus): string {
+  return inReview(c) ? `审查${stageName(c.stage)}` : STAGE_DOING[c.stage] ?? stageName(c.stage);
+}
 
 export function stageName(stage: string | null | undefined): string {
   if (!stage) return "";

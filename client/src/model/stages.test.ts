@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { change } from "./fixtures";
+import { doing } from "./labels";
 import { clickStage, stageBar } from "./stages";
 
 describe("阶段进度条", () => {
@@ -11,6 +12,16 @@ describe("阶段进度条", () => {
       "develop",
       "deploy",
     ]);
+  });
+
+  it("方案写完、审查者在跑：写审查，不写“在做”；裁决修改请求不算审查", () => {
+    const c = { ...change("CHG-0004"), stage: "architect" };
+    const run = (key: string) => ({ ...c, running_sessions: [{ key, role: "reviewer" }] });
+    const note = (x: typeof c) => stageBar(x).find((s) => s.status === "current")?.note;
+    expect(note(run("CHG-0004:reviewer:review"))).toBe("AI 在审查");
+    expect(doing(run("CHG-0004:reviewer:review-spec"))).toBe("审查技术方案");
+    expect(note(run("CHG-0004:reviewer:resolve-CR-001"))).toBe("AI 在做");
+    expect(doing(c)).toBe("写技术方案");
   });
 
   it("功能方案等批准：需求做完可以点，功能方案是当前，后面的不能点", () => {
