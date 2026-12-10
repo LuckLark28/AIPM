@@ -265,7 +265,7 @@ const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["open-question", "list"],
         positional: None,
-        opts: &[CHG_OPT, Opt::Id("--candidate", "CAND")],
+        opts: &[CHG_OPT, Opt::Id("--candidate", "CAND"), Opt::Id("--draft", "D")],
         no_is_answer: false,
     },
     // 独立审查的结论和意见（第 8 节）：重新审查没通过时看审查意见（9.4）
@@ -489,7 +489,8 @@ const WRITE: &[Form] = &[
         ],
     },
     // 回答角色上报的问题（第 4 节）：变更里的 Q-n，项目级的问题是那条信号
-    Form { slots: &[Slot::Word("answer"), Slot::Id("Q"), Slot::Word("--change"), CHANGE, Slot::Text("--text")] },
+    // --allow-write：同时允许负责的角色写这几个文件；哪些能放开由引擎核对（只有方案分出去的具体文件）
+    Form { slots: &[Slot::Word("answer"), Slot::Id("Q"), Slot::Word("--change"), CHANGE, Slot::Text("--text"), Slot::Texts("--allow-write")] },
     Form { slots: &[Slot::Word("answer"), Slot::Id("SIG"), Slot::Text("--text")] },
     // 裁决修改请求（9.13）：不指定作废范围，用引擎按追溯链算的
     Form {
@@ -603,6 +604,14 @@ const WRITE: &[Form] = &[
     Form {
         slots: &[
             Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--candidate"), Slot::Id("CAND"), Slot::Word("--option"),
+            Slot::Number(1, 99),
+        ],
+    },
+    // 草稿里的待定问题（9.6）：不签名，讨论开着、AI 没在跑时也能答
+    Form { slots: &[Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--draft"), Slot::Id("D"), Slot::Text("--text")] },
+    Form {
+        slots: &[
+            Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--draft"), Slot::Id("D"), Slot::Word("--option"),
             Slot::Number(1, 99),
         ],
     },
@@ -1325,6 +1334,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn draft_questions_can_be_listed_and_answered() {
+        check_args(&s(&["open-question", "list", "--draft", "D-0001"])).unwrap();
+        w(&["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--option", "1"]);
+        w(&["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--text", "只接受文件名"]);
+        for args in [
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "CHG-0001", "--option", "1"],
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--option", "0"],
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001"],
+        ] {
+            assert_eq!(check_write_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
+        }
+    }
+
     fn w(args: &[&str]) -> Vec<String> {
         check_write_args(&s(args)).unwrap_or_else(|e| panic!("{args:?}: {}", e.message))
     }
@@ -1348,6 +1371,10 @@ mod tests {
         assert_eq!(
             w(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2"]),
             s(&["open-question", "resolve", "intent.md:00ff00aa", "--change", "CHG-0002", "--option", "2", "--json"])
+        );
+        assert_eq!(
+            w(&["answer", "Q-1", "--change", "CHG-0003", "--text", "允许", "--allow-write", "setup.py"]),
+            s(&["answer", "Q-1", "--change", "CHG-0003", "--text=允许", "--allow-write=setup.py", "--json"])
         );
         assert_eq!(
             w(&["answer", "Q-1", "--change", "CHG-0003", "--text", "用第一个办法"]),

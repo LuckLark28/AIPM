@@ -293,7 +293,7 @@ def plan_change(project: Project, change: Change) -> tuple[list[Job], list[Waiti
     if stage in GATED_STAGES:
         return _gated(change, stage, agent), []
     if stage == "maintain":
-        return [], [Waiting(cid, "线上观察中，由 aipm monitor run 定时检查")]
+        return [], [Waiting(cid, "线上观察中，调度器定时检查（aipm monitor run 可以马上查一次）")]
     if stage != "develop":
         return [], []
 
@@ -442,6 +442,10 @@ def _gated(change: Change, stage: str, agent) -> list[Job]:
         reason = again_reason if state_ == "已完成" else first_reason
     else:
         reason = again_reason if (status.get("rework") or {}).get(role) else first_reason
+    if stage == "architect":  # 会话的工作区里不一定有 aipm.yaml（没提交到主干、被隔离挡住），直接告诉它，不让它猜
+        config = change.project.config
+        details.append("各角色的可写范围（任务的文件范围要在里面，闸门 A3）：" + "；".join(
+            f"{r}：{'、'.join(permissions.role_writes(config, r)) or '无'}" for r in units.TASK_ROLES))
     if stage == "deploy":
         details = _fix_release_lines(change) + details
     if mine or rejections:

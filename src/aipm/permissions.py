@@ -93,6 +93,64 @@ def task_scopes(trace: dict, role: str, task_id: str | None = None, unit: str | 
     return [g for t in tasks for g in t.get("scope") or []]
 
 
+# 不管 aipm.yaml 怎么写，人也不能用“允许”放开给开发角色的：引擎的状态、配置、提示词、会话的权限、CI、变更的文档
+NEVER_GRANT = ("aipm.yaml", "lanes.yaml", "prompts/**", "CLAUDE.md", ".claude/**", ".mcp.json", ".git/**", ".aipm/**", "changes/**",
+               "signals/**", "candidates/**")
+_WILD = re.compile(r"[*?\[\]{}]")
+
+
+def role_writes(config: dict, role: str) -> list[str]:
+    """aipm.yaml 里这个角色的可写范围，@名字 展开。"""
+    return expand(((config.get("roles") or {}).get(role) or {}).get("write"), config.get("paths") or {})
+
+
+def _samples(glob: str) -> list[str]:
+    """一个范围里有代表性的几个路径：每个都写得进去，就当整个范围写得进去。"""
+    return list(dict.fromkeys(re.sub(r"\*", "x", glob.replace("**", deep)).replace("?", "x") for deep in ("x", "x/y")))
+
+
+def _no_grant(config: dict, role: str, path: str) -> str | None:
+    """这个文件为什么不能由人放开给 role；能放开时 None。"""
+    parts = path.split("/")
+    if _WILD.search(path):
+        return "范围带通配符：要放开就写成具体的文件"
+    if not path or path[0] in "/-@~" or any(p in ("", ".", "..") for p in parts) or any(ord(c) < 32 for c in path) or "\\" in path:
+        return "不是仓库里的一个文件路径"
+    if len(parts) > 1 and parts[0].startswith("."):
+        return "在点开头的目录里（CI、工具的配置），只能由人改"
+    if matches(path, [*NEVER_GRANT, *named(config, "migrations"), *expand(config.get("always_deny"), config.get("paths") or {})]):
+        return "对所有 AI 只读（配置、CI、迁移文件或引擎的文件），只能由人改"
+    if matches(path, named(config, "contracts")):
+        return "是契约，只由 architect 改"
+    if role == "dev" and is_test(config, path):
+        return "是测试，dev 不能改：放进 test 或 e2e 的任务"
+    if role != "dev" and is_source(config, path):
+        return f"是实现代码，{role} 不能改：放进 dev 的任务"
+    return None
+
+
+def scope_gaps(config: dict, trace: dict | None) -> list[dict]:
+    """追溯链里分给某个角色、而它按 aipm.yaml 写不进去的文件范围。每一项：role、path、tasks、why_not（人也不能放开的原因，能放开是 None）。
+    守卫要两边都允许才放行（任务的 scope 和角色的 write），只有一边的在 develop 一定会被拦住。"""
+    trace, found = trace or {}, {}
+    config_paths = config.get("paths") or {}
+    denied = [*NEVER_GRANT, *named(config, "migrations"), *named(config, "contracts"), *expand(config.get("always_deny"), config_paths)]
+    for t in trace.get("tasks") or []:
+        if not isinstance(t, dict):
+            continue
+        u = units.unit(trace, units.task_unit_id(trace, t))
+        if u is None:
+            continue  # 单元写错了，A1 报告
+        allowed = role_writes(config, u.role)
+        for path in t.get("scope") or []:
+            ok = all(matches(s, allowed) and not matches(s, denied) and not (u.role == "dev" and is_test(config, s)) for s in _samples(str(path)))
+            if not ok:
+                gap = found.setdefault((u.role, str(path)), {"role": u.role, "path": str(path), "tasks": [],
+                                                             "why_not": _no_grant(config, u.role, str(path))})
+                gap["tasks"].append(t.get("id"))
+    return list(found.values())
+
+
 def _candidate_doc(project: Project, role: str, change_id: str | None, candidate: str, target: Path) -> Decision:
     """起草候选需求文档的会话：没有变更，只写这一个候选的两份文件。别的候选的、草稿、变更的文件和主检出都不行。"""
     if role != "planner" or change_id:
@@ -305,6 +363,8 @@ def decide(project: Project, work_root: Path, role: str | None, change_id: str |
             hint = f"{role} 不能修改实现代码（{rel}）。测试只依据 spec 和契约编写。"
         else:
             hint = f"{role} 不能写 {rel}。可写范围：{', '.join(allowed) or '无'}。"
+            if role in TASK_ROLES and any(g["role"] == role and g["path"] == rel and g["why_not"] is None for g in scope_gaps(config, change.trace)):
+                hint += (f"方案把它分给了你，但项目的权限没有放开，变更请求解决不了。运行 aipm escalate 交给人，问题里写明文件 {rel} 和为什么要改：人可以直接允许。")
         return Decision(False, hint)
 
     # 7. 开发角色还要落在自己单元的任务的文件范围内

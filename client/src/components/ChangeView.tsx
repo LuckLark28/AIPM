@@ -8,9 +8,9 @@ import type { DiscussionHandle } from "../hooks/useDiscussion";
 import { isLive } from "../model/discussion";
 import { useAsync } from "../hooks/useAsync";
 import { argv, dialogArgs, dialogFor, NEEDS_PLAN_CHANGE, regressTargets, type ActionId, type DialogSpec } from "../model/actions";
-import { buildCards, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
+import { buildCards, filesToAllow, needsCheck, needsSheet, rollbackBlocked, type CardModel, type CheckState } from "../model/card";
 import { docName, docPath } from "../model/docs";
-import { DOC_TITLES, stageName } from "../model/labels";
+import { DOC_TITLES, inReview, stageName } from "../model/labels";
 import { clickStage, stageBar } from "../model/stages";
 import { clock } from "../model/time";
 import ActionCard from "./ActionCard";
@@ -153,6 +153,8 @@ export default function ChangeView({ engine, project, change, items, events, rev
     const qid = item?.detail?.question_id as string | undefined;
     if (action === "approve") return void run("批准", argv.approve(id), item);
     if (action === "answer" && qid && text) return void run("发送回答", argv.answer(id, qid, text), item);
+    if (action === "allow-write" && qid)
+      return void run(card.actions.find((a) => a.id === action)?.label ?? "允许", argv.allowWrite(id, qid, filesToAllow(item), text ?? ""), item);
     if (action === "needs-plan-change" && qid) return void run("这需要改方案，让 AI 提修改请求", argv.answer(id, qid, NEEDS_PLAN_CHANGE), item);
     open(action, item);
   }
@@ -212,7 +214,7 @@ export default function ChangeView({ engine, project, change, items, events, rev
   if (approval) note = `${clock(approval.at)} 由 ${approval.by} 批准，只读`;
   else if (!reviewing && change.rereview?.state === "waiting") note = "已签名，等重新审查，只读";
   else if (!reviewing && change.state === "awaiting_approval") note = "AI 起草，等你批准";
-  else if (!reviewing && change.state === "in_progress") note = "AI 正在写";
+  else if (!reviewing && change.state === "in_progress") note = inReview(change) ? "AI 写好了，正在独立审查" : "AI 正在写";
 
   return (
     <>
@@ -270,7 +272,7 @@ export default function ChangeView({ engine, project, change, items, events, rev
               {showSheet ? (
                 <ReleaseSheet change={change} sheet={sheet} error={sheetRead.error ? engineSays(sheetRead.error) : null} events={events} />
               ) : card.kind === "evaluation" ? (
-                <Evaluation criteria={card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
+                <Evaluation criteria={card.item?.detail?.all ?? card.item?.detail?.criteria ?? []} scope={scope} onSet={(sc, met, why) => void run(`记录 ${sc}`, argv.outcome(id, sc, met, why), card.item)} />
               ) : showReview && card.reviewKind ? (
                 <ReviewNotes review={review.value} error={review.error ? engineSays(review.error) : null} onClose={() => setShowReview(false)} />
               ) : null}

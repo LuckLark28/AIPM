@@ -2,7 +2,7 @@
 // 2026-12-09 定：点做完的阶段切到那一阶段的文档回看（只读），点当前阶段回来，没开始的阶段不能点。
 import type { ChangeStatus } from "../engine/types";
 import { hasDoc } from "./docs";
-import { stageName, stateName } from "./labels";
+import { inReview, stageName, stateName } from "./labels";
 
 export type StageStatus = "done" | "current" | "future";
 
@@ -18,6 +18,7 @@ export interface StageItem {
 export function currentNote(c: ChangeStatus): string {
   if (c.suspended) return "暂缓";
   if (c.rereview?.state === "waiting") return "审查中";
+  if (c.stage !== "develop" && inReview(c)) return "AI 在审查";
   return stateName(c.state);
 }
 

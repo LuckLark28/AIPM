@@ -317,7 +317,12 @@ def scalar_text(value: str | bool) -> str:
 
 
 def list_text(items: list[str]) -> str:
-    return "[" + ", ".join(i if _PLAIN_ITEM.match(i) and yaml.safe_load(i) == i else json.dumps(i, ensure_ascii=False) for i in items) + "]"
+    def plain(i: str) -> bool:
+        try:
+            return bool(_PLAIN_ITEM.match(i)) and yaml.safe_load(i) == i
+        except yaml.YAMLError:  # 例如 @src：YAML 里 @ 不能开头，要加引号
+            return False
+    return "[" + ", ".join(i if plain(i) else json.dumps(i, ensure_ascii=False) for i in items) + "]"
 
 
 def _block_end(lines: list[str], i: int, indent: int, dash_same: bool = False) -> int:
@@ -736,6 +741,19 @@ def set_value(project: Project, key: str, value: str) -> tuple[object, str | boo
 def set_paths(project: Project, name: str, globs: list[str]) -> None:
     """改 paths 里的一项（源码、测试目录）。只给项目初始化用：它决定角色能写哪里，值由 onboard 核对过。"""
     write(project, set_scalar(_read_text(project), f"paths.{name}", globs))
+
+
+@_locked
+def allow_write(project: Project, role: str, paths: list[str]) -> list[str]:
+    """给开发角色的可写范围（roles.<角色>.write）加上几个文件。只给 aipm answer --allow-write 用：哪些能加由它核对过。返回新的范围。"""
+    text = _read_text(project)
+    now_ = _get(parse_yaml(text) or {}, f"roles.{role}.write") or []
+    if not isinstance(now_, list):
+        raise Unsupported(f"aipm.yaml 的 roles.{role}.write 不是列表，没法改。请手工改。")
+    want = list(dict.fromkeys([*map(str, now_), *paths]))
+    if want != now_:
+        write(project, set_scalar(text, f"roles.{role}.write", want))
+    return want
 
 
 def _approvers(text: str) -> list:

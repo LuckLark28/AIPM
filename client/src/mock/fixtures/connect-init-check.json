@@ -21,7 +21,6 @@
     "prompts/",
     "changes/",
     "contracts/",
-    ".gitignore 里加 .aipm/",
     "状态分支 aipm-state（检出在 .aipm/state/）"
   ]
 }

@@ -121,7 +121,7 @@ pnpm tauri dev
 
 `src-tauri/core/src/engine.rs` 里有两张，别的子命令、别的选项、格式不对的编号一律拒绝，引擎不会被启动。参数直接交给进程，不经过 shell，最后都加 `--json`。
 
-**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`、`onboard show`。`init --check`、`config get`、`doctor signing` 是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。
+**只读**（`READ_ONLY`，Tauri 命令 `engine_run`，选项顺序不限）：`inbox`、`status [--all | --change <编号>]`、`history --change <编号>`、`draft list`、`open-question list --change <编号>`、`review show --change <编号> --kind spec|plan`、`init --check`、`config get`、`doctor signing`、`onboard show`。`init --check`、`config get`、`doctor signing` 是第三批加的，都核对过只读：`init --check` 只运行 `git` 的查询命令，不建文件；`config get` 只读 `aipm.yaml` 和主干上的那份（`git show`）；`doctor signing` 用 `ssh-keygen -Y sign` 签一段内存里的内容再核对，不写审计、不提交状态。`init --check` 和 `doctor signing` 的否定回答（不能接入、签名用不了）退出码是 1，输出照样是 JSON，所以对这两条退出码 1 也算答案；别的只读命令退出码 1 仍算出错。第五批加了 `candidate show CAND-n`、`open-question list --candidate CAND-n`、`deploy show --change CHG-n`、`outcome show --change CHG-n`，都核对过只读。`open-question list` 也接受 `--draft D-n`。
 
 **写**（`WRITE`，Tauri 命令 `engine_act`）：每条命令只有下面这几种写法，顺序固定。`CHG-n` 这样的编号按种类核对格式；自由文字（理由、回答）只能出现在 `--reason`、`--text` 后面，去掉首尾空白后不能是空的，最多 4000 字，不能有换行和制表以外的控制字符，交给引擎时写成一个参数 `--reason=<文字>`，以 `-` 开头也不会被当成选项。
 
@@ -132,7 +132,7 @@ pnpm tauri dev
 | 撤回签名（等重新审查时） | `approve --withdraw --change CHG-n --reason <文字>` |
 | 退回修改 | `reject --change CHG-n --reason <文字>` |
 | 回答待定问题 | `open-question resolve <文档>.md:<8 位十六进制> --change CHG-n --text <文字>`，或 `… --option <1–99>` |
-| 回答上报的问题 | `answer Q-n --change CHG-n --text <文字>` |
+| 回答上报的问题 | `answer Q-n --change CHG-n --text <文字> [--allow-write <文件>]…`（后者同时放开方案分给角色的文件） |
 | 回答项目级的问题 | `answer SIG-n --text <文字>` |
 | 裁决修改请求 | `cr resolve CR-n --change CHG-n --accept\|--reject --reason <文字>` |
 | 暂缓 / 恢复 / 废弃 | `suspend\|resume\|cancel --change CHG-n --reason <文字>` |
@@ -158,6 +158,7 @@ pnpm tauri dev
 | 批准新需求建议 | `candidate approve CAND-n…`，或一条加 `--lane minor\|feature\|critical --reason <文字>` |
 | 否决 / 合并新需求建议 | `candidate reject CAND-n --reason <文字>`、`candidate merge <留下的 CAND-n> <并进去的 CAND-n>` |
 | 回答新需求建议的待定问题 | `open-question resolve <编号> --candidate CAND-n --text <文字>`，或 `… --option <1–99>` |
+| 回答草稿的待定问题 | `open-question resolve <编号> --draft D-n --text <文字>`，或 `… --option <1–99>`（不签名） |
 | 改审批人的名字 | `config approver rename --name <名字> --to <名字>` |
 | 测试证据 | `config set commands.test_report <一行文字>`、`config set test_evidence.mutation required\|off` |
 | 隔离的两个开关 | `config set isolation.mode required\|warn`、`config set isolation.session.replace_claude_sandbox true\|false` |

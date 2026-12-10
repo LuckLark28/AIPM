@@ -121,11 +121,11 @@ def _approved(status: dict, doc: str) -> bool:
 
 def prepare(change: Change, qid: str, text: str | None = None, option: int | None = None) -> Plan:
     """算出回答之后的文档，并核对它只动了这个问题。不写任何东西。
-    change 也可以是需求候选的需求文档（reqdoc.DocSet，02-engine.md 第 28 节）：同样的核对，不看工作区。"""
+    change 也可以是需求候选的需求文档、草稿（reqdoc.DocSet，02-engine.md 第 28 节）：同样的核对，不看工作区。"""
     found = [q for q in listing(change) if q["id"] == qid]
     if not found:
         known = "、".join(q["id"] for q in unanswered(change)) or "没有"
-        where = "--candidate" if getattr(change, "workspace", None) is None else "--change"
+        where = "--change" if getattr(change, "workspace", None) is not None else "--draft" if change.id.startswith("D-") else "--candidate"
         raise AipmError(f"{change.id} 现在的文档里没有待定问题 {qid}（问题的原文改过，标识也会变）。"
                         f"没回答的问题：{known}。用 aipm open-question list {where} {change.id} 查看")
     q = found[0]

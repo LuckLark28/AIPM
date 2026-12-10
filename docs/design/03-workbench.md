@@ -169,6 +169,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 
 ### 3.7 上线观察
 
+- **没有线上指标的需求**：没有可度量的标准、也没有监控项，不设观察期，发布后的下一次调度就请人验收。点“达成”可以不写说明，“没达成”要写原因。验收过的留在原来的位置、写着结论，下一条不顶上来。
 - **观察期内**：显示观察窗口、每条可度量的成功标准的当前值和目标、监控报告。这时不需要人。
 - **观察期结束**：引擎给出每条可度量标准的结论。还有不可度量的标准时，变更转为等待评估（`state: awaiting_evaluation`），进入待人处理；人逐条记录结论和依据（`aipm outcome set`，只在这个状态下能用），全部有结论后变更关闭。
 - 需求文档里写的“评估时间”是给评估人看的说明，引擎不按它提醒，只在观察期结束时来找人；超过时限（起步值 14 天）没评估再提醒一次。
@@ -214,7 +215,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 | intent、spec 审批；tech-plan 审批（critical，feature 命中条件时） | 见 3.2 的审核单 | `state: awaiting_approval`、`approval_reasons` | 批准、退回修改 |
 | 发布确认；等待执行发布 | 见 3.6 | deploy 阶段的 `awaiting_approval`、`awaiting_release` | 批准、执行发布、撤回 |
 | 需求文档等人和 AI 讨论 | 由人提出的需求回到了需求阶段（3.8）：退回的理由、现在的需求文档 | `stage: plan`、`state: in_progress`、来源是人 | 讨论后提交并批准 |
-| 角色上报的问题 | 问题原文、哪个角色在哪个阶段问的 | `status.yaml` 的 `questions`；项目级的问题在信号里 | `aipm answer` |
+| 角色上报的问题 | 问题原文、哪个角色在哪个阶段问的 | `status.yaml` 的 `questions`；项目级的问题在信号里 | `aipm answer`；问的是没放开权限的文件时，主按钮是“允许改某个文件”（`--allow-write`，02-engine.md 19.8） |
 | L3、L4 的变更请求；破坏性的 L2 | 主张、证据、建议改动、被阻塞的任务 | `change-requests/` | `aipm cr resolve` |
 | 升级到人的测试争议 | 测试断言、引用的条款、仲裁结论 | 仲裁输出 | `aipm cr arbitrate` |
 | 交给人的暂停：无进展、费用上限、审查轮数、熔断、修复次数、合并、跟上主干、回滚 | 哪个闸门或哪件事、原话、接下来能做什么 | `state: blocked` 和 `paused`（[02-engine.md](02-engine.md) 第 19 节） | `aipm resume` / `regress` / `cancel`，或暂停记录里给出的命令 |
@@ -316,7 +317,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 | 待人处理、调度器是否在运行 | `aipm inbox --json`（9.2） |
 | 系统健康的流程类指标 | `aipm metrics --json`（9.11） |
 | 设置页：主干分支、审批人、Agent 启动命令、测试命令 | `aipm config get --json`；`aipm config set`、`aipm config approver`（9.12） |
-| 草稿：新建、列表、闸门结果、丢弃、交给引擎 | `aipm draft new`、`list --json`、`check --json`、`discard`；`aipm new --draft`（9.6） |
+| 草稿：新建、列表、闸门结果、丢弃、交给引擎 | `aipm draft new`、`list --json`、`check --json`、`discard`；`aipm open-question list\|resolve --draft`；`aipm new --draft`（9.6） |
 | 新需求建议的评审页：文档状态和全文、回答问题、批准 | `aipm candidate list --json`、`show --json`；`aipm open-question list\|resolve --candidate`；`aipm candidate approve`（9.10） |
 | 核对全部签名 | `aipm verify` |
 
@@ -427,7 +428,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 
 ### 9.9 回答待定问题的命令（已实现）
 
-`aipm open-question list` 列出待定问题（只读，`--json` 给客户端用；cli 之外是 `questions.listing`，汇总接口 9.2 之后用它）。`aipm open-question resolve <文档:编号> --text <答案>`（或 `--option <第几个候选>`）由人签名回答：只在 plan、design 等待审批时可用，引擎勾上问题、在下面写一行答案、单独提交，只动待定问题那一节，所以独立审查不作废。候选答案在模板里写成问题下面的 `@option` 行，AI 的建议是 `@suggestion` 行，有候选时必须是其中之一；没有候选的问题客户端显示输入框。规则见 [02-engine.md](02-engine.md) 24.2.1。
+`aipm open-question list` 列出待定问题（只读，`--json` 给客户端用；cli 之外是 `questions.listing`，汇总接口 9.2 之后用它）。`aipm open-question resolve <文档:编号> --text <答案>`（或 `--option <第几个候选>`）由人签名回答：只在 plan、design 等待审批时可用，引擎勾上问题、在下面写一行答案、单独提交，只动待定问题那一节，所以独立审查不作废。候选答案在模板里写成问题下面的 `@option` 行，AI 的建议是 `@suggestion` 行，有候选时必须是其中之一；没有候选的问题客户端显示输入框。草稿里的用 `--draft <草稿>`：不签名（交给引擎时的签名绑定整份文档），讨论开着、AI 没在跑时也能答；草稿页能逐个点选，也能一次都按 AI 的建议。规则见 [02-engine.md](02-engine.md) 24.2.1。
 
 ### 9.10 需求候选带需求文档（已实现）
 

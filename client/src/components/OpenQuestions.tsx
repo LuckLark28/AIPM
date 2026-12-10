@@ -9,6 +9,8 @@ interface Props {
   docs: string[];
   busy: string | null;
   onResolve: (q: OpenQuestion, how: { option: number } | { text: string }) => void;
+  /** 没回答的都按 AI 的建议来（草稿用）。没有给就不显示这个按钮 */
+  onAllSuggested?: () => void;
 }
 
 function Question({ q, canResolve, busy, onResolve }: { q: OpenQuestion; canResolve: boolean; busy: string | null; onResolve: Props["onResolve"] }) {
@@ -53,7 +55,7 @@ function Question({ q, canResolve, busy, onResolve }: { q: OpenQuestion; canReso
   );
 }
 
-export default function OpenQuestions({ list, docs, busy, onResolve }: Props) {
+export default function OpenQuestions({ list, docs, busy, onResolve, onAllSuggested }: Props) {
   const qs = list.questions.filter((q) => docs.includes(q.doc));
   if (!qs.length) return null;
   const left = qs.filter((q) => !q.answered).length;
@@ -62,6 +64,11 @@ export default function OpenQuestions({ list, docs, busy, onResolve }: Props) {
       <div className="oq-title">
         <h3>待定问题</h3>
         <span className="small muted">{left ? `还有 ${left} 个没回答，答完才能批准` : "都答完了"}</span>
+        {onAllSuggested && list.can_resolve && qs.some((q) => !q.answered && q.resolvable && q.suggestion) && (
+          <button className="btn" disabled={!!busy} onClick={onAllSuggested}>
+            都按 AI 的建议
+          </button>
+        )}
       </div>
       {!list.can_resolve && list.why_not && <p className="small check-bad">现在不能回答：{list.why_not}</p>}
       {busy && <p className="small muted">正在{busy}……</p>}

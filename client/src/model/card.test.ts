@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CheckOutput, InboxItem } from "../engine/types";
-import { buildCard, buildCards, buildItemCard, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
+import { argv } from "./actions";
+import { buildCard, buildCards, buildItemCard, filesToAllow, lastChecks, needsCheck, needsSheet, releaseGates, rollbackBlocked, type CheckState } from "./card";
 import { change, checkOf, historyOf, inbox, liveSheet } from "./fixtures";
 
 const approval = inbox.items.find((i) => i.change_id === "CHG-0002")!;
@@ -96,6 +97,17 @@ describe("现在要你做的事：别的事项", () => {
       ["answer", "发送回答"],
     ]);
     expect(card.item?.detail?.question_id).toBe("Q-1");
+  });
+
+  it("问的是没放开权限的文件：主按钮是允许，写明改什么", () => {
+    const items = inbox.items.map((i) =>
+      i.type === "question" ? { ...i, detail: { ...i.detail, allow_write: [{ role: "dev", path: "setup.py", tasks: ["T-01"] }] } } : i,
+    );
+    const card = buildCard(change("CHG-0003"), items);
+    expect(card.actions.filter((a) => a.primary).map((a) => [a.id, a.label])).toEqual([["allow-write", "允许改 setup.py"]]);
+    expect(card.lines.join()).toContain("方案要 dev 改 setup.py");
+    expect(filesToAllow(card.item)).toEqual(["setup.py"]);
+    expect(argv.allowWrite("CHG-0003", "Q-1", ["setup.py"], " ")).toEqual(["answer", "Q-1", "--change", "CHG-0003", "--text", "允许，按方案继续", "--allow-write", "setup.py"]);
   });
 
   it("修改请求：主张、证据、建议的改动，同意和不同意", () => {
@@ -198,7 +210,8 @@ describe("引擎会给的每一种事项都有能点的操作", () => {
     expect(buttons(dispute).map((b) => b[0])).toEqual(["spec-ambiguous", "test-wrong", "code-wrong"]);
     expect(dispute.details.map((d) => d.text)).toEqual(["TS-01", "判断不了。都说得通", "spec.md#AC-1"]);
     // 评估的结论逐条填，按钮在 Evaluation 里
-    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-1" }, { id: "SC-2" }] })])).toMatchObject({ kind: "evaluation", headline: "观察期结束了，还有 2 条成功标准等你评估" });
+    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-1" }, { id: "SC-2" }] })])).toMatchObject({ kind: "evaluation", headline: "已上线，有 2 条成功标准等你验收" });
+    expect(buildCard(c, [of("evaluation", { criteria: [{ id: "SC-2" }], all: [{ id: "SC-1", verdict: "met" }, { id: "SC-2", verdict: null }] })]).headline).toBe("已验收 1 条，还有 1 条等你验收");
     expect(buttons(buildItemCard(of("reminder", { signal: "SIG-0001" }, { change_id: null })))).toEqual([["dismiss", null]]);
   });
 

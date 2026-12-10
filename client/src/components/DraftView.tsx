@@ -3,7 +3,7 @@
 // “创建并批准”= aipm new --draft：一次签名建变更、提交、批准需求。和 AI 聊在右栏；上传已有的需求文档也是发给 AI 整理。
 import { useEffect, useState } from "react";
 import { engineSays, type EngineApi } from "../engine/api";
-import type { Draft, DraftCheck, DraftShow } from "../engine/types";
+import type { Draft, DraftCheck, DraftShow, OpenQuestion } from "../engine/types";
 import type { Actions } from "../hooks/useActions";
 import { useAsync } from "../hooks/useAsync";
 import type { DiscussionHandle } from "../hooks/useDiscussion";
@@ -12,6 +12,7 @@ import { draftDocPath } from "../model/docs";
 import { isLive, money, uploadMessage } from "../model/discussion";
 import { clock } from "../model/time";
 import DocView from "./DocView";
+import OpenQuestions from "./OpenQuestions";
 import { CheckRow, Confirm } from "./setup/parts";
 
 interface Props {
@@ -43,7 +44,7 @@ export function CheckList({ check, lane, reason }: { check: DraftCheck; lane: st
         <CheckRow key={g.id} tone={g.status === "pass" ? "ok" : "danger"} text={`${GATE_TEXT[g.id] ?? g.title}（${g.id}）`} detail={g.messages.join("；") || null} />
       ))}
       {check.structure.length > 0 && <CheckRow tone="danger" text="成功标准的写法不对" detail={check.structure.join("；")} />}
-      <CheckRow tone={q ? "danger" : "ok"} text={q ? `还有 ${q} 个待定问题没回答` : "没有待定问题"} detail={q ? "在右栏告诉 AI 你的决定，让它写进文档" : null} />
+      <CheckRow tone={q ? "danger" : "ok"} text={q ? `还有 ${q} 个待定问题没回答` : "没有待定问题"} detail={q ? "在下面的“待定问题”里选答案，或写你自己的" : null} />
       {l && (
         <CheckRow
           tone={l.holds ? "ok" : "warn"}
@@ -60,7 +61,7 @@ export default function DraftView({ engine, project, draft, version, actions, di
   const scope = actions.state(`draft:${id}`);
   const busy = scope.running != null;
   const path = draftDocPath(project, draft.dir);
-  const doc = useAsync(async () => (path ? engine.readFile(project, path) : null), [engine, project, path, version], path ?? "");
+  const doc = useAsync(async () => (path ? engine.readFile(project, path) : null), [engine, project, path, version, scope.result], path ?? "");
   const show = useAsync(() => engine.run<DraftShow>(project, draftArgv.show(id)), [engine, project, id, version, scope.result], id);
   const [confirm, setConfirm] = useState<"discard" | "hand-in" | null>(null);
   const [lane, setLane] = useState<DraftLane>(((DRAFT_LANES as readonly string[]).includes(draft.lane ?? "") ? draft.lane : "feature") as DraftLane);
@@ -85,6 +86,21 @@ export default function DraftView({ engine, project, draft, version, actions, di
   const engineOpen = show.value?.discussion != null || draft.discussion != null;
   const cost = show.value?.cost_usd ?? draft.cost_usd;
   const handInArgs = changedLane ? draftArgv.handIn(id, { lane, reason }) : draftArgv.handIn(id);
+
+  // AI 正在做一轮时它可能在改文档，引擎也会拒绝；讨论只是开着不影响回答
+  const aiBusy = discussion.state.running != null || discussion.state.queued.length > 0;
+  const questions = check?.open_questions?.items ?? [];
+
+  function resolve(q: OpenQuestion, how: { option: number } | { text: string }) {
+    void actions.run(`draft:${id}`, "回答待定问题", "option" in how ? draftArgv.resolveOption(id, q.id, how.option) : draftArgv.resolveText(id, q.id, how.text));
+  }
+
+  async function resolveSuggested() {
+    for (const args of draftArgv.resolveSuggested(id, questions)) {
+      const out = await actions.run(`draft:${id}`, "回答待定问题", args);
+      if (!out?.ok) return; // 停在这里，原因显示在上面的卡片里
+    }
+  }
 
   async function upload() {
     setPickError(null);
@@ -173,6 +189,13 @@ export default function DraftView({ engine, project, draft, version, actions, di
           </div>
         </div>
       </section>
+      <OpenQuestions
+        list={{ can_resolve: !aiBusy, why_not: aiBusy ? "AI 正在处理，等它这一轮做完" : null, questions }}
+        docs={["intent.md"]}
+        busy={scope.running}
+        onResolve={resolve}
+        onAllSuggested={() => void resolveSuggested()}
+      />
       <DocView
         title="需求文档"
         file="intent.md"

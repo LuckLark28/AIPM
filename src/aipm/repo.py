@@ -561,6 +561,9 @@ class Change:
             if errs:
                 raise AipmError("引擎内部错误：将要写入的 status.yaml 不合法：\n  " + "\n  ".join(errs))
             history.save(self.project, path, yaml_text(status), history.status_events(self.id, before, status))
+        if isinstance(before, dict) and before.get("state") == "blocked" and status.get("state") != "blocked":
+            from . import handoff  # 避免循环导入
+            handoff.close_reminders(self.project, self.id, status["state"])
 
     def _lock(self):
         return held_lock(self.project.root / ".aipm" / "locks" / f"{self.id}.lock")

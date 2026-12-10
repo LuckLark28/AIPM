@@ -119,7 +119,7 @@ export function pendingView(cfg: ConfigGet): PendingView | null {
   if (cfg.trunk_problem)
     return {
       title: "项目配置还没提交到主干",
-      text: `${cfg.trunk_problem}。现在只在这台电脑上生效：把 aipm.yaml（接入时还有 lanes.yaml、prompts/、.gitignore）提交到主干，CI 和别的机器才按它运行；审批人名单照样要经过主干的评审。`,
+      text: `${cfg.trunk_problem}。现在只在这台电脑上生效：把 aipm.yaml（接入时还有 lanes.yaml、prompts/）提交到主干，CI 和别的机器才按它运行；审批人名单照样要经过主干的评审。`,
     };
   const n = cfg.pending.length;
   if (!n) return null;

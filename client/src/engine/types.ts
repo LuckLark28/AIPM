@@ -106,7 +106,8 @@ export interface ChangeStatus {
   created_at: string;
   updated_at: string;
   suspended: boolean;
-  running_sessions: unknown[];
+  /** 这台电脑上正在跑的会话；key 是 变更:角色:哪件事 */
+  running_sessions: { key: string; role: string | null; [k: string]: unknown }[];
   discussion: unknown;
   discuss: DiscussOffer | null;
   /** 通道走哪些阶段（lanes.yaml）；读不到通道定义时 null。旧版引擎没有这一项。 */
@@ -484,7 +485,7 @@ export interface DraftCheck {
   gates: GateResult[];
   structure: string[];
   lane: { lane: string | null; holds: boolean; would_become: string | null; unconfirmed: string[]; why: string | null } | null;
-  open_questions: { count: number; items: unknown[] };
+  open_questions: { count: number; items: OpenQuestion[] };
   problems: string[];
 }
 

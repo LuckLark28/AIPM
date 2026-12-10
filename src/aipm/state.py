@@ -213,6 +213,22 @@ def _remove_legacy(project: Project, legacy: list[tuple[Path, str]], imported: l
     return notes
 
 
+def _hide(project: Project, kind: str | None) -> None:
+    """让 git 忽略 .aipm/，不改项目的 .gitignore：那样会在主检出留下一处没提交的修改，要求工作区干净的发布脚本就会失败。
+    用仓库在本机的 info/exclude：不进提交，对这个仓库的每个工作区都有效（回归的临时工作区里也有 .aipm/）。
+    还不是 git 仓库时写在 .aipm/ 自己里面，之后 git init、git add -A 也加不进去。"""
+    if kind == "main":
+        common = _git(project.root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        path, rule = Path(common) / "info" / "exclude", ".aipm/"
+    else:
+        path, rule = project.root / ".aipm" / ".gitignore", "*"
+    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.is_file() else ""
+    if rule not in text.splitlines():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + rule + "\n")
+
+
 def ensure(project: Project) -> list[str]:
     """状态目录在不在、是不是状态分支的工作区；旧位置的状态搬过来。可以重复执行。返回给人看的说明。
 
@@ -224,6 +240,7 @@ def ensure(project: Project) -> list[str]:
         kind = _checkout_kind(project.root)
         if kind == "linked":
             return []
+        _hide(project, kind)
         if kind == "main":
             notes, attached = _attach(project), True
     legacy = _legacy(project)

@@ -1,6 +1,6 @@
 // 界面的写操作：每个按钮运行哪条 aipm 命令（参数的写法和命令层的写命令白名单 src-tauri/core/src/engine.rs 的 WRITE 一一对应），
 // 确认框里写什么（画布“更多操作和确认框”那一页），做完之后怎么说。能不能做由引擎判断：客户端照样发出命令，引擎拒绝时显示它的原话。
-import type { ActOutcome, ChangeStatus, GateResult, InboxItem, ReleaseSheet } from "../engine/types";
+import type { ActOutcome, ChangeStatus, GateResult, InboxItem, OpenQuestion, ReleaseSheet } from "../engine/types";
 import { DOC_TITLES, stageName } from "./labels";
 
 export type ActionId =
@@ -8,6 +8,7 @@ export type ActionId =
   | "reject"
   | "withdraw"
   | "answer"
+  | "allow-write"
   | "needs-plan-change"
   | "cr-accept"
   | "cr-reject"
@@ -47,6 +48,16 @@ export const draftArgv = {
   show: (d: string) => ["draft", "show", d],
   check: (d: string, lane: DraftLane) => ["draft", "check", d, "--lane", lane],
   discard: (d: string) => ["draft", "discard", d],
+  resolveText: (d: string, question: string, text: string) => ["open-question", "resolve", question, "--draft", d, "--text", text],
+  resolveOption: (d: string, question: string, n: number) => ["open-question", "resolve", question, "--draft", d, "--option", String(n)],
+  /** 全部按 AI 的建议回答：每个没回答、能回答、有建议的问题一条命令，依次运行 */
+  resolveSuggested: (d: string, qs: OpenQuestion[]): string[][] =>
+    qs
+      .filter((q) => !q.answered && q.resolvable && q.suggestion)
+      .map((q) => {
+        const n = q.options.findIndex((o) => o.suggested) + 1;
+        return n ? draftArgv.resolveOption(d, q.id, n) : draftArgv.resolveText(d, q.id, q.suggestion!);
+      }),
   /** 交给引擎：一次签名建变更、提交、批准。改了通道要写理由 */
   handIn: (d: string, lane?: { lane: DraftLane; reason: string }): string[] | null => {
     if (!lane) return ["new", "--draft", d];
@@ -66,6 +77,10 @@ export const argv = {
   /** 变更里的问题（Q-n）带 --change；项目级的问题（SIG-n）不带 */
   answer: (change: string | null, question: string, text: string) =>
     change ? ["answer", question, "--change", change, "--text", text] : ["answer", question, "--text", text],
+  /** 允许负责的角色写方案分给它的文件，同时回答；没写回答就用固定的一句 */
+  allowWrite: (c: string, question: string, files: string[], text: string) => [
+    "answer", question, "--change", c, "--text", text.trim() || ALLOW_TEXT, ...files.flatMap((f) => ["--allow-write", f]),
+  ],
   crResolve: (c: string, cr: string, accept: boolean, reason: string) => ["cr", "resolve", cr, "--change", c, accept ? "--accept" : "--reject", "--reason", reason],
   suspend: (c: string, reason: string) => ["suspend", "--change", c, "--reason", reason],
   resume: (c: string, reason: string) => ["resume", "--change", c, "--reason", reason],
@@ -117,6 +132,10 @@ export function isRelease(args: string[]): boolean {
 export const CR_ACCEPT_REASON = "在工作台上同意，按修改请求里建议的改动修改";
 /** 恢复时没写说明就带上这句（引擎要求 --reason）。 */
 export const RESUME_REASON = "在工作台上点了恢复";
+/** 验收时点“达成”、没写说明就带上这句（引擎要求有依据）。 */
+export const MET_NOTE = "人验收通过，没有另写说明";
+/** 点“允许改某个文件”时没写回答就带上这句。 */
+export const ALLOW_TEXT = "允许，按方案继续";
 /** “这需要改方案”：作为回答发回去，让角色改提修改请求（第 4 节，引擎不需要新命令）。 */
 export const NEEDS_PLAN_CHANGE = "这需要改方案";
 
@@ -499,7 +518,7 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   } else if (cmd === "approve") text = o.state === "awaiting_release" ? "已批准发布，等你点“执行发布”" : `已批准，进入${stageName(o.stage)}`;
   else if (cmd === "submit") text = o.state === "awaiting_approval" ? "已提交，等你批准" : "已提交";
   else if (cmd === "reject" && o.withdrawn) text = "已撤回发布确认，线上没有变化";
-  else if (cmd === "outcome") text = o.state === "done" ? "已记下。全部成功标准都有结论，这个需求关闭了" : "已记下";
+  else if (cmd === "outcome") text = o.state === "done" ? "全部验收完了，这个需求关闭了" : `${args[2]} 已记为${args[3] === "met" ? "达成" : "没达成"}，请接着验收剩下的`;
   else if (cmd === "signal") text = "已忽略";
   else if (cmd === "reject") {
     const then = o.stage === "plan" ? "" : "，AI 会按你的理由改"; // 由人提的需求停在需求阶段，没有角色在改，等人接着讨论
@@ -508,6 +527,9 @@ export function resultView(args: string[], out: ActOutcome): ResultView {
   else if (cmd === "open-question") {
     const left: string[] = Array.isArray(o.left) ? o.left : [];
     text = left.length ? `已回答“${o.answer}”。还有 ${left.length} 个问题没回答` : `已回答“${o.answer}”。问题都答完了`;
+  } else if (cmd === "answer" && args.includes("--allow-write")) {
+    text = o.state === "blocked" ? "已允许。变更还停着，看还有什么等你处理" : "已允许，AI 接着做";
+    lines.push("改的是 aipm.yaml 里的角色权限，还没有提交到主干。");
   } else if (cmd === "answer") text = o.state && o.state !== "blocked" ? "已发送回答，AI 接着做" : "已发送回答";
   else if (cmd === "cr" && args[1] === "arbitrate") text = args.includes("spec_ambiguous") ? "已裁决，改成了一条修改请求，接着等你决定同不同意" : "已裁决，AI 按你的结论接着做";
   else if (cmd === "cr") text = args.includes("--accept") ? "已同意修改请求" : "已回复不同意，AI 按原方案接着做";

@@ -326,13 +326,33 @@ def test_init_uses_the_checked_out_trunk_and_warns_about_ignored_engine_files(tm
     assert cli.main(["init"]) == 0
     assert "base_branch: develop\n" in (repo_dir / "aipm.yaml").read_text(encoding="utf-8")
     ignore = (repo_dir / ".gitignore").read_text(encoding="utf-8")
-    assert ignore.count(".aipm") == 1  # 已经以 /.aipm 的写法忽略了：不重复加
+    assert ignore == "changes/\n/.aipm\n"  # 项目自己的忽略规则不改
     out = subprocess.run([sys.executable, "-m", "aipm", "init"], cwd=repo_dir, capture_output=True, text=True,
                          env={**os.environ, "PYTHONPATH": str(REPO / "src")}).stdout
     assert "base_branch" not in out  # 已有的 aipm.yaml 不改
     from aipm.cli import _ignored_engine_paths
     warned = _ignored_engine_paths(repo_dir)
     assert warned and "changes/CHG-0001/intent.md" in warned[0] and ".gitignore" in warned[0]
+
+
+def test_init_leaves_no_uncommitted_change_in_the_projects_own_files(tmp_path, monkeypatch):
+    """接入只新增文件：项目已有的文件一处不改，.aipm/ 也不出现在 git status 里，不会挡住要求没有未提交修改的发布脚本。"""
+    from aipm import cli
+    repo_dir = tmp_path / "proj"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo_dir)], check=True)
+    (repo_dir / ".gitignore").write_text("dist/\n", encoding="utf-8")
+    g = ["git", "-C", str(repo_dir), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*g, "add", "-A"], check=True)
+    subprocess.run([*g, "commit", "-q", "-m", "x"], check=True)
+    monkeypatch.chdir(repo_dir)
+    assert cli.main(["init"]) == 0
+    assert subprocess.run([*g, "diff", "--quiet", "HEAD"]).returncode == 0
+    status = subprocess.run([*g, "status", "--porcelain", "-uall"], capture_output=True, text=True, check=True).stdout
+    assert "aipm.yaml" in status and ".aipm/" not in status
+    # 状态目录是单独的检出，照样能提交
+    assert cli.main(["new", "--title", "x", "--by", "alice"]) == 0
+    tracked = subprocess.run(["git", "-C", str(repo_dir / ".aipm" / "state"), "ls-files"], capture_output=True, text=True, check=True).stdout
+    assert "changes/CHG-0001/status.yaml" in tracked
 
 
 def test_engine_merges_ignore_project_hooks_and_signing(started, monkeypatch):

@@ -226,7 +226,7 @@ def init_check(root: Path) -> dict:
         notes.append(f"主检出里有 {info['dirty']} 个文件的改动还没有提交。不影响接入；AI 从主干上已经提交的内容开始工作，没提交的改动它看不到。")
     return {"root": str(root), "initialized": initialized, "inside_project": inside, "git": info, "base_branch": base,
             "ok": not problems, "problems": problems, "notes": notes,
-            "creates": [] if initialized else ["aipm.yaml", "lanes.yaml", "prompts/", "changes/", "contracts/", ".gitignore 里加 .aipm/",
+            "creates": [] if initialized else ["aipm.yaml", "lanes.yaml", "prompts/", "changes/", "contracts/",
                                                "状态分支 aipm-state（检出在 .aipm/state/）"]}
 
 
@@ -262,13 +262,8 @@ def cmd_init(args) -> int:
             text = (root / "aipm.yaml").read_text(encoding="utf-8")
             (root / "aipm.yaml").write_text(text.replace("base_branch: main\n", f"base_branch: {branch}\n", 1), encoding="utf-8")
             created.append(f"aipm.yaml 的 base_branch 设为现在检出的分支 {branch}（主干不是它的话，改 base_branch）")
-    ignore = root / ".gitignore"
-    lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
-    if ".aipm/" not in lines and ".aipm" not in lines and "/.aipm/" not in lines and "/.aipm" not in lines:
-        ignore.write_text("\n".join([*lines, ".aipm/"]) + "\n", encoding="utf-8")
-        created.append(".gitignore 中的 .aipm/")
     warnings = _ignored_engine_paths(root) if git_repo else []
-    notes = store.ensure(Project(root))  # 状态分支检出在 .aipm/state/，所以要在忽略 .aipm/ 之后建
+    notes = store.ensure(Project(root))  # 建状态分支，让 git 在本机忽略 .aipm/（不改项目的 .gitignore）
     notes += warnings
     text = ("已创建：" + "、".join(created) if created else "项目已初始化，无需改动。") + "".join(f"\n{n}" for n in notes)
     emit(args, {"created": created, "notes": notes}, text)
@@ -747,7 +742,7 @@ def _submit(change: Change) -> tuple[int, dict, str]:
         raise AipmError(f"{change.id} 当前状态是 {status['state']}，只有 in_progress 才能提交。")
     stage = status["stage"]
     if stage == "maintain":
-        raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run 在观察期结束时给出结论并关闭，不用提交。")
+        raise AipmError(f"{change.id} 在 maintain 阶段。这个阶段由 aipm monitor run（调度器也会定时检查）在观察期结束时给出结论并关闭，不用提交。")
     _require_m1_stage(stage)
     with history.gate_purpose("submit"):  # 出阶段的闸门结果记进流转记录
         results = gates.run(change, stage)
@@ -2769,6 +2764,27 @@ def cmd_monitor_run(args) -> int:
     return 1 if any(r["incidents"] or r["errors"] for r in reports) else 0
 
 
+def _watch_live(project: Project, only: str | None) -> list[str]:
+    """调度器顺带检查上线了的变更，到时间的才查（maintain.due）：只装了调度定时任务的电脑上，观察期也会结束。
+    和 aipm monitor run 走同一条路。别的进程正在处理事故时这次不查；查不成只说明，不影响推进别的变更。"""
+    at = now()
+    ids = [c for c in maintain.due(project, at) if only in (None, c)]
+    if not ids:
+        return []
+    with _incident_lock(project) as mine:
+        if not mine:
+            return []
+        lines = _resume_incidents(project)
+        auto_rollback = (project.config.get("monitoring") or {}).get("auto_rollback", False)
+        for cid in ids:
+            try:
+                for r in maintain.run_monitor(project, at, cid):
+                    lines += _monitor_report(project, r, auto_rollback, at)
+            except AipmError as e:
+                lines.append(f"{cid} 的线上检查没有做成：{e}")
+    return lines
+
+
 def _monitor_report(project: Project, r: dict, auto_rollback: bool, at: str | None) -> list[str]:
     lines = [f"{r['change_id']}：观察期到 {r['window_ends_at']}" + ("（发布之后的跟踪，变更已完成）" if r.get("after_done") else "")]
     fresh = [s for s in r["signals"] if s in r["incidents"]]
@@ -3314,6 +3330,9 @@ def _dispatch(args, project: Project, summary: dict | None = None) -> int:
                 if project.change(cid).live and not discuss.active(project, cid):  # 讨论开着的变更：工作区归讨论用（第 30 节）
                     workspace.ensure(project.change(cid))
             lines += [f"  {n}" for n in workspace.sweep(project)]
+            # 没有发布凭据的调度器（--no-release）不查：查出事故要回滚。限定了角色的也不查
+            if number == 1 and not args.role and not getattr(args, "no_release", False):
+                lines += [f"  {n}" for n in _watch_live(project, args.change)]
             lines += [f"  {n}" for n in incident.sync(project)]  # 事故的修复停下来了：结局记为交给人，通知人
         drained = drain()  # 上一次调用留下的
         jobs, waiting = agents.plan(project, args.change, args.role)
@@ -3758,6 +3777,8 @@ def cmd_answer(args) -> int:
     if not text:
         raise AipmError("回答不能是空的。")
     if args.question.startswith("SIG-"):
+        if args.allow_write:
+            raise AipmError("--allow-write 只用在变更里的问题（Q-n）上：放开的是这个变更的方案分给角色的文件。")
         return _answer_project(args, project, text)
     change = project.resolve_change(args.change)
     discuss.refuse_if_open(project, change.id, "回答上报的问题")  # 回答会让变更离开暂停（第 30 节）
@@ -3768,7 +3789,13 @@ def cmd_answer(args) -> int:
         raise AipmError(f"{change.id} 没有上报的问题 {args.question}。用 aipm status --change {change.id} 查看。")
     if q.get("answer"):
         raise AipmError(f"{args.question} 已经由 {q['answer']['by']} 在 {q['answer']['at']} 回答过了。")
-    by, signed = signing.human(project, args, "answer", {"change": change.id, "question": args.question, "reason": text})
+    grants = _write_grants(change, args.allow_write or [])
+    if grants:  # 写进回答里：接着干活的角色看得到现在能写了
+        text += "（已在 aipm.yaml 里允许：" + "；".join(f"{r} 写 {'、'.join(ps)}" for r, ps in grants.items()) + "）"
+    by, signed = signing.human(project, args, "answer", {"change": change.id, "question": args.question, "reason": text,
+                                                         **({"allow_write": grants} if grants else {})})
+    for role, files in grants.items():  # 先改配置：改不了就什么都没有回答，变更还停着
+        configedit.allow_write(project, role, files)
     with change.locked_status() as status:
         q = next(x for x in status["questions"] if x["id"] == args.question)
         q["answer"] = {"by": by, "at": now(), "text": text[:4000], **({"signed": signed} if signed else {})}
@@ -3803,8 +3830,24 @@ def cmd_answer(args) -> int:
     else:
         msg = (f"{change.id}：{by} 回答了 {args.question}。变更现在是 {state}"
                + ("（因为别的原因暂停着，处理之后用 aipm resume 继续）" if state == "blocked" else ""))
-    emit(args, {"change_id": change.id, "question": args.question, "state": state}, msg)
+    emit(args, {"change_id": change.id, "question": args.question, "state": state, "allowed": grants},
+         msg + ("。aipm.yaml 改了，还没有提交" if grants else ""))
     return 0
+
+
+def _write_grants(change: Change, files: list[str]) -> dict[str, list[str]]:
+    """人要放开的文件，按角色分好。只能放开方案已经分给某个角色、它现在写不进去的具体文件；测试、契约、配置、CI 不行。"""
+    gaps = permissions.scope_gaps(change.project.config, change.trace) if files else []
+    out: dict[str, list[str]] = {}
+    for f in dict.fromkeys(files):
+        mine = [g for g in gaps if g["path"] == f]
+        if not mine:
+            raise AipmError(f"{f} 不能放开：{change.id} 的方案没有把它分给哪个角色，或者那个角色已经能写了。没有回答，什么都没有改。")
+        for g in mine:
+            if g["why_not"]:
+                raise AipmError(f"{f} 不能放开给 {g['role']}：它{g['why_not']}。没有回答，什么都没有改。")
+            out.setdefault(g["role"], []).append(f)
+    return out
 
 
 def _answer_project(args, project: Project, text: str) -> int:
@@ -3854,12 +3897,35 @@ def _candidate_questions(project: Project, cid: str) -> tuple[dict, "reqdoc.DocS
     return c, d, why
 
 
+def _draft_questions(project: Project, did: str) -> tuple["reqdoc.DocSet", str | None]:
+    """草稿里的待定问题：（文档，不能回答的原因）。"""
+    loaded = reqdoc.load_draft(project, did)
+    handed = loaded["meta"].get("handed_in")
+    why = (f"草稿 {did} 已经交给引擎，成了 {handed.get('change_id')}，不能再回答" if handed else
+           f"草稿 {did} 的 intent.md 不存在" if loaded["intent"] is None else None)
+    return reqdoc.draft_docset(project, loaded), why
+
+
+def _one_question_target(args) -> None:
+    if sum(1 for v in (args.change, args.candidate, args.draft) if v) > 1:
+        raise AipmError("--change、--candidate、--draft 只能给一个。")
+
+
 def cmd_open_question_list(args) -> int:
     """只读：一个变更现在的需求文档（intent.md、spec.md）里的待定问题（02-engine.md 24.2.1）；
-    --candidate：需求候选的需求文档里的（第 28 节）。"""
+    --candidate：需求候选的需求文档里的；--draft：本机草稿里的（第 28 节）。"""
+    _one_question_target(args)
+    if args.draft:
+        d, why = _draft_questions(Project(find_project_root()), args.draft)
+        items = questions.listing(d)
+        left = [q for q in items if not q["answered"]]
+        head = (f"草稿 {args.draft}：待定问题 {len(items)} 个，没回答的 {len(left)} 个"
+                + ("" if not left else f"。用 aipm open-question resolve <编号> --draft {args.draft} --text <答案>（或 --option <第几个候选>）回答"
+                   if why is None else f"。{why}"))
+        emit(args, {"draft": args.draft, "can_resolve": why is None, "why_not": why, "questions": items},
+             "\n".join([head, *_question_lines(items)]))
+        return 0
     if args.candidate:
-        if args.change:
-            raise AipmError("--change 和 --candidate 只能给一个。")
         project = Project(find_project_root())
         c, d, why = _candidate_questions(project, args.candidate)
         items = questions.listing(d) if d is not None else []
@@ -3888,9 +3954,10 @@ def cmd_open_question_resolve(args) -> int:
     只动待定问题那一节，所以独立审查不作废（review.stale）；回答不是批准，批准仍要 aipm approve。"""
     _refuse_agents()
     project = Project(find_project_root())
+    _one_question_target(args)
+    if args.draft:
+        return _resolve_draft_question(args, project)
     if args.candidate:
-        if args.change:
-            raise AipmError("--change 和 --candidate 只能给一个。")
         return _resolve_candidate_question(args, project)
     change = project.resolve_change(args.change)
     discuss.refuse_if_open(project, change.id, "回答待定问题")
@@ -3929,6 +3996,24 @@ def cmd_open_question_resolve(args) -> int:
                 "commit": commit, "left": [q["id"] for q in left]},
          f"{change.id}：{by} 回答了 {plan.doc} 的待定问题“{plan.question['text']}”：{plan.answer}"
          + (f"（已提交 {commit[:10]}）" if commit else "") + f"。{tail}")
+    return 0
+
+
+def _resolve_draft_question(args, project: Project) -> int:
+    """人回答本机草稿里的一个待定问题。不签名、不写流转记录（草稿都这样）：交给引擎时那一次签名绑定整份文档，答案在里面。"""
+    did = args.draft
+    discuss.refuse_if_in_turn(project, did, "回答待定问题")
+    d, why = _draft_questions(project, did)
+    if why:
+        raise AipmError(f"{why}。")
+    plan = questions.prepare(d, args.question, args.text, args.option)
+    reqdoc.replace_draft_intent(project, did, plan.before, plan.after)
+    left = questions.unanswered(_draft_questions(project, did)[0])
+    tail = (f"还有 {len(left)} 个没回答：{'、'.join(q['id'] for q in left)}" if left else
+            f"待定问题都答完了，用 aipm draft check {did} 核对，再 aipm new --draft {did}")
+    emit(args, {"draft": did, "question": args.question, "doc": plan.doc, "answer": plan.answer, "chose": plan.chose,
+                "left": [q["id"] for q in left]},
+         f"草稿 {did}：回答了待定问题“{plan.question['text']}”：{plan.answer}。{tail}")
     return 0
 
 
@@ -4400,12 +4485,15 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("answer", parents=[common, target, signer], help="回答角色上报的问题（仅限人，要签名）。回答不是批准")
     s.add_argument("question", metavar="Q-N|SIG-NNNN", help="问题的编号：变更里的 Q-n，或项目级的问题（triager）那条信号")
     s.add_argument("--text", required=True, help="回答")
+    s.add_argument("--allow-write", action="append", metavar="文件", help="同时允许负责的角色写这个文件（方案分给了它、aipm.yaml 没放开的），"
+                                                                       "改 aipm.yaml 的 roles。可以重复")
     s.add_argument("--by")
     s.set_defaults(func=cmd_answer)
     oq = sub.add_parser("open-question", help="需求文档（intent.md、spec.md）里的待定问题：列出、回答（回答仅限人，要签名）").add_subparsers(
         dest="open_question_command", required=True)
     s = oq.add_parser("list", parents=[common, target], help="列出待定问题：编号、原文、是否已回答、答案、候选答案和 AI 的建议（只读）")
     s.add_argument("--candidate", metavar="CAND-NNNN", help="需求候选的需求文档里的待定问题（不和 --change 一起用）")
+    s.add_argument("--draft", metavar="D-NNNN", help="本机草稿里的待定问题（不和 --change、--candidate 一起用）")
     s.set_defaults(func=cmd_open_question_list)
     s = oq.add_parser("resolve", parents=[common, target, signer],
                       help="回答一个待定问题（仅限人，要签名，只在 plan、design 等审批时）：勾上那一项、写上答案并提交。不作废独立审查，也不是批准")
@@ -4414,6 +4502,7 @@ def build_parser() -> argparse.ArgumentParser:
     how.add_argument("--text", help="答案（一行）")
     how.add_argument("--option", type=int, metavar="N", help="选第 N 个候选答案（从 1 数）")
     s.add_argument("--candidate", metavar="CAND-NNNN", help="回答需求候选的需求文档里的问题（不和 --change 一起用）")
+    s.add_argument("--draft", metavar="D-NNNN", help="回答本机草稿里的问题（不签名，不和 --change、--candidate 一起用）")
     s.add_argument("--by")
     s.set_defaults(func=cmd_open_question_resolve)
 

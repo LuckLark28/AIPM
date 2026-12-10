@@ -102,6 +102,22 @@ describe("新建需求、草稿、交给引擎（第四批）", () => {
     expect(draftArgv.handIn("D-0001", { lane: "critical", reason: "" })).toBeNull();
   });
 
+  it("草稿的待定问题：都按 AI 的建议，跳过已回答的、没有建议的", () => {
+    const q = { doc: "intent.md", answered: false, answer: null, in_section: true, resolvable: true, why_not: null };
+    const opts = [{ text: "是", suggested: false }, { text: "否", suggested: true }];
+    expect(
+      draftArgv.resolveSuggested("D-0001", [
+        { ...q, id: "intent.md:00000001", text: "a", options: opts, suggestion: "否" },
+        { ...q, id: "intent.md:00000002", text: "b", options: [], suggestion: "截断" },
+        { ...q, id: "intent.md:00000003", text: "c", options: [], suggestion: null },
+        { ...q, id: "intent.md:00000004", text: "d", options: opts, suggestion: "否", answered: true },
+      ]),
+    ).toEqual([
+      ["open-question", "resolve", "intent.md:00000001", "--draft", "D-0001", "--option", "2"],
+      ["open-question", "resolve", "intent.md:00000002", "--draft", "D-0001", "--text", "截断"],
+    ]);
+  });
+
   it("交给引擎的结果：做完、做了一半", () => {
     const ok = resultView(["new", "--draft", "D-0001"], { exit_code: 0, ok: true, unpushed: false, output: { change_id: "CHG-0009", stage: "design", notes: [] }, stderr: "" });
     expect(ok).toMatchObject({ tone: "ok", text: "已创建并批准 CHG-0009，进入功能方案" });

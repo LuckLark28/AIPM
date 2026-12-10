@@ -4,7 +4,7 @@
 // “批准后审查者会再看一遍”；别的没通过时批准不可点。能不能批准仍由引擎在批准时判断。
 import type { ChangeStatus, CheckOutput, HistoryEvent, InboxItem, ReleaseRun, ReleaseSheet } from "../engine/types";
 import type { ActionId } from "./actions";
-import { DOC_TITLES, itemSubtitle, stageName, STAGE_DOING } from "./labels";
+import { doing, DOC_TITLES, inReview, itemSubtitle, stageName } from "./labels";
 import { clock } from "./time";
 
 export interface Checks {
@@ -64,6 +64,12 @@ export interface CardModel {
   reviewKind: string | null;
   /** 停下的原因是 aipm.yaml 里的配置：带一个“去设置”的链接 */
   settings: boolean;
+}
+
+/** 问题问的是方案分给了角色、项目权限却没放开的文件（引擎给出的 detail.allow_write；旧版引擎没有）。 */
+export function filesToAllow(item: InboxItem | null): string[] {
+  const list: { path: string }[] = item?.detail?.allow_write ?? [];
+  return [...new Set(list.map((x) => x.path))];
 }
 
 /** 批准前的自动检查：还在跑、结果、运行不了的原因。 */
@@ -309,16 +315,19 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
     }
     case "evaluation": {
       const n = (detail.criteria ?? []).length;
+      const judged = (detail.all ?? []).length - n; // 旧版引擎没有 all
       return {
         ...base,
         kind: "evaluation",
-        headline: `观察期结束了，还有 ${n} 条成功标准等你评估`,
-        lines: [`这几条没有线上指标，要人来看。每条都写结论和依据，全部有结论之后这个需求就关闭。${detail.evaluate_by ? `约定在 ${clock(detail.evaluate_by)} 之前评估${detail.overdue ? "，已经过了" : ""}。` : ""}`],
+        headline: judged > 0 ? `已验收 ${judged} 条，还有 ${n} 条等你验收` : `已上线，有 ${n} 条成功标准等你验收`,
+        lines: [`这几条没有线上指标，要你亲自试。每条选达成或没达成，全部选完这个需求就关闭。${detail.evaluate_by ? `请在 ${clock(detail.evaluate_by)} 之前验收${detail.overdue ? "，已经过了" : ""}。` : ""}`],
       };
     }
     case "reminder":
       return { ...base, kind: "signal", headline: "引擎的提醒", lines: [`${detail.signal}${detail.severity ? ` · ${SEVERITY[detail.severity] ?? detail.severity}` : ""}`], actions: [act("dismiss", "处理好了，忽略", true)] };
-    case "question":
+    case "question": {
+      const files = filesToAllow(item);
+      const roles = [...new Set(((detail.allow_write ?? []) as { role: string }[]).map((x) => x.role))].join("、");
       return {
         ...base,
         kind: "question",
@@ -327,13 +336,19 @@ function forItem(item: InboxItem, c: ChangeStatus | null, ctx: CardContext): Car
           detail.stage
             ? `${detail.role ?? "角色"} 在${stageName(detail.stage)}阶段问的。回答不是批准；要改方案的，回答“这需要改方案”，让它改提修改请求。`
             : `${detail.role ?? "角色"} 问的（项目级，不属于哪个需求）。回答不是批准。`,
+          ...(files.length ? [`方案要 ${roles} 改 ${files.join("、")}，但项目权限没有放开。点“允许”会改好权限并让它继续；以后的需求里，方案列了这个文件它也能改。`] : []),
           ...base.lines,
         ],
         // 项目级的问题（triager）没有方案可改，只有回答
         actions: item.change_id
-          ? [act("needs-plan-change", "这需要改方案，让 AI 提修改请求"), act("answer", "发送回答", true)]
+          ? [
+              act("needs-plan-change", "这需要改方案，让 AI 提修改请求"),
+              act("answer", "发送回答", !files.length),
+              ...(files.length ? [act("allow-write", files.length === 1 ? `允许改 ${files[0]}` : `允许改这 ${files.length} 个文件`, true)] : []),
+            ]
           : [act("answer", "发送回答", true)],
       };
+    }
     case "change_request": {
       const what = detail.target === "intent" ? "需求" : detail.target === "spec" ? "功能方案" : (detail.target ?? "方案");
       const tasks: string[] = detail.blocking_tasks ?? [];
@@ -403,7 +418,7 @@ function idle(c: ChangeStatus): CardModel {
     return { ...base, kind: "suspended", lines, actions: [act("resume", "恢复", true)] };
   }
   if (c.state === "done") return { ...base, lines: ["已上线，已关闭。"] };
-  if (c.stage === "maintain" && c.state === "in_progress") return { ...base, lines: ["已上线，在观察期内。观察期结束时引擎给出结论，有要你评估的会来找你。"] };
+  if (c.stage === "maintain" && c.state === "in_progress") return { ...base, lines: ["已上线，在观察期内。观察期结束时引擎给出结论，有要你验收的会来找你。没有线上指标的不用等，几分钟内就会请你验收。"] };
   if (c.rereview?.state === "waiting") {
     const rr = c.rereview;
     return {
@@ -422,7 +437,7 @@ function idle(c: ChangeStatus): CardModel {
       const done = tasks.filter((t) => t.status === "done").length;
       return { ...base, lines: [tasks.length ? `AI 正在开发，任务完成 ${done}/${tasks.length}。` : "AI 正在开发。"] };
     }
-    return { ...base, lines: [`AI 正在${STAGE_DOING[c.stage] ?? stageName(c.stage)}。`] };
+    return { ...base, lines: [inReview(c) ? `${stageName(c.stage)}写好了，另一个 AI 正在独立审查。通过了自动往下走，有问题会退回去改。` : `AI 正在${doing(c)}。`] };
   }
   return { ...base, lines: [c.blocked_reason ?? `${stageName(c.stage)}：${c.state}`] };
 }

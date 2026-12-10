@@ -17,11 +17,12 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import threading
 from datetime import datetime, timezone
 
 from . import cr as crs
-from . import discuss, handoff, history, maintain, questions, release, reqdoc, rereview
+from . import discuss, handoff, history, maintain, permissions, questions, release, reqdoc, rereview
 from .repo import Change, Project, now
 
 # 事项的类型。字段名定了就写进了 02-engine.md 27.1，客户端照着解析：只增不改
@@ -126,12 +127,18 @@ def _change_items(change: Change, s: dict, entered: tuple[dict, str] | None, at:
 
     # 角色上报的问题（没回答的）。问题的原文是角色写的；只读的 aipm status 同样列出它
     asked = [q for q in s.get("questions") or [] if q.get("answer") is None]
+    gaps = [g for g in permissions.scope_gaps(change.project.config, change.trace) if g["why_not"] is None] if asked else []
     for q in asked:
+        # 问的是方案分给了角色、权限却没放开的文件：回答时能一起放开。只列问题里提到的，别的问题不带出这个按钮
+        wants = [{k: g[k] for k in ("role", "path", "tasks")} for g in gaps if g["path"] in (q.get("text") or "")]
         out.append(_item("question", f"question:{cid}:{q['id']}", status=s, title=f"{q.get('role')} 在 {q.get('stage')} 阶段上报的问题",
                          text=q.get("text"), since=q.get("at"),
                          commands=[f"aipm answer {q['id']} --change {cid} --text \"<回答>\"（要签名；回答不是批准。要改方案的，"
-                                   "回答“这需要改方案”，让角色改提变更请求）"],
-                         detail={"question_id": q["id"], "role": q.get("role"), "stage": q.get("stage"), "signal": None}))
+                                   "回答“这需要改方案”，让角色改提变更请求）",
+                                   *([f"aipm answer {q['id']} --change {cid} --text \"允许，按方案继续\" "
+                                      + " ".join(f"--allow-write {shlex.quote(p)}" for p in dict.fromkeys(w["path"] for w in wants))
+                                      + "（要签名；同时在 aipm.yaml 里允许）"] if wants else [])],
+                         detail={"question_id": q["id"], "role": q.get("role"), "stage": q.get("stage"), "signal": None, "allow_write": wants}))
     # 要人裁决的变更请求、升级到人的测试争议
     waiting_crs = [c for c in crs.all_crs(change) if c.get("status") in ("open", "under_review") and c.get("requires_human")]
     for c in waiting_crs:
@@ -198,7 +205,7 @@ def _change_items(change: Change, s: dict, entered: tuple[dict, str] | None, at:
                          since=outcome.get("evaluated_at") or since_state,
                          commands=[f"aipm outcome show --change {cid}",
                                    f"aipm outcome set <SC-n> <met|not_met> --change {cid} --note \"<依据>\"（要签名）"],
-                         detail={"criteria": maintain.pending_evaluations(change), "evaluate_by": by,
+                         detail={"criteria": maintain.pending_evaluations(change), "all": maintain.human_evaluations(change), "evaluate_by": by,
                                  "overdue": bool(by and parse_time(by) and parse_time(at) and parse_time(at) > parse_time(by))}))
     elif state == "blocked":
         p = handoff.paused_by(s) or {}

@@ -55,7 +55,7 @@ export default function ActionCard({ id, card, several, commands, scope, onActio
         title={why ?? undefined}
         aria-busy={running || undefined}
         onClick={() => {
-          if (a.id === "answer") onAction("answer", answer.trim());
+          if (a.id === "answer" || a.id === "allow-write") onAction(a.id, answer.trim());
           else onAction(a.id);
         }}
       >

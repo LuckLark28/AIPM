@@ -298,6 +298,46 @@ def _open_incident(project: Project, change_id: str, monitor_id: str) -> dict | 
     return None
 
 
+def window_days(project: Project, trace: dict) -> int:
+    """观察期多长：可度量的成功标准里最长的观察窗口，没有的用 monitoring.default_window_days。
+    一条可度量的标准、一个监控项都没有时是 0：没有数可看，等下去不会多知道什么，发布之后直接请人评估。"""
+    measured = [c["metric"]["window_days"] for c in trace.get("success_criteria") or [] if c.get("measurable")]
+    if not measured and not trace.get("monitors"):
+        return 0
+    return max(measured or [(project.config.get("monitoring") or {}).get("default_window_days", 30)])
+
+
+def _window_end(project: Project, change: Change) -> datetime:
+    status = change.status
+    return parse_time(released_at(status) or status["updated_at"]) + timedelta(days=window_days(project, change.trace or {}))
+
+
+def due(project: Project, at: str) -> list[str]:
+    """调度器现在该检查哪些上线了的变更（02-engine.md 25.3）。有监控项的隔 monitoring.report_interval_minutes 查一次，
+    按上一次监控报告的时间算，所以另有定时任务在跑 aipm monitor run 的项目不会查两遍；没有监控项的只在观察期结束时查。"""
+    minutes = (project.config.get("monitoring") or {}).get("report_interval_minutes") or 60
+    out = []
+    for cid in project.change_ids():
+        change = project.change(cid)
+        status = change.status
+        if status["stage"] == "maintain" and status["state"] == "awaiting_evaluation":
+            outcome = status.get("outcome") or {}
+            if not outcome.get("reminder_signal") and outcome.get("evaluate_by") and parse_time(at) > parse_time(outcome["evaluate_by"]):
+                out.append(cid)
+            continue
+        if not (status["stage"] == "maintain" and status["state"] == "in_progress") and not tracked_after_release(project, change, at):
+            continue
+        if not (change.trace or {}).get("monitors"):
+            if parse_time(at) >= _window_end(project, change):
+                out.append(cid)
+            continue
+        path = project.state_root / "signals" / "reports" / f"{cid}.yaml"
+        last = (load_yaml(path) or {}).get("at") if path.is_file() else None
+        if last is None or parse_time(at) >= parse_time(last) + timedelta(minutes=minutes):
+            out.append(cid)
+    return out
+
+
 def monitor_change(project: Project, change: Change, at: str, keep_done: bool = False) -> dict:
     """检查一个处于 maintain 阶段的变更。观察期结束时给出每条成功标准的结论并关闭变更。
 
@@ -306,7 +346,6 @@ def monitor_change(project: Project, change: Change, at: str, keep_done: bool = 
     status, trace = change.status, change.trace or {}
     start = released_at(status) or status["updated_at"]
     criteria = {s["id"]: s for s in trace.get("success_criteria") or []}
-    default_days = (project.config.get("monitoring") or {}).get("default_window_days", 30)
     report = {"change_id": change.id, "at": at, "released_at": start, "monitors": [], "incidents": [], "errors": [],
               "closed": False, "outcome": None, "signals": [], "after_done": keep_done}
 
@@ -337,8 +376,7 @@ def monitor_change(project: Project, change: Change, at: str, keep_done: bool = 
                 report["incidents"].append(existing["id"])
         report["monitors"].append(row)
 
-    days = max([c["metric"]["window_days"] for c in criteria.values() if c.get("measurable")] or [default_days])
-    report["window_ends_at"] = (parse_time(start) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    report["window_ends_at"] = (parse_time(start) + timedelta(days=window_days(project, trace))).strftime("%Y-%m-%dT%H:%M:%SZ")
     # 取不到数时不下结论，等下一次运行
     if parse_time(at) >= parse_time(report["window_ends_at"]) and not report["errors"]:
         outcome = {}
@@ -371,16 +409,24 @@ def monitor_change(project: Project, change: Change, at: str, keep_done: bool = 
     return report
 
 
-def pending_evaluations(change: Change) -> list[dict]:
-    """还在等人评估的成功标准，带上当初写下的判断方式。"""
+def human_evaluations(change: Change) -> list[dict]:
+    """由人评估的成功标准，按需求里的顺序，带上当初写下的判断方式。verdict 是人的结论（met、not_met），还没评估的是 None。"""
     outcome = change.status.get("outcome") or {}
+    verdicts, done = outcome.get("criteria") or {}, outcome.get("evaluations") or {}
     out = []
     for sc in (change.trace or {}).get("success_criteria") or []:
-        if (outcome.get("criteria") or {}).get(sc["id"]) == "not_evaluated":
+        waiting = verdicts.get(sc["id"]) == "not_evaluated"
+        if waiting or sc["id"] in done:
             ev = sc.get("evaluation") or {}
             out.append({"id": sc["id"], "statement": sc["statement"], "how": sc.get("reason") or "",
-                        "by": ev.get("by") or "未指定", "when": ev.get("when") or "未指定"})
+                        "by": ev.get("by") or "未指定", "when": ev.get("when") or "未指定",
+                        "verdict": None if waiting else verdicts.get(sc["id"]), "note": (done.get(sc["id"]) or {}).get("note")})
     return out
+
+
+def pending_evaluations(change: Change) -> list[dict]:
+    """还在等人评估的成功标准。"""
+    return [{k: c[k] for k in ("id", "statement", "how", "by", "when")} for c in human_evaluations(change) if c["verdict"] is None]
 
 
 def set_outcome(project: Project, change: Change, sc_id: str, verdict: str, note: str, by: str) -> tuple[dict, str | None]:
@@ -403,6 +449,13 @@ def set_outcome(project: Project, change: Change, sc_id: str, verdict: str, note
         if "not_evaluated" not in criteria.values():
             status["state"] = "done"
         result = dict(status)
+    reminder = (result["outcome"] or {}).get("reminder_signal")
+    if result["state"] == "done" and reminder:  # 催评估的提醒：评估完了就关掉，不要人再点一次“忽略”
+        with project_lock(project):
+            s = signal(project, reminder)
+            if s["status"] == "new":
+                s.update(status="dismissed", dismissed={"by": "engine", "at": now(), "reason": f"{change.id} 的成功标准都评估完了"})
+                _save(project, "signal", s)
     return result, signal_id
 
 
@@ -454,17 +507,16 @@ def tracked_after_release(project: Project, change: Change, at: str) -> bool:
     status = change.status
     if status["state"] != "done" or (status.get("outcome") or {}).get("evaluated_at"):
         return False
+    if last_deploy(status) is None or not status.get("lane"):  # 很早的变更没有发布记录、没有通道
+        return False
     try:
         if "maintain" in change.lane["stages"]:
             return False
     except AipmError:
         return False
-    if last_deploy(status) is None or not (change.trace or {}).get("monitors"):
+    if not (change.trace or {}).get("monitors"):
         return False
-    start = released_at(status)
-    days = max([c["metric"]["window_days"] for c in (change.trace or {}).get("success_criteria") or [] if c.get("measurable")]
-               or [(project.config.get("monitoring") or {}).get("default_window_days", 30)])
-    in_window = parse_time(at) < parse_time(start) + timedelta(days=days)
+    in_window = parse_time(at) < _window_end(project, change)
     return in_window or (project.state_root / "signals" / "reports" / f"{change.id}.yaml").is_file()
 
 

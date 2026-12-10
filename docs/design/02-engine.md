@@ -47,9 +47,9 @@
 | `aipm review comment` / `resolve <R>` / `reopen <R>` / `done` | reviewer、人（要签名） | 提审查意见，确认上一轮的意见解决了没有，结束这一轮（每一条都有结论才结束得了）。architect 也能 `comment`，登记自己解决不了的问题 |
 | `aipm review show` | 任何（代码审查对 test、e2e 拒绝） | 审查状态、逐条的结论、每条意见、回应和确认 |
 | `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
-| `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
-| `aipm open-question list [--candidate <候选>]` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1）。`--candidate`：需求候选的需求文档里的（第 28 节） |
-| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1）。`--candidate <候选>`：回答候选的需求文档里的问题，只在文档起草好、候选待处理时可用，引擎改状态分支上存下的文档（第 28 节） |
+| `aipm answer <Q-n\|SIG-n> --text "<回答>" [--allow-write <文件>]…` | 人（要签名） | 回答角色上报的问题。`--allow-write`：同时放开方案分给角色、它却没有权限写的文件（19.8）。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
+| `aipm open-question list [--candidate <候选>]` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1）。`--candidate`：需求候选的需求文档里的；`--draft`：本机草稿里的（第 28 节） |
+| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1）。`--candidate <候选>`：回答候选的需求文档里的问题，只在文档起草好、候选待处理时可用，引擎改状态分支上存下的文档；`--draft <草稿>`：回答本机草稿里的问题，不签名（第 28 节） |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各单元的工作区：实现类（dev）合并整个变更分支；验证类（test、e2e）只拿上游文档和契约（做成一个提交），不拿别的单元的产出 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6）。`regress` 之后各角色新开会话（11.5）。人主动暂缓的变更，`resume` 回到暂缓之前的状态，什么计数都不清（19.7） |
@@ -102,7 +102,7 @@
 | `D4` | design | spec 经独立审查（第 22 节）：intent 的每条成功标准都有 reviewer 的结论、都满足、依据核对得上，没有未解决的阻断意见，审查之后 spec、intent、追溯链没有再改（等审批时人只回答了待定问题除外，`aipm open-question resolve` 只改这一节，24.2.1）；审查记录和流转记录对得上 | 拆开（`split:review`）：没审、在等、内容变了、审查者漏了条目或依据核对不上 → 引擎请 reviewer 审；不满足、阻断意见 → designer；轮数用完、记录被绕过引擎改过 → 人 |
 | `A1` | architect | 追溯链完整（协议层第 5 节的七条规则）；列出了工作单元时，单元和任务的写法对得上、任务不依赖别的单元的任务（第 23 节）；tech-plan 的结构没有问题（第 24 节） | architect |
 | `A2` | architect | 内置的三种契约文件语法合法（配置的种类没有语法检查，第 24 节） | architect |
-| `A3` | architect | 并行任务的文件范围不重叠；列出了工作单元时，不同单元的任务有依赖也不能重叠（第 23 节） | architect |
+| `A3` | architect | 任务的文件范围，负责的角色按 `aipm.yaml` 的 `roles` 写得进去（19.8）；并行任务的文件范围不重叠；列出了工作单元时，不同单元的任务有依赖也不能重叠（第 23 节） | architect |
 | `A4` | architect | 引擎记录的审查（`aipm review`，第 16 节）已完成、spec 的每条验收标准（没有 spec 的通道是 intent 的每条成功标准）都有满足的结论和能核对的依据（第 22 节）、没有未解决的阻断意见，且审查之后方案、契约、追溯链、spec、intent 都没有再改。不读 `tech-plan.md` 里的任何一节 | 同 D4（不满足、阻断意见 → architect；来回由审查轮数限制，不算返工） |
 | `A5` | architect | 契约有破坏性变更时（方案的声明，或按种类核对出来的；判定不了的也算，第 24 节），tech-plan 里有迁移和回滚方案 | architect |
 | `A6` | architect | tech-plan 已声明是否新增外部依赖或服务 | architect |
@@ -232,7 +232,7 @@ hook 不放在项目的 `.claude/settings.json` 里：那份文件在会话自�
 ### 实现上的约定
 
 - **进入 develop 前，上游产物必须已在变更的工作区里提交**。各单元的工作区都从 baseline（变更工作区当时的提交）检出，未提交的 tech-plan 和契约它们看不到。未提交时 `aipm submit` 拒绝推进并列出文件。
-- **工作区位置**：`<worktrees_dir>/<变更>/<单元>`（旧写法的单元名就是角色名）（默认 `.aipm/worktrees/`，`.aipm/` 由 `aipm init` 加入 `.gitignore`），和变更自己的工作区 `<变更>/change` 并列。分支名是 `wt/<变更>/<角色>`。
+- **工作区位置**：`<worktrees_dir>/<变更>/<单元>`（旧写法的单元名就是角色名）（默认 `.aipm/worktrees/`，`.aipm/` 由引擎写进仓库本机的 `.git/info/exclude`），和变更自己的工作区 `<变更>/change` 并列。分支名是 `wt/<变更>/<角色>`。
 - **合并进变更的工作区**：合并前要求它在、停在变更分支上、没有未提交的改动，否则报错交给人。每个单元合并进来的是哪个提交记在 `status.yaml` 的 `merged` 里，合并前据此核对单元没有改写已经合并的历史；不靠解析合并提交的标题。每次合并的合并提交记在 `merges` 里，`V4` 据此核对每个单元带进来的提交。
 - **状态只在主检出的 `.aipm/state/`**（状态分支，第 12 节），工作区里没有任何一份状态。在工作区里运行的 `aipm guard` 和 `aipm task` 通过 `AIPM_STATE_ROOT` 读写主检出的状态，权限配置也从主检出读，agent 改不了自己工作区里的那份来给自己放权。
 - **变更请求文件只由引擎写**，存在 `.aipm/state/changes/<变更>/change-requests/`。agent 在工作区里运行 `aipm cr new`，引擎通过 `AIPM_STATE_ROOT` 写到主检出的状态目录。
@@ -444,7 +444,7 @@ aipm candidates triage（定时）
 | 有未处理的信号（事故和提醒除外） | 启动 triager |
 | 有待处理的候选，需求文档还没起草好（`not_started`、`drafting`；没有 `doc` 的旧候选按 `not_started`） | 在候选的起草目录 `.aipm/candidates/<候选>/` 里启动 planner，任务键 `project:planner:<候选>`，起草这条候选的需求文档（第 28 节）。启动前引擎把文档状态记为 `drafting`；连续没有进展记为 `failed`，交给人，`aipm dispatch --retry project:planner:<候选>` 重来 |
 
-不启动任何人的情况：等人审批、等人评估、已暂停、需要人裁决的变更请求、未处理的事故、线上观察中、发布已由人确认等发布作业执行。事故的修复变更和别的变更一样推进，角色的任务说明里带着事故的证据（17.2）。这些会列在输出的“等待”里。
+不启动任何人的情况：等人审批、等人评估、已暂停、需要人裁决的变更请求、未处理的事故、线上观察中（到时间的由调度器自己检查，25.3）、发布已由人确认等发布作业执行。事故的修复变更和别的变更一样推进，角色的任务说明里带着事故的证据（17.2）。这些会列在输出的“等待”里。
 
 上面每一项都是对一个变更、在它自己的工作区里判断的。几个变更同时进行时，调度器在同一轮里分别推进它们，一个变更的通道、已批准文档、合并、闸门结果不会用到另一个变更的内容（13.4）。
 
@@ -1414,6 +1414,17 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 - **等人的列表里不列**：暂缓不关掉原来那条暂停的提醒信号，但 `aipm inbox`（27.1）和 `aipm dispatch` 的等待列表都用同一个过滤（`handoff.hidden_while_suspended`）：暂缓的变更、它原来的暂停（`paused.held`）和那条提醒、关于这个变更的别的提醒都不列，恢复之后重新列出。
 - **还没解决的**：`running_sessions` 只看本机；在别的机器上运行的调度器启动的会话看不到。
 
+### 19.8 方案分给了角色、权限没放开的文件
+
+develop 的角色写一个文件要两边都允许：任务的 `scope`（方案写的）和 `aipm.yaml` 的 `roles.<角色>.write`（项目的权限）。只有一边的，到了 develop 一定被守卫拦住，变更请求也解决不了（它改的是方案，不是权限）。
+
+- **方案阶段就拦住**：`permissions.scope_gaps` 比较两边，对不上的 `A3` 不通过，归 architect。会话的工作区里不一定读得到 `aipm.yaml`，所以各角色的可写范围直接写进 architect 的任务说明。architect 先找不用改它的做法；确实要改，留着这个范围，用 `aipm escalate` 交给人。
+- **人回答时一起放开**：问题里提到了这样的文件时，`aipm inbox` 的 `detail.allow_write` 列出它（`role`、`path`、`tasks`）。`aipm answer Q-n --allow-write <文件>` 在同一次签名里（被签的内容多一项 `allow_write`）给 `roles.<角色>.write` 加上这个文件，再记下回答；配置改不了就什么都不做。改的是主检出的 `aipm.yaml`，不提交，和 `aipm config set` 一样。它一直有效，但守卫仍要求任务的 `scope` 里有这个文件。
+- **放不开的**：带通配符的范围；方案没有分出去的文件；引擎和会话的配置、提示词、变更的文档、点开头的目录、`always_deny`、迁移文件、契约；给 dev 的测试、给 test 和 e2e 的实现代码。
+- **暂停的提醒自动关掉**：变更离开暂停时（回答、恢复、退回、取消……），引擎为它的暂停发的提醒信号都记为已处理（`handoff.close_reminders`，由 `Change.save_status` 调用），人不用再点一次“忽略”。事故信号不动。
+
+测试在 `tests/test_write_grants.py`。
+
 ## 20. 检查命令的执行环境、结果的复用、git 判定不了（G4、G5、G6）
 
 审查报告第 6 批的上半部分。到这一批之前，所有验证都在一个几十行的示例库上做的；这一批在一个真实的在线服务的代码仓（Pylons/waitress）上把循环走通（`docs/design/drill.md`），并修掉真实仓库上才出现的问题。实现在 `src/aipm/checks.py`（检查命令的唯一入口、导出）和 `src/aipm/repo.py`（git）。
@@ -1481,7 +1492,7 @@ develop 的出口（`_merge_and_submit`）、跟上主干之后（`_catch_up`）
 ### 20.5 真实仓库接进来时的其余处理
 
 - **主干不叫 main**：`aipm init` 在已有的仓库里新建 `aipm.yaml` 时，没有 `main` 就把 `base_branch` 设成现在检出的分支，并说出来。
-- **仓库自己的忽略规则**：`aipm init` 用 `git check-ignore` 核对引擎和角色要提交的文件（`changes/…`、`aipm.yaml`、`prompts/`、契约）会不会被忽略，会就提示（不改项目的 `.gitignore`）。`.aipm` 已经以别的写法被忽略时不重复加。
+- **仓库自己的忽略规则**：`aipm init` 用 `git check-ignore` 核对引擎和角色要提交的文件（`changes/…`、`aipm.yaml`、`prompts/`、契约）会不会被忽略，会就提示。接入不改项目已有的任何文件，包括 `.gitignore`：`.aipm/` 写进仓库本机的 `.git/info/exclude`（不进提交，对每个工作区都有效），不会在主检出留下没提交的修改、挡住发布脚本。
 - **提交钩子、签名、身份**：引擎自己做的提交（合并各角色的产出、跟上主干、同步上游文档）用引擎的身份、不签名、不跑项目的提交钩子（`--no-verify`）：项目的 `commit-msg` 这类钩子管的是人和角色写的提交，它们在角色提交时已经跑过；要口令的签名会让无人值守的合并挂住；CI 里没有配置 `user.name` 时合并会失败。角色自己的提交照常经过项目的钩子。
 - **发布类命令拿到主干的名字**：`AIPM_BASE_BRANCH`，项目的发布脚本不用把 `main` 写死。
 
@@ -2097,6 +2108,13 @@ contracts:
 - 观察期结束：记下每条成功标准的结论（`status.yaml` 的 `outcome`），没达成的生成信号；变更仍是“已完成”，不可度量的标准不等人评估（这些通道发布时就不要求评估人）。“已完成”的含义不变。
 - 升级之前就完成、观察期早就过了、从来没被检查过的旧变更不补查，不会在升级后突然生成一批“没达成”的信号。
 
+**调度器顺带检查**：只装了调度定时任务的电脑（工作台就是这样）没有别的东西运行 `aipm monitor run`，观察期不会结束。所以 `aipm dispatch` 每次开始时检查到了时间的变更（`maintain.due`），和 `monitor run` 走同一条路，包括判定事故和按 `monitoring.auto_rollback` 回滚：
+
+- 有监控项的隔 `monitoring.report_interval_minutes`（默认 60）查一次，按上一次监控报告的时间算，另有定时任务时不会查两遍；没有监控项的只在观察期结束时查。
+- 没有可度量的标准、也没有监控项的变更，观察期是 0：发布之后的下一次调度就转为等人评估。
+- `--dry-run`、`--no-release`（没有发布凭据，回滚不了）、限定了 `--role` 时不查；别的进程正在处理事故时这次不查。
+- 催评估的提醒信号，评估完之后自动关掉。
+
 ### 25.4 编号不撞（A6）
 
 以前变更、信号、候选的编号是本地最大值加一：共用一个远端的两台机器同时各建一个，会得到同一个编号，各自往下做，推送时才撞上（变基冲突）。现在（`ids.py`）：
@@ -2404,7 +2422,7 @@ contracts:
 | 4 | `question` | 角色上报、还没回答的问题；triager 的问题是项目级的（`change_id` 为 null） | `question_id`（`Q-n` 或信号编号）、`role`、`stage`、`signal` |
 | 4 | `change_request` | 要人裁决的变更请求（L3、L4、破坏性的 L2），`open` 或 `under_review` | `cr_id`、`level`、`target`、`breaking`、`raised_by`、`evidence`、`proposed_change`、`blocking_tasks`、`signal` |
 | 4 | `test_dispute` | 升级到人的测试争议 | `cr_id`、`disputed_test`、`raised_by`、`evidence`、`blocking_tasks`、`arbitration`（`verdict`、`cited_clauses`、`reasoning`，没有仲裁过是 null）、`signal` |
-| 5 | `evaluation` | `awaiting_evaluation`：等人评估不可度量的成功标准 | `criteria`（每条：`id`、`statement`、`how`、`by`、`when`）、`evaluate_by`、`overdue` |
+| 5 | `evaluation` | `awaiting_evaluation`：等人评估不可度量的成功标准 | `criteria`（还没评估的，每条：`id`、`statement`、`how`、`by`、`when`）、`all`（由人评估的全部，按需求里的顺序，多两项：`verdict` 是 `met`、`not_met` 或 null，`note` 是写下的依据）、`evaluate_by`、`overdue` |
 | 6 | `postmortem_overdue` | 来源是复盘、`due_at` 已过的候选 | 同 `candidate` |
 | 7 | `candidate` | 待处理的需求候选 | `candidate_id`、`sources`（每条：`signal`、`type`、`summary`）、`suggested_lane`、`priority`、`related_changes`、`previously_rejected`、`due_at`、`postmortem` |
 | 8 | `reminder` | 其余没处理的提醒信号（偶发失败、会话启动不起来、评估逾期……），没有被哪个暂停代表 | `signal`、`severity` |
@@ -2588,6 +2606,8 @@ contracts:
 - `aipm draft show <草稿>`：只读。`draft`、`dir`、`intent`（原文）、`success_criteria`、`check`（28.1）。
 - `aipm draft check <草稿> [--lane <通道>]`：只读。输出 `draft` 和 28.1 的全部字段，读不了的问题和“已经交过”也算在 `problems` 里。能交时退出码 0，不能时 1。`--lane` 按另一个通道核对。
 - `aipm draft discard <草稿>`：人，不签名，删掉目录。输出 `draft`、`discarded`、`dir`。
+- `aipm open-question list --draft <草稿>`：只读。`draft`、`can_resolve`、`why_not`、`questions`（每项同变更的）。
+- `aipm open-question resolve <intent.md:编号> --draft <草稿> --text|--option`：人，不签名，不写流转记录：交给引擎时那一次签名绑定整份文档，答案在里面。和变更里一样只动待定问题那一节，写之前再核对一次内容没变。讨论开着也能答，只有 AI 正在做一轮时拒绝（`discuss.refuse_if_in_turn`）：草稿是人和 AI 边聊边改的。已经交过的草稿不能答。输出 `draft`、`question`、`doc`、`answer`、`chose`、`left`。
 
 ### 28.3 交给引擎：`aipm new --draft`
 
@@ -2658,7 +2678,7 @@ contracts:
 
 ### 28.5 权限
 
-- 人才能运行的：`aipm new --draft`（和 `aipm new` 一样）、`aipm draft new`、`aipm draft discard`、`aipm candidate approve`、`aipm open-question resolve --candidate`。agent 会话里在命令（`_refuse_agents`）和 Bash 守卫两处拒绝。
+- 人才能运行的：`aipm new --draft`（和 `aipm new` 一样）、`aipm draft new`、`aipm draft discard`、`aipm candidate approve`、`aipm open-question resolve`（`--candidate`、`--draft`）。agent 会话里在命令（`_refuse_agents`）和 Bash 守卫两处拒绝。
 - agent 能运行的只读命令：`aipm draft list`、`show`、`check`。
 - `aipm candidate draft`：Bash 守卫只放行给 planner、有 `AIPM_CANDIDATE`、没有变更、而且候选就是它自己的那一条；命令里再核对一遍。
 - 起草候选文档的 planner：写文件只能写起草目录里的 `intent.md`、`trace.yaml`（写守卫）；读得到主检出（项目的文件、`lanes.yaml`、模板），读不到 `.aipm` 下的状态、工作区、草稿和别的候选的起草目录（读守卫）。在操作系统级的隔离里，起草目录是它的工作目录，可写；状态的改动经代理或待办箱（11.4）由引擎执行。
@@ -2787,7 +2807,7 @@ contracts:
   - 读文件、环境变量、隔离、hook 和后台会话同一套，不另放开。
 - **讨论开着才算**：hook 里用 `discuss.live` 核对口令和本机的标记（对得上、没过期）。口令对不上、讨论已经结束或过期时，写入、Bash、读文件一律拒绝（`guard.ENDED`）：被打断后还在收尾的进程什么也做不了。
 - **只读的 `aipm` 命令**：`guard.DISCUSSION_AIPM`（`status`、`check`、`stats`、`cr list/show`、`review show`、`candidate list/show`、`draft list/show/check`、`signal list/report`、`contract diff`、`outcome show`、`open-question list`、`inbox`、`metrics`、`config get`）；候选的讨论另外能 `candidate draft <这条候选>`。Bash 守卫（`guard._aipm`）和命令本身（`cli._discussion_only`，待办箱和代理转交的也经过它）两处核对。`submit`、`task`、`cr`、`review` 的写命令、`escalate`、批准、驳回、签名、回答待定问题都不行。
-- **不是批准**：讨论里说的话不签名，讨论的记录记在运行 `aipm discuss` 的人名下但不是人的动作（没有 `human` 记录）。讨论开着时，人的这些命令拒绝（`discuss.refuse_if_open`，更严：会话可能正在改那几份文档）：`aipm approve`、`aipm reject`、`aipm open-question resolve`（变更的和候选的）、`aipm candidate approve`、`aipm new --draft`、`aipm draft discard`；还有会让变更离开暂停或改变它的 `aipm resume`（从暂缓恢复也算）、`aipm regress`、`aipm answer`、`aipm cr resolve`、`aipm cr arbitrate`、`aipm lane set`。先结束讨论再做。`aipm suspend`、`aipm cancel` 不等：人随时能叫停，讨论下一轮之前发现后结束。
+- **不是批准**：讨论里说的话不签名，讨论的记录记在运行 `aipm discuss` 的人名下但不是人的动作（没有 `human` 记录）。讨论开着时，人的这些命令拒绝（`discuss.refuse_if_open`，更严：会话可能正在改那几份文档）：`aipm approve`、`aipm reject`、`aipm open-question resolve`（变更的和候选的；草稿的只在 AI 正在做一轮时拒绝，28.2）、`aipm candidate approve`、`aipm new --draft`、`aipm draft discard`；还有会让变更离开暂停或改变它的 `aipm resume`（从暂缓恢复也算）、`aipm regress`、`aipm answer`、`aipm cr resolve`、`aipm cr arbitrate`、`aipm lane set`。先结束讨论再做。`aipm suspend`、`aipm cancel` 不等：人随时能叫停，讨论下一轮之前发现后结束。
 - **审查照常作废**：讨论里改了被独立审查过的内容，`D4`、`A4` 照常不过；人批准时走“先签名后重新审查”（16.1），没有别的口子。在等重新审查时不能讨论（30.2），守卫也不放行改文档。已批准的文档被改，`G1` 照常拦住。
 - 流转记录、`aipm verify`、闸门都不因讨论改变。
 

@@ -1,7 +1,7 @@
 // 左栏的分组。对应关系是 docs/design/03-workbench.md 第 2 节的表；每一组的判断只用引擎给出的字段：
 // 等你处理 = aipm inbox 的 items（顺序照引擎排好的），暂缓 = status 的 suspended，其余按 stage/state。
 import type { ChangeStatus, Draft, Inbox, InboxItem } from "../engine/types";
-import { itemSubtitle, stageName, stateName, STAGE_DOING } from "./labels";
+import { itemSubtitle, stageName, stateName, doing } from "./labels";
 import { duration } from "./time";
 import type { TabRef } from "./tabs";
 
@@ -55,7 +55,7 @@ function workingSubtitle(c: ChangeStatus): string {
     const done = tasks.filter((t) => t.status === "done").length;
     return tasks.length ? `开发中 · 任务完成 ${done}/${tasks.length}` : "开发中";
   }
-  if (c.state === "in_progress") return `正在${STAGE_DOING[c.stage] ?? stageName(c.stage)}`;
+  if (c.state === "in_progress") return `正在${doing(c)}`;
   return `${stageName(c.stage)} · ${stateName(c.state)}`;
 }
 

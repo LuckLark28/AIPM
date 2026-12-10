@@ -1011,8 +1011,18 @@ button.link:disabled {
 }
 
 .oq-title h3 {
+  white-space: nowrap;
   font-size: 15px;
   font-weight: 700;
+}
+
+/* 候选答案可能是一整句话：在按钮里换行，不伸出卡片 */
+.oq-options .btn {
+  max-width: 100%;
+  padding: 8px 16px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .open-questions ul {

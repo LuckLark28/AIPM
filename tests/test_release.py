@@ -433,3 +433,51 @@ def test_deploy_show_gives_the_plan_that_will_run_without_changing_anything(depl
     assert show()["live"]["commit"] == found["commit"] and show()["size"] is None
     assert deploying.run("rollback", "run", "--reason", "不对", "--by", "alice")[0] == 0
     assert show()["live"] is None
+
+
+# ---------- 调度器顺带检查上线了的变更 ----------
+
+def release_time(ws, at: str) -> None:
+    path = ws.state_dir / "status.yaml"
+    status = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for r in status["releases"]:
+        r["at"] = at
+    path.write_text(yaml.safe_dump(status, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def test_without_anything_to_measure_the_dispatcher_asks_the_person_right_after_the_release(live):
+    """没有可度量的标准、没有监控项：不等默认的 30 天，下一次调度就转为等人评估；评估完关闭。"""
+    from aipm.repo import now
+    live.write_trace(success_criteria=[{**SUBJECTIVE, "id": "SC-1"}], monitors=[])
+    release_time(live, now())
+    assert live.run("dispatch", "--dry-run")[0] == 0 and live.status()["state"] == "in_progress"  # 只看计划，不改
+    assert live.run("dispatch", "--no-release")[0] == 0 and live.status()["state"] == "in_progress"
+    code, out = live.run("dispatch")
+    assert code == 0 and "等待人工评估 SC-1" in out
+    assert live.status()["state"] == "awaiting_evaluation"
+    assert live.run("outcome", "set", "SC-1", "met", "--note", "试过了", "--by", "alice")[0] == 0
+    assert live.status()["state"] == "done"
+
+
+def test_the_dispatcher_checks_monitors_once_per_interval(live):
+    from datetime import timedelta
+
+    from aipm import maintain
+    from aipm.repo import Project, now
+    release_time(live, now())
+    metric(live, 0.4)
+    assert "M-1" in live.run("dispatch")[1] and live.status()["state"] == "in_progress"  # 有指标的照旧等观察期
+    assert "M-1" not in live.run("dispatch")[1]  # 刚查过
+    later = (maintain.parse_time(now()) + timedelta(minutes=61)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert maintain.due(Project(live.root), now()) == [] and maintain.due(Project(live.root), later) == [CHG]
+
+
+def test_the_overdue_reminder_closes_with_the_evaluation(live):
+    with_subjective(live)
+    metric(live, 0.4)
+    monitor(live, "2026-03-31T00:00:00Z")
+    monitor(live, "2026-04-20T00:00:00Z")
+    reminder = live.status()["outcome"]["reminder_signal"]
+    assert sig(live, reminder)["status"] == "new"
+    assert live.run("outcome", "set", "SC-2", "met", "--note", "顺手", "--by", "alice")[0] == 0
+    assert sig(live, reminder)["status"] == "dismissed"
