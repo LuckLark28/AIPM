@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aipm import cli, guard, history, md, reqdoc
-from aipm.repo import Project
+from aipm import cli, discuss, guard, history, md, reqdoc
+from aipm.repo import AipmError, Project
 from conftest import INTENT_BODY, TRACE_SC
 from test_develop import DevWorkspace, git
 from test_lanes import LITE_BODY, LITE_SC, repo
@@ -148,6 +148,53 @@ def test_draft_check_reports_open_questions_and_bad_success_criteria(proj):
     (Path(data.get("dir") or proj.root / ".aipm" / "drafts" / did) / "trace.yaml").write_text("acceptance_criteria: []\n", encoding="utf-8")
     code, data = run_json(proj, "draft", "check", did)
     assert code == 1 and any("只写成功标准" in s for s in data["structure"])
+
+
+def test_open_questions_in_a_draft_are_answered_by_the_human_without_signing(proj):
+    did = new_draft(proj)
+    body = OPEN_QUESTION.replace("- [ ] 引导能否跳过？", "- [ ] 引导能否跳过？\n  - 候选 <!-- @option -->：可以\n  - 候选 <!-- @option -->：不可以\n"
+                                 "  - AI 的建议 <!-- @suggestion -->：可以\n- [ ] 放在哪一页？")
+    folder = fill(proj, did, body)
+    code, data = run_json(proj, "open-question", "list", "--draft", did)
+    assert code == 0 and data["can_resolve"] and [q["text"] for q in data["questions"]] == ["引导能否跳过？", "放在哪一页？"]
+    first, second = (q["id"] for q in data["questions"])
+    code, out = proj.run_as("planner", "open-question", "resolve", first, "--draft", did, "--option", "1")
+    assert code == 2 and "只能由人执行" in out
+    who = guard.Who(Project(proj.root), "planner", None, None, proj.root, proj.root)
+    assert guard.decide_bash(who, f"aipm open-question resolve {first} --draft {did} --option 1")
+    assert guard.decide_bash(who, f"aipm open-question list --draft {did}") is None
+    code, out = proj.run("open-question", "resolve", first, "--draft", did, "--candidate", "CAND-0001", "--option", "1")
+    assert code == 2 and "只能给一个" in out
+
+    # 讨论开着、AI 没在跑：能答。AI 正在做一轮：不能，文档不动
+    marker = discuss.Marker.acquire(Project(proj.root), did, {"id": "x", "token": "t", "kind": "draft", "target": did, "role": "planner"})
+    try:
+        marker.refresh(600, True)
+        before = (folder / "intent.md").read_text(encoding="utf-8")
+        code, out = proj.run("open-question", "resolve", first, "--draft", did, "--option", "1")
+        assert code == 2 and "AI 正在处理" in out and (folder / "intent.md").read_text(encoding="utf-8") == before
+        marker.refresh(600, False)
+        code, data = run_json(proj, "open-question", "resolve", first, "--draft", did, "--option", "1")
+        assert code == 0 and data["answer"] == "可以" and data["chose"] == "suggestion" and data["left"] == [second]
+    finally:
+        marker.release()
+    code, data = run_json(proj, "open-question", "resolve", second, "--draft", did, "--text", "首页")
+    assert code == 0 and data["left"] == []
+    text = (folder / "intent.md").read_text(encoding="utf-8")
+    assert "- [x] 引导能否跳过？" in text and "<!-- @answer -->：首页" in text
+    assert not [e for e in history.read(Project(proj.root)) if e["type"] == "open_question"]
+    code, data = run_json(proj, "draft", "check", did)
+    assert code == 0 and data["ready"], data
+    code, data = run_json(proj, "new", "--draft", did, "--by", "alice")
+    assert code == 0 and data["change_id"] == CHG
+
+
+def test_a_draft_that_changed_meanwhile_is_not_overwritten(proj):
+    did = new_draft(proj)
+    folder = fill(proj, did, OPEN_QUESTION)
+    with pytest.raises(AipmError, match="刚刚变了"):
+        reqdoc.replace_draft_intent(Project(proj.root), did, "旧的内容", "新的内容")
+    assert "引导能否跳过" in (folder / "intent.md").read_text(encoding="utf-8")
 
 
 def test_minor_draft_whose_lite_conditions_do_not_hold_would_be_raised_to_feature(proj):

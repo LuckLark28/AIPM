@@ -127,6 +127,13 @@ def refuse_if_open(project: Project, target: str, what: str) -> None:
                         "先结束讨论（在讨论里发 {\"type\": \"end\"}，或关掉讨论的窗口），再做")
 
 
+def refuse_if_in_turn(project: Project, target: str, what: str) -> None:
+    """人回答草稿的待定问题：只在 AI 正在做一轮时不做，讨论开着、没有在跑就可以（草稿是人和 AI 边聊边改的，不用为每个问题结束讨论）。"""
+    found = active(project, target)
+    if found and found.get("in_turn") is not False:
+        raise AipmError(f"{target} 的讨论里 AI 正在处理，可能正在改文档，现在不能{what}。等它这一轮做完再做")
+
+
 class Marker:
     """拿着的标记。拿锁之后马上写下内容；refresh 改时限；release 删掉内容、放开锁。"""
 
@@ -420,7 +427,10 @@ def first_prompt(project: Project, t: Target, message: str) -> str:
         meta = t.extra.get("meta") or {}
         lines += ["", f"讨论的是人的草稿 {t.draft}《{t.title}》（建议的通道 {meta.get('lane')}）。还没有变更。",
                   f"文档在工作目录 {t.cwd} 的 intent.md 和 trace.yaml（只写 success_criteria）。draft.yaml 由人改，"
-                  "你对通道的建议直接告诉人。主检出的代码和文档只读。"]
+                  "你对通道的建议直接告诉人。主检出的代码和文档只读。",
+                  "待定问题由人在草稿页的“待定问题”里点选或写答案（命令是 aipm open-question resolve <编号> --draft "
+                  f"{t.draft}，不用签名），讨论开着也能答。人在讨论里说了答案，就请他到那里点一下，不要自己勾问题、写答案。"
+                  "人答完之后 intent.md 会变：再改之前重新读一遍；人让你把正文改得和答案一致时照改。"]
     lines += ["", "## 人说", "", message]
     return "\n".join(lines) + "\n"
 

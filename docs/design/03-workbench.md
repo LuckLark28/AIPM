@@ -316,7 +316,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 | 待人处理、调度器是否在运行 | `aipm inbox --json`（9.2） |
 | 系统健康的流程类指标 | `aipm metrics --json`（9.11） |
 | 设置页：主干分支、审批人、Agent 启动命令、测试命令 | `aipm config get --json`；`aipm config set`、`aipm config approver`（9.12） |
-| 草稿：新建、列表、闸门结果、丢弃、交给引擎 | `aipm draft new`、`list --json`、`check --json`、`discard`；`aipm new --draft`（9.6） |
+| 草稿：新建、列表、闸门结果、丢弃、交给引擎 | `aipm draft new`、`list --json`、`check --json`、`discard`；`aipm open-question list\|resolve --draft`；`aipm new --draft`（9.6） |
 | 新需求建议的评审页：文档状态和全文、回答问题、批准 | `aipm candidate list --json`、`show --json`；`aipm open-question list\|resolve --candidate`；`aipm candidate approve`（9.10） |
 | 核对全部签名 | `aipm verify` |
 
@@ -427,7 +427,7 @@ design、architect 阶段由引擎启动角色起草，闸门通过后进入等�
 
 ### 9.9 回答待定问题的命令（已实现）
 
-`aipm open-question list` 列出待定问题（只读，`--json` 给客户端用；cli 之外是 `questions.listing`，汇总接口 9.2 之后用它）。`aipm open-question resolve <文档:编号> --text <答案>`（或 `--option <第几个候选>`）由人签名回答：只在 plan、design 等待审批时可用，引擎勾上问题、在下面写一行答案、单独提交，只动待定问题那一节，所以独立审查不作废。候选答案在模板里写成问题下面的 `@option` 行，AI 的建议是 `@suggestion` 行，有候选时必须是其中之一；没有候选的问题客户端显示输入框。规则见 [02-engine.md](02-engine.md) 24.2.1。
+`aipm open-question list` 列出待定问题（只读，`--json` 给客户端用；cli 之外是 `questions.listing`，汇总接口 9.2 之后用它）。`aipm open-question resolve <文档:编号> --text <答案>`（或 `--option <第几个候选>`）由人签名回答：只在 plan、design 等待审批时可用，引擎勾上问题、在下面写一行答案、单独提交，只动待定问题那一节，所以独立审查不作废。候选答案在模板里写成问题下面的 `@option` 行，AI 的建议是 `@suggestion` 行，有候选时必须是其中之一；没有候选的问题客户端显示输入框。草稿里的用 `--draft <草稿>`：不签名（交给引擎时的签名绑定整份文档），讨论开着、AI 没在跑时也能答；草稿页能逐个点选，也能一次都按 AI 的建议。规则见 [02-engine.md](02-engine.md) 24.2.1。
 
 ### 9.10 需求候选带需求文档（已实现）
 

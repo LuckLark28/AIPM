@@ -265,7 +265,7 @@ const READ_ONLY: &[Rule] = &[
     Rule {
         path: &["open-question", "list"],
         positional: None,
-        opts: &[CHG_OPT, Opt::Id("--candidate", "CAND")],
+        opts: &[CHG_OPT, Opt::Id("--candidate", "CAND"), Opt::Id("--draft", "D")],
         no_is_answer: false,
     },
     // 独立审查的结论和意见（第 8 节）：重新审查没通过时看审查意见（9.4）
@@ -603,6 +603,14 @@ const WRITE: &[Form] = &[
     Form {
         slots: &[
             Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--candidate"), Slot::Id("CAND"), Slot::Word("--option"),
+            Slot::Number(1, 99),
+        ],
+    },
+    // 草稿里的待定问题（9.6）：不签名，讨论开着、AI 没在跑时也能答
+    Form { slots: &[Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--draft"), Slot::Id("D"), Slot::Text("--text")] },
+    Form {
+        slots: &[
+            Slot::Word("open-question"), Slot::Word("resolve"), Slot::QuestionRef, Slot::Word("--draft"), Slot::Id("D"), Slot::Word("--option"),
             Slot::Number(1, 99),
         ],
     },
@@ -1322,6 +1330,20 @@ mod tests {
             vec!["open-question", "list", "--change", "CAND-0001"],
         ] {
             assert_eq!(check_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn draft_questions_can_be_listed_and_answered() {
+        check_args(&s(&["open-question", "list", "--draft", "D-0001"])).unwrap();
+        w(&["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--option", "1"]);
+        w(&["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--text", "只接受文件名"]);
+        for args in [
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "CHG-0001", "--option", "1"],
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001", "--option", "0"],
+            vec!["open-question", "resolve", "intent.md:3f2a9c1b", "--draft", "D-0001"],
+        ] {
+            assert_eq!(check_write_args(&s(&args)).unwrap_err().kind, "not_allowed", "{args:?}");
         }
     }
 

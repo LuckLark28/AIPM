@@ -484,7 +484,7 @@ export interface DraftCheck {
   gates: GateResult[];
   structure: string[];
   lane: { lane: string | null; holds: boolean; would_become: string | null; unconfirmed: string[]; why: string | null } | null;
-  open_questions: { count: number; items: unknown[] };
+  open_questions: { count: number; items: OpenQuestion[] };
   problems: string[];
 }
 

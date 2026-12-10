@@ -48,8 +48,8 @@
 | `aipm review show` | 任何（代码审查对 test、e2e 拒绝） | 审查状态、逐条的结论、每条意见、回应和确认 |
 | `aipm escalate "<问题>"` | agent | 把需要人决定、自己定不了的事交给人：引擎记下问题，立即暂停变更，不再为它启动任何角色，发提醒给人。各阶段、各角色通用，只能对自己的变更；不是批准。项目级的角色（triager）没有变更可暂停，问题记成一条提醒（第 19 节） |
 | `aipm answer <Q-n\|SIG-n> --text "<回答>"` | 人（要签名） | 回答角色上报的问题。回答是信息，不是批准：不记审批、不让闸门通过、不让变更前进；因上报而暂停的变更，问题都回答了就回到上报时的状态，回答带进接着干活的角色的任务说明 |
-| `aipm open-question list [--candidate <候选>]` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1）。`--candidate`：需求候选的需求文档里的（第 28 节） |
-| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1）。`--candidate <候选>`：回答候选的需求文档里的问题，只在文档起草好、候选待处理时可用，引擎改状态分支上存下的文档（第 28 节） |
+| `aipm open-question list [--candidate <候选>]` | 任何 | 只读：列出变更现在的 `intent.md`、`spec.md` 里的待定问题，每个带编号、原文、是否已回答、答案、候选答案和 AI 的建议，以及现在能不能用命令回答、不能时的原因（24.2.1）。`--candidate`：需求候选的需求文档里的；`--draft`：本机草稿里的（第 28 节） |
+| `aipm open-question resolve <文档:编号> --text "<答案>"` 或 `--option <N>` | 人（要签名） | 回答一个待定问题。只在 plan、design 阶段等待审批时可用。引擎把那一项勾上、在它下面写一行答案，在变更的工作区里单独提交；只动待定问题那一节，所以独立审查不作废（`D4`）。回答不是批准，批准仍要 `aipm approve`（24.2.1）。`--candidate <候选>`：回答候选的需求文档里的问题，只在文档起草好、候选待处理时可用，引擎改状态分支上存下的文档；`--draft <草稿>`：回答本机草稿里的问题，不签名（第 28 节） |
 | `aipm test result <TS> pass\|fail` | 编排方 | 记录测试结果，统计修复次数，用完后提示提出争议或转人工。不能把测试记成“已核对通过”：那个状态只由引擎在 `V7` 通过时写 |
 | `aipm develop sync` | 人、引擎 | 把变更分支上的上游改动带进各单元的工作区：实现类（dev）合并整个变更分支；验证类（test、e2e）只拿上游文档和契约（做成一个提交），不拿别的单元的产出 |
 | `aipm regress --to <阶段>` / `resume` / `cancel` | 人（要签名） | 熔断或暂停后的处置。`cancel` 同时清理这个变更的工作区，说明已做的内容去了哪里（13.6）。`regress` 之后各角色新开会话（11.5）。人主动暂缓的变更，`resume` 回到暂缓之前的状态，什么计数都不清（19.7） |
@@ -2588,6 +2588,8 @@ contracts:
 - `aipm draft show <草稿>`：只读。`draft`、`dir`、`intent`（原文）、`success_criteria`、`check`（28.1）。
 - `aipm draft check <草稿> [--lane <通道>]`：只读。输出 `draft` 和 28.1 的全部字段，读不了的问题和“已经交过”也算在 `problems` 里。能交时退出码 0，不能时 1。`--lane` 按另一个通道核对。
 - `aipm draft discard <草稿>`：人，不签名，删掉目录。输出 `draft`、`discarded`、`dir`。
+- `aipm open-question list --draft <草稿>`：只读。`draft`、`can_resolve`、`why_not`、`questions`（每项同变更的）。
+- `aipm open-question resolve <intent.md:编号> --draft <草稿> --text|--option`：人，不签名，不写流转记录：交给引擎时那一次签名绑定整份文档，答案在里面。和变更里一样只动待定问题那一节，写之前再核对一次内容没变。讨论开着也能答，只有 AI 正在做一轮时拒绝（`discuss.refuse_if_in_turn`）：草稿是人和 AI 边聊边改的。已经交过的草稿不能答。输出 `draft`、`question`、`doc`、`answer`、`chose`、`left`。
 
 ### 28.3 交给引擎：`aipm new --draft`
 
@@ -2658,7 +2660,7 @@ contracts:
 
 ### 28.5 权限
 
-- 人才能运行的：`aipm new --draft`（和 `aipm new` 一样）、`aipm draft new`、`aipm draft discard`、`aipm candidate approve`、`aipm open-question resolve --candidate`。agent 会话里在命令（`_refuse_agents`）和 Bash 守卫两处拒绝。
+- 人才能运行的：`aipm new --draft`（和 `aipm new` 一样）、`aipm draft new`、`aipm draft discard`、`aipm candidate approve`、`aipm open-question resolve`（`--candidate`、`--draft`）。agent 会话里在命令（`_refuse_agents`）和 Bash 守卫两处拒绝。
 - agent 能运行的只读命令：`aipm draft list`、`show`、`check`。
 - `aipm candidate draft`：Bash 守卫只放行给 planner、有 `AIPM_CANDIDATE`、没有变更、而且候选就是它自己的那一条；命令里再核对一遍。
 - 起草候选文档的 planner：写文件只能写起草目录里的 `intent.md`、`trace.yaml`（写守卫）；读得到主检出（项目的文件、`lanes.yaml`、模板），读不到 `.aipm` 下的状态、工作区、草稿和别的候选的起草目录（读守卫）。在操作系统级的隔离里，起草目录是它的工作目录，可写；状态的改动经代理或待办箱（11.4）由引擎执行。
@@ -2787,7 +2789,7 @@ contracts:
   - 读文件、环境变量、隔离、hook 和后台会话同一套，不另放开。
 - **讨论开着才算**：hook 里用 `discuss.live` 核对口令和本机的标记（对得上、没过期）。口令对不上、讨论已经结束或过期时，写入、Bash、读文件一律拒绝（`guard.ENDED`）：被打断后还在收尾的进程什么也做不了。
 - **只读的 `aipm` 命令**：`guard.DISCUSSION_AIPM`（`status`、`check`、`stats`、`cr list/show`、`review show`、`candidate list/show`、`draft list/show/check`、`signal list/report`、`contract diff`、`outcome show`、`open-question list`、`inbox`、`metrics`、`config get`）；候选的讨论另外能 `candidate draft <这条候选>`。Bash 守卫（`guard._aipm`）和命令本身（`cli._discussion_only`，待办箱和代理转交的也经过它）两处核对。`submit`、`task`、`cr`、`review` 的写命令、`escalate`、批准、驳回、签名、回答待定问题都不行。
-- **不是批准**：讨论里说的话不签名，讨论的记录记在运行 `aipm discuss` 的人名下但不是人的动作（没有 `human` 记录）。讨论开着时，人的这些命令拒绝（`discuss.refuse_if_open`，更严：会话可能正在改那几份文档）：`aipm approve`、`aipm reject`、`aipm open-question resolve`（变更的和候选的）、`aipm candidate approve`、`aipm new --draft`、`aipm draft discard`；还有会让变更离开暂停或改变它的 `aipm resume`（从暂缓恢复也算）、`aipm regress`、`aipm answer`、`aipm cr resolve`、`aipm cr arbitrate`、`aipm lane set`。先结束讨论再做。`aipm suspend`、`aipm cancel` 不等：人随时能叫停，讨论下一轮之前发现后结束。
+- **不是批准**：讨论里说的话不签名，讨论的记录记在运行 `aipm discuss` 的人名下但不是人的动作（没有 `human` 记录）。讨论开着时，人的这些命令拒绝（`discuss.refuse_if_open`，更严：会话可能正在改那几份文档）：`aipm approve`、`aipm reject`、`aipm open-question resolve`（变更的和候选的；草稿的只在 AI 正在做一轮时拒绝，28.2）、`aipm candidate approve`、`aipm new --draft`、`aipm draft discard`；还有会让变更离开暂停或改变它的 `aipm resume`（从暂缓恢复也算）、`aipm regress`、`aipm answer`、`aipm cr resolve`、`aipm cr arbitrate`、`aipm lane set`。先结束讨论再做。`aipm suspend`、`aipm cancel` 不等：人随时能叫停，讨论下一轮之前发现后结束。
 - **审查照常作废**：讨论里改了被独立审查过的内容，`D4`、`A4` 照常不过；人批准时走“先签名后重新审查”（16.1），没有别的口子。在等重新审查时不能讨论（30.2），守卫也不放行改文档。已批准的文档被改，`G1` 照常拦住。
 - 流转记录、`aipm verify`、闸门都不因讨论改变。
 

@@ -283,11 +283,22 @@ def load_draft(project: Project, did: str) -> dict:
     return {"meta": meta, "dir": str(folder), "intent": intent, "trace": trace, "problems": problems}
 
 
+def draft_docset(project: Project, loaded: dict, lane: str | None = None) -> DocSet:
+    use = lane or loaded["meta"]["lane"]
+    return DocSet(project, loaded["meta"]["id"], use if isinstance(use, str) else "", loaded["intent"], loaded["trace"])
+
+
+def replace_draft_intent(project: Project, did: str, before: str, after: str) -> None:
+    """回答草稿里的待定问题之后换掉 intent.md。写之前再核对一次内容没变（人和 AI 都直接改这个文件）。"""
+    path = draft_dir(project, did) / "intent.md"
+    if not path.is_file() or path.read_text(encoding="utf-8") != before:
+        raise AipmError(f"{did} 的 intent.md 刚刚变了，没有回答。重新运行 aipm open-question list --draft {did} 看看")
+    write_text(path, after)
+
+
 def draft_check(project: Project, loaded: dict, lane: str | None = None) -> dict:
     """草稿的核对：读不了的问题（元数据、文件）也算不能交。lane：按另一个通道核对（aipm new --draft --lane）。"""
-    use = lane or loaded["meta"]["lane"]
-    d = DocSet(project, loaded["meta"]["id"], use if isinstance(use, str) else "", loaded["intent"], loaded["trace"])
-    result = check(d)
+    result = check(draft_docset(project, loaded, lane))
     if loaded["meta"].get("handed_in"):
         h = loaded["meta"]["handed_in"]
         result["problems"].insert(0, f"这份草稿已经交给引擎，成了 {h.get('change_id')}（{h.get('at')}）。接着处理那个变更：aipm status --change {h.get('change_id')}")

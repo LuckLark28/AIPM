@@ -3854,12 +3854,35 @@ def _candidate_questions(project: Project, cid: str) -> tuple[dict, "reqdoc.DocS
     return c, d, why
 
 
+def _draft_questions(project: Project, did: str) -> tuple["reqdoc.DocSet", str | None]:
+    """草稿里的待定问题：（文档，不能回答的原因）。"""
+    loaded = reqdoc.load_draft(project, did)
+    handed = loaded["meta"].get("handed_in")
+    why = (f"草稿 {did} 已经交给引擎，成了 {handed.get('change_id')}，不能再回答" if handed else
+           f"草稿 {did} 的 intent.md 不存在" if loaded["intent"] is None else None)
+    return reqdoc.draft_docset(project, loaded), why
+
+
+def _one_question_target(args) -> None:
+    if sum(1 for v in (args.change, args.candidate, args.draft) if v) > 1:
+        raise AipmError("--change、--candidate、--draft 只能给一个。")
+
+
 def cmd_open_question_list(args) -> int:
     """只读：一个变更现在的需求文档（intent.md、spec.md）里的待定问题（02-engine.md 24.2.1）；
-    --candidate：需求候选的需求文档里的（第 28 节）。"""
+    --candidate：需求候选的需求文档里的；--draft：本机草稿里的（第 28 节）。"""
+    _one_question_target(args)
+    if args.draft:
+        d, why = _draft_questions(Project(find_project_root()), args.draft)
+        items = questions.listing(d)
+        left = [q for q in items if not q["answered"]]
+        head = (f"草稿 {args.draft}：待定问题 {len(items)} 个，没回答的 {len(left)} 个"
+                + ("" if not left else f"。用 aipm open-question resolve <编号> --draft {args.draft} --text <答案>（或 --option <第几个候选>）回答"
+                   if why is None else f"。{why}"))
+        emit(args, {"draft": args.draft, "can_resolve": why is None, "why_not": why, "questions": items},
+             "\n".join([head, *_question_lines(items)]))
+        return 0
     if args.candidate:
-        if args.change:
-            raise AipmError("--change 和 --candidate 只能给一个。")
         project = Project(find_project_root())
         c, d, why = _candidate_questions(project, args.candidate)
         items = questions.listing(d) if d is not None else []
@@ -3888,9 +3911,10 @@ def cmd_open_question_resolve(args) -> int:
     只动待定问题那一节，所以独立审查不作废（review.stale）；回答不是批准，批准仍要 aipm approve。"""
     _refuse_agents()
     project = Project(find_project_root())
+    _one_question_target(args)
+    if args.draft:
+        return _resolve_draft_question(args, project)
     if args.candidate:
-        if args.change:
-            raise AipmError("--change 和 --candidate 只能给一个。")
         return _resolve_candidate_question(args, project)
     change = project.resolve_change(args.change)
     discuss.refuse_if_open(project, change.id, "回答待定问题")
@@ -3929,6 +3953,24 @@ def cmd_open_question_resolve(args) -> int:
                 "commit": commit, "left": [q["id"] for q in left]},
          f"{change.id}：{by} 回答了 {plan.doc} 的待定问题“{plan.question['text']}”：{plan.answer}"
          + (f"（已提交 {commit[:10]}）" if commit else "") + f"。{tail}")
+    return 0
+
+
+def _resolve_draft_question(args, project: Project) -> int:
+    """人回答本机草稿里的一个待定问题。不签名、不写流转记录（草稿都这样）：交给引擎时那一次签名绑定整份文档，答案在里面。"""
+    did = args.draft
+    discuss.refuse_if_in_turn(project, did, "回答待定问题")
+    d, why = _draft_questions(project, did)
+    if why:
+        raise AipmError(f"{why}。")
+    plan = questions.prepare(d, args.question, args.text, args.option)
+    reqdoc.replace_draft_intent(project, did, plan.before, plan.after)
+    left = questions.unanswered(_draft_questions(project, did)[0])
+    tail = (f"还有 {len(left)} 个没回答：{'、'.join(q['id'] for q in left)}" if left else
+            f"待定问题都答完了，用 aipm draft check {did} 核对，再 aipm new --draft {did}")
+    emit(args, {"draft": did, "question": args.question, "doc": plan.doc, "answer": plan.answer, "chose": plan.chose,
+                "left": [q["id"] for q in left]},
+         f"草稿 {did}：回答了待定问题“{plan.question['text']}”：{plan.answer}。{tail}")
     return 0
 
 
@@ -4406,6 +4448,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="open_question_command", required=True)
     s = oq.add_parser("list", parents=[common, target], help="列出待定问题：编号、原文、是否已回答、答案、候选答案和 AI 的建议（只读）")
     s.add_argument("--candidate", metavar="CAND-NNNN", help="需求候选的需求文档里的待定问题（不和 --change 一起用）")
+    s.add_argument("--draft", metavar="D-NNNN", help="本机草稿里的待定问题（不和 --change、--candidate 一起用）")
     s.set_defaults(func=cmd_open_question_list)
     s = oq.add_parser("resolve", parents=[common, target, signer],
                       help="回答一个待定问题（仅限人，要签名，只在 plan、design 等审批时）：勾上那一项、写上答案并提交。不作废独立审查，也不是批准")
@@ -4414,6 +4457,7 @@ def build_parser() -> argparse.ArgumentParser:
     how.add_argument("--text", help="答案（一行）")
     how.add_argument("--option", type=int, metavar="N", help="选第 N 个候选答案（从 1 数）")
     s.add_argument("--candidate", metavar="CAND-NNNN", help="回答需求候选的需求文档里的问题（不和 --change 一起用）")
+    s.add_argument("--draft", metavar="D-NNNN", help="回答本机草稿里的问题（不签名，不和 --change、--candidate 一起用）")
     s.add_argument("--by")
     s.set_defaults(func=cmd_open_question_resolve)
 
